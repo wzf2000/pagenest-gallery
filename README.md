@@ -151,6 +151,7 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and sanitized server templates unde
 
 ## Documentation
 
+- [Design System](DESIGN.md) · [UX v2 Roadmap](docs/UX-V2-ROADMAP.md)
 - [API & Implementation Contract](docs/API-CONTRACT.md)
 - [Storage, OAuth, Mail & Policy Integrations](docs/INTEGRATIONS.md)
 - [Deployment & Atomic Release Guide](docs/DEPLOYMENT.md)
