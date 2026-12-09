@@ -6,6 +6,7 @@ import { renderConnections, renderSecurity, renderTwoFactorChallenge } from './i
 import { renderAccountMail, mountAccountIdentity } from './account-mail-ui.js';
 import { mountChallenge } from './abuse-ui.js';
 import { canonicalPath, preferredPath, mountLanguageSelector, translateLabel, applyLanguage } from './site-routes-ui.js';
+import { createShellNav } from './ui/shell-nav.js';
 
 const requestCache = createRequestCache();
 const routeScroll = new Map();
@@ -58,16 +59,65 @@ function remember(key, fallback) {
   try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
 }
 function savePreference(key, value) { try { localStorage.setItem(key, value); } catch {} }
-function setTheme(theme) {
-  document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
-  const dark = document.documentElement.dataset.theme === 'dark';
-  const button = $('#theme-toggle');
-  if (button) { button.setAttribute('aria-label', dark ? '切换浅色主题' : '切换深色主题'); button.title = dark ? '切换浅色主题' : '切换深色主题'; }
-  $('meta[name="theme-color"]')?.setAttribute('content', dark ? '#141719' : '#f7f7f4');
+function storedTheme() {
+  try { const value = localStorage.getItem('gallery-theme'); return value === 'dark' || value === 'light' ? value : null; } catch { return null; }
 }
-function setMenu(open) {
-  document.body.classList.toggle('menu-open', open);
-  $('#top-left-toggle')?.setAttribute('aria-expanded', String(open));
+function systemTheme() {
+  return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+function themeToggleIcon(dark) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round'); svg.setAttribute('aria-hidden', 'true');
+  if (dark) {
+    const circle = document.createElementNS(svg.namespaceURI, 'circle'); circle.setAttribute('cx', '12'); circle.setAttribute('cy', '12'); circle.setAttribute('r', '4');
+    const rays = document.createElementNS(svg.namespaceURI, 'path'); rays.setAttribute('d', 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5');
+    svg.append(circle, rays);
+  } else {
+    const moon = document.createElementNS(svg.namespaceURI, 'path'); moon.setAttribute('d', 'M20 13a8 8 0 0 1-9-9 8 8 0 1 0 9 9Z');
+    svg.append(moon);
+  }
+  return svg;
+}
+function setTheme(theme) {
+  const resolved = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = resolved;
+  const dark = resolved === 'dark';
+  for (const button of [$('#theme-toggle'), $('#auth-theme-toggle')]) {
+    if (button) {
+      button.setAttribute('aria-label', dark ? '切换浅色主题' : '切换深色主题');
+      button.title = dark ? '切换浅色主题' : '切换深色主题';
+      if (button.id === 'auth-theme-toggle') button.replaceChildren(themeToggleIcon(dark));
+    }
+  }
+  $('meta[name="theme-color"]')?.setAttribute('content', dark ? '#141816' : '#F7F6F2');
+}
+let themeSwitchFrame = 0;
+function toggleTheme() {
+  const root = document.documentElement;
+  const value = root.dataset.theme === 'dark' ? 'light' : 'dark';
+  if (themeSwitchFrame) {
+    cancelAnimationFrame(themeSwitchFrame);
+    themeSwitchFrame = 0;
+  }
+  root.classList.add('theme-switching');
+  setTheme(value);
+  savePreference('gallery-theme', value);
+  void root.offsetHeight;
+  themeSwitchFrame = requestAnimationFrame(() => {
+    themeSwitchFrame = 0;
+    root.classList.remove('theme-switching');
+  });
+}
+const shellNav = createShellNav({
+  state, t, el, $, $$,
+  routeLink: (...args) => routeLink(...args),
+  canonicalHere, canonicalPath,
+  profilePath: (...args) => profilePath(...args),
+  logoutUser: (...args) => logoutUser(...args),
+});
+function setMenu(open, restoreFocus = false) {
+  shellNav.setDrawerOpen(open, restoreFocus);
 }
 function closeAccountMenu(restoreFocus = false) {
   const menu = $('.account-menu[open]'); if (!menu) return false;
@@ -85,12 +135,7 @@ function setSearchOpen(open, restoreFocus = false) {
   if (open) { const clear = $('.search-clear', form); if (clear) clear.hidden = !$('input', form).value; $('input', form)?.focus(); } else if (restoreFocus) button.focus();
 }
 function updateNavigationState() {
-  const here = canonicalHere();
-  for (const link of $$('#site-menu a[data-route], #explore-menu a[data-route]')) {
-    const active = canonicalPath(new URL(link.href).pathname, state.site) === here;
-    link.classList.toggle('current', active);
-    if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
-  }
+  shellNav.updateActive();
 }
 function resetLibraryState() {
   state.uploadFiles = []; releaseUploadPreviews();
@@ -151,7 +196,7 @@ function stopVideos(root = $('#view')) { if (!root) return; for (const video of 
 
 function effectivePrivacy(image) { return image.effective_visibility || image.visibility; }
 function isEditingTarget(target) { return target instanceof Element && Boolean(target.closest('input,textarea,select,[contenteditable="true"]')); }
-setTheme(remember('gallery-theme', 'light'));
+setTheme(storedTheme() || systemTheme());
 state.listingView = remember('gallery-view', 'square') === 'natural' ? 'natural' : 'square';
 
 class ApiError extends Error {
@@ -341,17 +386,27 @@ function safeReturnPath(value, fallback = '/') {
 function authIcon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
-  if (name === 'arrow') {
-    const circle = document.createElementNS(svg.namespaceURI, 'circle'); circle.setAttribute('cx', '12'); circle.setAttribute('cy', '12'); circle.setAttribute('r', '12'); circle.setAttribute('fill', 'currentColor');
-    const arrow = document.createElementNS(svg.namespaceURI, 'path'); arrow.setAttribute('d', 'm13 5 7 7-7 7v-4H5V9h8V5Z'); arrow.setAttribute('fill', '#fff'); svg.append(circle, arrow); return svg;
+  if (name === 'github') {
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('fill', 'currentColor');
+    path.setAttribute('d', 'M12 2C6.48 2 2 6.59 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-1.04-.01-1.88-2.78.62-3.37-1.21-3.37-1.21-.45-1.19-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.86.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.31.1-2.73 0 0 .84-.28 2.75 1.05A9.36 9.36 0 0 1 12 6.95c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.47.1 2.73.64.72 1.03 1.63 1.03 2.75 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.25C22 6.59 17.52 2 12 2Z');
+    svg.append(path);
+    return svg;
   }
-  const path = document.createElementNS(svg.namespaceURI, 'path');
-  const icons = {
-    login: 'M13 3h5a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3h-5v-3h5V6h-5V3ZM3 9h7V5l7 7-7 7v-4H3V9Z',
-    register: 'M9 2a5 5 0 1 0 0 10A5 5 0 0 0 9 2Zm0 12c-4.4 0-8 2.3-8 5v2h12v-2a7 7 0 0 1 1.1-3.8A14 14 0 0 0 9 14Zm11-2v3h3v3h-3v3h-3v-3h-3v-3h3v-3h3Z',
-    key: 'M14 2a8 8 0 0 0-7.4 11L1 18.6V23h4v-3h3v-3h3.2A8 8 0 1 0 14 2Zm3 4a2 2 0 1 1 0 4 2 2 0 0 1 0-4Z',
+  svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor'); svg.setAttribute('stroke-width', '1.8'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round');
+  const strokes = {
+    login: ['M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4', 'm10 17 5-5-5-5', 'M15 12H3'],
+    register: ['M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2', 'M8.5 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z', 'M20 8v6', 'M23 11h-6'],
+    key: ['M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4'],
+    eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z'],
+    eyeOff: ['M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.4 0-10-7-10-7a18.45 18.45 0 0 1 5.06-5.94', 'M9.9 4.24A9.12 9.12 0 0 1 12 4c6.4 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19', 'M1 1l22 22'],
   };
-  path.setAttribute('d', icons[name] || icons.login); path.setAttribute('fill', 'currentColor'); svg.append(path); return svg;
+  for (const d of strokes[name] || strokes.login) {
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
 }
 
 function authLink(text, path, className = '') {
@@ -364,16 +419,28 @@ async function renderAuthPage(mode = 'login') {
   const authVersion = state.routeVersion; let mailStatus = null;
   if (mode === 'register') { try { mailStatus = await api('/api/auth/mail-status', { signal: state.routeController?.signal }); } catch (error) { if (error.name === 'AbortError') throw error; } if (authVersion !== state.routeVersion) return; }
   document.body.classList.add('page-auth');
+  shellNav.sync();
   const siteName = state.site?.name || 'PageNest Gallery';
   const heading = { login: t('使用您的帐户登录'), register: t('注册账户'), forgot: t('忘记密码?') }[mode];
   document.title = `${mode === 'login' ? t('登录') : heading} - ${siteName}`;
   const page = el('section', `auth-page auth-page-${mode}`);
   const background = state.site?.auth_background;
   if (typeof background === 'string' && /^\/assets\/[A-Za-z0-9_./-]+\.(?:jpe?g|png|webp)$/i.test(background)) page.style.setProperty('--auth-background', `url("${background}")`);
+  const corner = el('div', 'auth-corner-actions');
+  const dark = document.documentElement.dataset.theme === 'dark';
+  const themeBtn = el('button', 'auth-theme-toggle');
+  themeBtn.id = 'auth-theme-toggle'; themeBtn.type = 'button';
+  themeBtn.setAttribute('aria-label', dark ? '切换浅色主题' : '切换深色主题');
+  themeBtn.title = dark ? '切换浅色主题' : '切换深色主题';
+  themeBtn.append(themeToggleIcon(dark));
+  themeBtn.addEventListener('click', toggleTheme);
+  corner.append(themeBtn);
+  page.append(corner);
+
   const card = el('div', `auth-card auth-${mode}`);
   const title = el('h1', 'auth-title'); title.id = 'auth-title';
   const icon = el('span', 'auth-title-icon'); icon.append(authIcon(mode === 'forgot' ? 'key' : mode));
-  title.append(icon, document.createTextNode(' ' + heading)); card.append(title);
+  title.append(icon, document.createTextNode(heading)); card.append(title);
   const subtitle = el('p', 'auth-subtitle');
   const requested = new URLSearchParams(location.search).get('next');
   const next = safeReturnPath(requested, '/');
@@ -387,29 +454,59 @@ async function renderAuthPage(mode = 'login') {
   card.append(subtitle);
   let authChallenge = null, authChallengeError = null, authChallengeReady = Promise.resolve(null), authChallengeAttempt = 0, authSubmitting = false;
   const form = el('form', 'auth-form'); form.id = 'auth-form'; form.method = 'post'; form.noValidate = false; form.setAttribute('aria-labelledby', 'auth-title');
-  const addInput = (name, type, placeholder, attributes = {}) => {
-    const field = el('div', 'auth-field'); const input = el('input');
-    input.id = 'auth-' + name; input.name = name; input.type = type; input.placeholder = t(placeholder); input.setAttribute('aria-label', t(placeholder));
+  const addInput = (name, type, labelText, attributes = {}, headerExtra = null) => {
+    const field = el('div', 'auth-field');
+    const header = el('div', 'auth-field-header');
+    const label = el('label', '', t(labelText)); label.htmlFor = 'auth-' + name;
+    header.append(label);
+    if (headerExtra) header.append(headerExtra);
+    const input = el('input');
+    input.id = 'auth-' + name; input.name = name; input.type = type;
     for (const [key, value] of Object.entries(attributes)) { if (value === true) input.setAttribute(key, ''); else input.setAttribute(key, String(value)); }
-    field.append(input); form.append(field); return { field, input };
+    field.append(header);
+    if (type === 'password') {
+      const wrap = el('div', 'auth-input-wrap');
+      const reveal = el('button', 'auth-password-toggle');
+      reveal.type = 'button';
+      reveal.setAttribute('aria-pressed', 'false');
+      reveal.setAttribute('aria-label', t('显示密码'));
+      reveal.append(authIcon('eye'));
+      reveal.addEventListener('click', () => {
+        const shown = input.type === 'text';
+        input.type = shown ? 'password' : 'text';
+        reveal.setAttribute('aria-pressed', String(!shown));
+        reveal.setAttribute('aria-label', t(shown ? '显示密码' : '隐藏密码'));
+        reveal.replaceChildren(authIcon(shown ? 'eye' : 'eyeOff'));
+      });
+      wrap.append(input, reveal);
+      field.append(wrap);
+    } else {
+      field.append(input);
+    }
+    form.append(field);
+    return { field, input };
   };
   {
-    const userAttributes = { required: true, autocomplete: 'username', maxlength: mode === 'login' ? 254 : 32 };
+    const userAttributes = { required: true, autocomplete: 'username', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false', enterkeyhint: 'next', maxlength: mode === 'login' ? 254 : 32 };
     if (mode === 'register') Object.assign(userAttributes, { minlength: 3, pattern: '[A-Za-z0-9_\\-]+' });
     addInput('username', 'text', mode === 'login' ? '用户名或电子邮件地址' : '用户名', userAttributes);
-    if (mode === 'register') addInput('email', 'email', '电子邮件地址', { required: true, autocomplete: 'email', maxlength: 254 });
-    const password = addInput('password', 'password', '密码', { required: true, autocomplete: mode === 'login' ? 'current-password' : 'new-password', maxlength: 1024, ...(mode === 'register' ? { minlength: 12 } : {}) });
-    if (mode === 'login') {
-      password.field.classList.add('auth-password-row');
-      const submit = el('button', 'auth-submit'); submit.id = 'auth-submit'; submit.type = 'submit'; submit.setAttribute('aria-label', t('登录')); submit.title = t('登录'); submit.append(authIcon('arrow')); password.field.append(submit);
-      const links = el('div', 'auth-links'); links.append(authLink('忘记密码?', '/account/password-forgot' + nextQuery)); form.append(links);
-    } else {
-      password.input.title = t('请使用至少 12 个字符的密码');
-      const terms = el('label', 'auth-terms'); const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.name = 'accept_terms'; checkbox.required = true; checkbox.id = 'auth-accept-terms';
-      terms.append(checkbox, document.createTextNode(' ' + t('我同意本站服务条款和隐私说明'))); form.append(terms);
-      const submit = el('button', 'button primary auth-register-submit', t('注册账户')); submit.id = 'auth-submit'; submit.type = 'submit'; form.append(submit);
+    if (mode === 'register') addInput('email', 'email', '电子邮件地址', { required: true, autocomplete: 'email', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false', enterkeyhint: 'next', maxlength: 254 });
+    const forgotLink = mode === 'login' ? authLink('忘记密码?', '/account/password-forgot' + nextQuery, 'auth-forgot-link') : null;
+    const password = addInput('password', 'password', '密码', {
+      required: true, autocomplete: mode === 'login' ? 'current-password' : 'new-password',
+      enterkeyhint: 'done', maxlength: 1024, ...(mode === 'register' ? { minlength: 12, 'aria-describedby': 'auth-password-hint' } : {}),
+    }, forgotLink);
+    if (mode === 'register') {
+      const hint = el('span', 'form-hint', t('请使用至少 12 个字符的密码'));
+      hint.id = 'auth-password-hint';
+      password.field.append(hint);
+      const terms = el('label', 'auth-terms'); terms.htmlFor = 'auth-accept-terms';
+      const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.name = 'accept_terms'; checkbox.required = true; checkbox.id = 'auth-accept-terms';
+      terms.append(checkbox, el('span', '', t('我同意本站服务条款和隐私说明'))); form.append(terms);
     }
     const error = el('div', 'error-box auth-error'); error.dataset.error = ''; error.hidden = true; error.setAttribute('role', 'alert'); form.append(error);
+    const submit = el('button', mode === 'login' ? 'button primary auth-submit-btn' : 'button primary auth-register-submit', t(mode === 'login' ? '登录' : '注册账户'));
+    submit.id = 'auth-submit'; submit.type = 'submit'; form.append(submit);
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       if (!form.reportValidity() || authSubmitting) return;
@@ -433,16 +530,19 @@ async function renderAuthPage(mode = 'login') {
   }
   card.append(form);
   if (mode !== 'forgot' && state.features.accounts && state.providers.github?.enabled && state.providers.github?.configured) {
+    const divider = el('div', 'auth-divider'); divider.append(el('span', '', t('或'))); card.append(divider);
     const provider = el('div', 'auth-provider-login');
-    const github = makeButton(t('使用 GitHub 登录'), 'secondary auth-github-button', async () => {
+    const github = makeButton('', 'secondary auth-github-button', async () => {
       github.disabled = true;
       try { const result = await api('/api/auth/github/start', { method: 'POST', body: { mode: 'login', next } }); redirectGitHub(result.url); }
       catch (error) { if (form.isConnected) errorArea(form, error); github.disabled = false; }
-    }); github.id = 'auth-github'; provider.append(github); card.append(provider);
+    }); github.id = 'auth-github';
+    github.append(authIcon('github'), el('span', '', t('使用 GitHub 登录')));
+    provider.append(github); card.append(provider);
   }
   const oauthError = oauthErrorMessage(); if (oauthError) { const message = el('p', 'error-box auth-error', oauthError); message.setAttribute('role', 'alert'); card.append(message); }
   page.append(card);
-  const footer = el('footer', 'auth-footer', state.site.footer_text ?? 'Powered by Gallery media sharing software'); page.append(footer);
+  const footer = el('footer', 'auth-footer', state.site.footer_text ?? 'Powered by PageNest Gallery'); page.append(footer);
   $('#view').replaceChildren(page);
   const challengeRoot = el('div', 'auth-challenge-slot'); challengeRoot.id = 'auth-challenge'; $('[data-error]', form).before(challengeRoot);
   if (state.site.abuse?.captcha_enabled === true && state.site.abuse.captcha_actions?.includes(mode)) card.classList.add('auth-has-captcha');
@@ -1146,6 +1246,7 @@ function pageHeading(title, description) {
 function siteTitle(title) { document.title = title ? `${title} - ${state.site.name}` : state.site.name; }
 function updateAccount() {
   $('#site-name') && ($('#site-name').textContent = state.site.name);
+  $('#sidebar-site-name') && ($('#sidebar-site-name').textContent = state.site.name);
   applyBrandImages();
   const footer = $('#site-footer .content-width'); if (footer && typeof state.site.footer_text === 'string') footer.textContent = state.site.footer_text;
   const area = $('#account-area'); if (area) {
@@ -1162,18 +1263,9 @@ function updateAccount() {
       if (state.features.api_keys) menu.append(routeLink(t('API 密钥'), '/settings/api'));
       if (state.features.management && ['admin', 'manager'].includes(state.user.role)) menu.append(routeLink(t('内容管理'), '/manage'));
       menu.append(routeLink('功能模块', '/settings/modules'), makeButton(t('退出'), 'ghost small', logoutUser)); details.append(summary, menu); area.append(details);
-    } else if (state.features.accounts) area.append(routeLink(t('登录'), '/login', 'top-link'), routeLink(t('注册'), '/signup', 'top-link'));
+    } else if (state.features.accounts) area.append(routeLink(t('登录'), '/login', 'top-link account-login-link'), routeLink(t('注册'), '/signup', 'top-link account-signup-link'));
   }
-  const menu = $('#site-menu'); if (menu) {
-    const item = (label, path, icon) => { const link = routeLink('', path); link.append(svgIcon(icon), el('span', '', t(label))); return link; };
-    menu.replaceChildren(item('首页', '/', 'grid'), item('最新图片', '/explore/recent', 'image'));
-    if (state.features.albums) menu.append(item('相册', '/explore/albums', 'folder'));
-    if (state.features.search) menu.append(item('搜索', '/search/images', 'search'));
-    menu.append(el('hr'), routeLink('API', '/api-v1'), routeLink('插件', '/plugin'));
-    if (state.site.consent?.enabled) menu.append(routeLink(t('访问确认'), '/consent'));
-    if (state.user) { menu.append(routeLink(t('个人主页'), profilePath(state.user.username)), routeLink(t('我的图片'), '/mine'), routeLink(t('账户设置'), '/settings/profile')); if (state.features.albums) menu.append(routeLink(t('我的相册'), '/albums')); menu.append(makeButton(t('退出'), 'ghost', logoutUser)); }
-    else if (state.features.accounts) menu.append(routeLink(t('登录'), '/login'), routeLink(t('注册'), '/signup'));
-  }
+  shellNav.renderMenu();
   const explore = $('#explore-menu'); if (explore) {
     explore.replaceChildren(routeLink(t('最新图片'), '/explore/recent'));
     if (state.features.albums) explore.append(routeLink(t('相册'), '/explore/albums'));
@@ -1332,23 +1424,24 @@ async function renderRouteContent() {
   document.body.classList.toggle('page-auth', Boolean(authMode || accountMailMode) || path === '/account/two-factor'); document.body.classList.toggle('page-upload', path === '/upload');
   document.body.classList.toggle('page-viewer', path.startsWith('/image/'));
   $('#view').className = '';
+  state.album = null;
+  shellNav.sync();
   if (path === '/consent') {
     state.pendingConsentPath = null;
     siteTitle('访问确认'); const { renderAccessConsent } = await import('./access-consent-ui.js');
     if (version === state.routeVersion) await renderAccessConsent(uiContext(), $('#view'), version); return;
   }
-  if (accountMailMode) { await renderAccountMail(uiContext(), $('#view'), accountMailMode, version); return; }
+  if (accountMailMode) { await renderAccountMail(uiContext(), $('#view'), accountMailMode, version); shellNav.sync(); return; }
   if (authMode) { if (state.user) { navigate(safeReturnPath(new URLSearchParams(location.search).get('next'), '/'), { replace: true }); return; } await renderAuthPage(authMode); return; }
-  if (path === '/account/two-factor') { await renderTwoFactorChallenge(uiContext(), $('#view'), version); return; }
+  if (path === '/account/two-factor') { await renderTwoFactorChallenge(uiContext(), $('#view'), version); shellNav.sync(); return; }
   if (!path.startsWith('/image/')) { state.currentImage = null; closeDialog($('#image-dialog')); }
-  state.album = null;
   if (path === '/upload') { siteTitle('上传'); await renderUploadPage(); return; }
   if ($('#upload-dialog')?.open && !state.uploadBusy) closeDialog($('#upload-dialog'));
   if (image) { await renderImagePage(image[1], version); return; }
   if (album) {
     if (!state.features.albums) { renderDisabled('相册功能已关闭'); return; }
     const result = await api(`/api/albums/${album[1]}`, { signal: state.routeController.signal });
-    if (version !== state.routeVersion) return; state.album = result.album;
+    if (version !== state.routeVersion) return; state.album = result.album; shellNav.updateActive();
     if (result.album.locked) { renderAlbumUnlock(result.album, version); return; }
     await renderGallery(version, { album: result.album }); return;
   }
@@ -1912,7 +2005,7 @@ function refreshVisibleSession() {
 function wireShell() {
   window.addEventListener('beforeunload', event => { if (state.uploadBusy || state.uploadFiles.length) { event.preventDefault(); event.returnValue = ''; } });
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
-  $('#top-left-toggle')?.addEventListener('click', (event) => { event.stopPropagation(); const open = !document.body.classList.contains('menu-open'); closeAccountMenu(); setSearchOpen(false); setExploreOpen(false); setMenu(open); if (open) $('#site-menu a')?.focus(); });
+  shellNav.bindEvents({ closeAccountMenu, setExploreOpen, setSearchOpen, isEditingTarget });
   $('#explore-menu-toggle')?.addEventListener('click', (event) => { event.stopPropagation(); const menu = $('#explore-menu'); if (menu) { const open = menu.hidden; closeAccountMenu(); setMenu(false); setSearchOpen(false); setExploreOpen(open); } });
   $('#top-search-toggle')?.addEventListener('click', () => { const form = $('#top-search-form'); if (form) { const open = form.hidden; closeAccountMenu(); setMenu(false); setExploreOpen(false); setSearchOpen(open); } });
   $('#top-search-form')?.addEventListener('submit', (event) => { event.preventDefault(); const q = new FormData(event.currentTarget).get('q')?.trim(); setSearchOpen(false); navigate('/search/images' + (q ? '?q=' + encodeURIComponent(q) : '')); });
@@ -1923,15 +2016,19 @@ function wireShell() {
     input.addEventListener('input', () => { clear.hidden = !input.value; }); searchForm.insertBefore(clear, $('button[type="submit"]', searchForm));
   }
   $('#top-upload')?.addEventListener('click', (event) => { if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; event.preventDefault(); state.uploadReturnPath = location.pathname + location.search; openUpload().catch((error) => notify(error.message, 'error')); });
-  $('#theme-toggle')?.addEventListener('click', () => { const value = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; setTheme(value); savePreference('gallery-theme', value); });
+  $('#theme-toggle')?.addEventListener('click', toggleTheme);
+  if (typeof matchMedia === 'function') {
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (!storedTheme()) setTheme(systemTheme()); });
+  }
   $$('dialog').forEach(bindDialogBackdrop);
   document.addEventListener('click', (event) => { const target = event.target instanceof Element ? event.target : null; if (!target) return;
     if (!target.closest('#top-search-form,#top-search-toggle')) setSearchOpen(false);
     if (!target.closest('.account-menu')) closeAccountMenu();
     const link = target.closest('a[data-route]'); if (link && !event.defaultPrevented && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); const card = link.closest('.image-card'); const checkbox = card && $('input[data-image-id]', card); if (state.selectionMode && !state.listingViewer && checkbox) { checkbox.click(); return; } const url = new URL(link.href); const next = url.pathname + url.search; if (!state.listingViewer && card && listingImagePath(next) && typeof HTMLDialogElement !== 'undefined') openListingViewer(next, link); else navigate(next); return; }
-    if (!target.closest('#site-menu,#top-left-toggle')) setMenu(false); if (!target.closest('#explore-menu,#explore-menu-toggle')) setExploreOpen(false);
+    if (shellNav.isDrawerOpen() && !target.closest('#site-menu,#top-left-toggle')) setMenu(false);
+    if (!target.closest('#explore-menu,#explore-menu-toggle')) setExploreOpen(false);
   });
-  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { if (closeAccountMenu(true)) { event.preventDefault(); return; } if ($('#top-search-form') && !$('#top-search-form').hidden) { setSearchOpen(false, true); event.preventDefault(); return; } const menuOpen = document.body.classList.contains('menu-open'); setMenu(false); if (menuOpen) $('#top-left-toggle')?.focus(); const exploreOpen = $('#explore-menu') && !$('#explore-menu').hidden; setExploreOpen(false, exploreOpen); }
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { if (closeAccountMenu(true)) { event.preventDefault(); return; } if ($('#top-search-form') && !$('#top-search-form').hidden) { setSearchOpen(false, true); event.preventDefault(); return; } const menuOpen = shellNav.isDrawerOpen(); if (menuOpen) { setMenu(false, true); event.preventDefault(); return; } const exploreOpen = $('#explore-menu') && !$('#explore-menu').hidden; setExploreOpen(false, exploreOpen); }
     if (event.key === ' ' && state.selectionMode && !state.listingViewer && event.target instanceof Element && event.target.closest('.image-card-link')) { const checkbox = $('input[data-image-id]', event.target.closest('.image-card')); if (checkbox) { event.preventDefault(); checkbox.click(); return; } }
     if (!canonicalHere().startsWith('/image/') || !state.currentImage || $$('dialog[open]').some(dialog => dialog.id !== 'listing-viewer') || event.ctrlKey || event.metaKey || event.altKey || isEditingTarget(event.target) || event.target instanceof HTMLMediaElement || event.target instanceof HTMLCanvasElement) return;
     if (event.key === 'Escape' && state.listingViewer) return;
@@ -2045,7 +2142,7 @@ async function mountSiteChrome() {
 function refreshLanguageControl() {
   document.body.classList.toggle('has-interface-languages', state.site.presentation?.languages?.enabled === true);
   let slot = $('#site-language-selector');
-  if (!slot && $('#site-menu')) { slot = el('div', 'site-language-selector'); slot.id = 'site-language-selector'; $('#site-menu').append(slot); }
+  if (!slot && $('#site-menu')) { slot = el('div', 'site-language-selector'); slot.id = 'site-language-selector'; ($('.pg-nav-footer', $('#site-menu')) || $('#site-menu')).prepend(slot); }
   if (slot) { state.languageCleanup?.remove(); state.languageCleanup = mountLanguageSelector(uiContext(), slot); }
 }
 function refreshSiteChrome() {

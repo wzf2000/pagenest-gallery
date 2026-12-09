@@ -118,7 +118,24 @@ const ENGLISH = {
   "展示与上传": "Display and uploads",
   "防滥用": "Abuse protection",
   "网络访问": "Network access",
-  "横幅与统计": "Banners and analytics"
+  "横幅与统计": "Banners and analytics",
+  "图库": "Library",
+  "全部图片": "All images",
+  "协作与工具": "Tools & API",
+  "嵌入插件": "Embed plugin",
+  "插件": "Plugin",
+  "治理与设置": "Workspace",
+  "个人设置": "Personal settings",
+  "站点管理": "Site admin",
+  "主导航": "Primary navigation",
+  "搜索图片、相册或标签…": "Search images, albums or tags…",
+  "收起侧边栏": "Collapse sidebar",
+  "展开侧边栏": "Expand sidebar",
+  "打开导航菜单": "Open navigation",
+  "关闭导航菜单": "Close navigation",
+  "显示密码": "Show password",
+  "隐藏密码": "Hide password",
+  "或": "or"
 };
 
 const KINDS = ['image', 'album', 'user'];

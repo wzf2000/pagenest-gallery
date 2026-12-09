@@ -1,0 +1,421 @@
+// Dual-mode adaptive shell navigation (workspace sidebar, showcase mode & mobile drawer).
+
+const SIDEBAR_STORAGE_KEY = 'pg-sidebar-collapsed';
+
+function readCollapsedPreference() {
+  try {
+    return localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveCollapsedPreference(collapsed) {
+  try {
+    localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0');
+  } catch {}
+}
+
+function navIcon(name) {
+  const icons = {
+    grid: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M3 14h7v7H3z', 'M14 14h7v7h-7z'],
+    image: ['M3 5h18v14H3z', 'm3 15 5-5 5 6 3-3 5 5', 'M16 8h.01'],
+    folder: ['M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9H3V7Z'],
+    tag: ['M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z', 'M7 7h.01'],
+    search: ['M21 21l-5-5', 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0'],
+    code: ['m8 8-4 4 4 4', 'm16 8 4 4-4 4', 'm13 5-2 14'],
+    plug: ['M12 22v-5', 'M9 8V2', 'M15 8V2', 'M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z'],
+    settings: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z'],
+    shield: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z'],
+    user: ['M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2', 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z'],
+    logout: ['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4', 'm16 17 5-5-5-5', 'M21 12H9'],
+    login: ['M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4', 'm10 17 5-5-5-5', 'M15 12H3'],
+    signup: ['M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2', 'M8.5 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z', 'M20 8v6', 'M23 11h-6'],
+    consent: ['M9 11l3 3L22 4', 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11'],
+    brand: ['M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z', 'm3 16 5-5 4 4 3-3 6 6', 'M15 9h.01'],
+    close: ['M18 6 6 18', 'm6 6 12 12'],
+  };
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  for (const [k, v] of Object.entries({
+    viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    'stroke-width': '1.65', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+  })) {
+    svg.setAttribute(k, v);
+  }
+  for (const d of icons[name] || icons.image) {
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+export function createShellNav({
+  state, t, el, $, $$, routeLink, canonicalHere, canonicalPath, profilePath, logoutUser,
+}) {
+  let collapsed = readCollapsedPreference();
+  let drawerOpen = false;
+  let touchStartX = null;
+  let touchStartY = null;
+
+  const desktopMQ = typeof matchMedia === 'function' ? matchMedia('(min-width: 1024px)') : { matches: true };
+
+  function isDesktopViewport() {
+    return desktopMQ.matches;
+  }
+
+  function resolveMode() {
+    const path = canonicalHere().replace(/\/$/, '') || '/';
+    if (document.body.classList.contains('page-auth') || path === '/consent') return 'auth';
+    if (!state.user) return 'showcase';
+    if (path.startsWith('/image/')) return 'showcase';
+    if (path.startsWith('/album/') && state.album && !state.album.owned) {
+      return 'showcase';
+    }
+    return 'workspace';
+  }
+
+  function isDesktopRailMode(mode = resolveMode()) {
+    return mode === 'workspace' && isDesktopViewport();
+  }
+
+  function syncBodyAndAria() {
+    const mode = resolveMode();
+    const rail = isDesktopRailMode(mode);
+    document.body.dataset.shellMode = mode;
+    document.body.classList.toggle('sidebar-collapsed', mode === 'workspace' && collapsed);
+
+    if (rail && drawerOpen) drawerOpen = false;
+    document.body.classList.toggle('menu-open', !rail && drawerOpen);
+
+    const menu = $('#site-menu');
+    const toggle = $('#top-left-toggle');
+    const backdrop = $('#site-menu-backdrop');
+
+    if (menu) {
+      if (rail) {
+        menu.removeAttribute('role');
+        menu.removeAttribute('aria-modal');
+        menu.setAttribute('aria-label', t('主导航'));
+        menu.inert = collapsed;
+      } else {
+        menu.inert = !drawerOpen;
+        if (drawerOpen) {
+          menu.setAttribute('role', 'dialog');
+          menu.setAttribute('aria-modal', 'true');
+          menu.setAttribute('aria-label', t('主导航'));
+        } else {
+          menu.removeAttribute('role');
+          menu.removeAttribute('aria-modal');
+        }
+      }
+    }
+
+    if (backdrop) {
+      backdrop.hidden = rail || !drawerOpen;
+    }
+
+    const pageSiblings = ['#top-bar', '#site-banner-top', '#view', '#site-banner-bottom', '#cookie-notice', '#site-footer'];
+    for (const selector of pageSiblings) {
+      const node = $(selector);
+      if (node) node.inert = !rail && drawerOpen;
+    }
+
+    if (toggle) {
+      if (rail) {
+        const expanded = !collapsed;
+        toggle.setAttribute('aria-expanded', String(expanded));
+        const label = t(expanded ? '收起侧边栏' : '展开侧边栏');
+        toggle.setAttribute('aria-label', label);
+        toggle.title = label;
+      } else {
+        toggle.setAttribute('aria-expanded', String(drawerOpen));
+        const label = t(drawerOpen ? '关闭导航菜单' : '打开导航菜单');
+        toggle.setAttribute('aria-label', label);
+        toggle.title = label;
+      }
+    }
+  }
+
+  function setDrawerOpen(open, restoreFocus = false) {
+    const mode = resolveMode();
+    if (isDesktopRailMode(mode)) {
+      drawerOpen = false;
+      syncBodyAndAria();
+      return;
+    }
+    const wasOpen = drawerOpen;
+    drawerOpen = Boolean(open);
+    syncBodyAndAria();
+    if (drawerOpen && !wasOpen) {
+      const firstInteractive = $('#site-menu a[href], #site-menu button:not(.pg-drawer-close), #site-menu .pg-drawer-close');
+      firstInteractive?.focus({ preventScroll: true });
+    } else if (!drawerOpen && wasOpen && restoreFocus) {
+      $('#top-left-toggle')?.focus({ preventScroll: true });
+    }
+  }
+
+  function togglePrimaryNav() {
+    const mode = resolveMode();
+    if (isDesktopRailMode(mode)) {
+      collapsed = !collapsed;
+      saveCollapsedPreference(collapsed);
+      syncBodyAndAria();
+      return;
+    }
+    setDrawerOpen(!drawerOpen, true);
+  }
+
+  function buildNavItem(label, path, iconName, { i18n = true, drawerOnly = false } = {}) {
+    const li = el('li');
+    if (drawerOnly) li.className = 'pg-nav-drawer-only';
+    const link = routeLink('', path);
+    const icon = el('span', 'menu-icon');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.append(navIcon(iconName));
+    const text = el('span', '', t(label));
+    if (i18n) text.dataset.i18n = label;
+    link.append(icon, text);
+    li.append(link);
+    return li;
+  }
+
+  function buildNavGroup(label, items) {
+    if (!items.length) return null;
+    const group = el('div', 'pg-nav-group');
+    const heading = el('p', 'pg-nav-label', t(label));
+    heading.dataset.i18n = label;
+    const list = el('ul', 'pg-nav-list');
+    for (const item of items) list.append(item);
+    group.append(heading, list);
+    return group;
+  }
+
+  function renderMenu() {
+    const menu = $('#site-menu');
+    if (!menu) return;
+
+    const existingLang = $('#site-language-selector');
+    const header = el('div', 'pg-sidebar-header');
+    const brand = routeLink('', '/', 'pg-sidebar-brand');
+    const brandMark = el('span', 'menu-icon');
+    brandMark.setAttribute('aria-hidden', 'true');
+    brandMark.append(navIcon('brand'));
+    const brandName = el('span', '', state.site?.name || 'PageNest Gallery');
+    brandName.id = 'sidebar-site-name';
+    brand.append(brandMark, brandName);
+
+    const closeBtn = el('button', 'pg-drawer-close');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', t('关闭导航菜单'));
+    closeBtn.dataset.i18nAria = '关闭导航菜单';
+    closeBtn.append(navIcon('close'));
+    closeBtn.addEventListener('click', () => setDrawerOpen(false, true));
+    header.append(brand, closeBtn);
+
+    const nodes = [header];
+
+    if (state.user) {
+      const libraryItems = [
+        buildNavItem('全部图片', '/mine', 'image'),
+      ];
+      if (state.features.albums) libraryItems.push(buildNavItem('相册', '/albums', 'folder'));
+      libraryItems.push(buildNavItem('探索', '/explore/recent', 'grid'));
+      if (state.features.tags) libraryItems.push(buildNavItem('标签', '/explore/tags', 'tag'));
+      if (state.features.search) libraryItems.push(buildNavItem('高级搜索', '/search/images', 'search'));
+
+      const toolsItems = [];
+      if (state.features.api_v1 || state.features.api_keys) toolsItems.push(buildNavItem('API 密钥', '/api-v1', 'code'));
+      toolsItems.push(buildNavItem('嵌入插件', '/plugin', 'plug'));
+
+      const adminItems = [
+        buildNavItem('个人设置', '/settings/profile', 'settings'),
+      ];
+      if (state.features.management && ['admin', 'manager'].includes(state.user.role)) {
+        adminItems.push(buildNavItem('站点管理', '/manage', 'shield'));
+      }
+
+      for (const group of [
+        buildNavGroup('图库', libraryItems),
+        buildNavGroup('协作与工具', toolsItems),
+        buildNavGroup('治理与设置', adminItems),
+      ]) {
+        if (group) nodes.push(group);
+      }
+
+      const footer = el('div', 'pg-nav-footer');
+      if (existingLang) footer.append(existingLang);
+
+      const accountList = el('ul', 'pg-nav-list pg-nav-drawer-only');
+      accountList.append(buildNavItem('个人主页', profilePath(state.user.username), 'user', { drawerOnly: true }));
+
+      const logoutLi = el('li', 'pg-nav-drawer-only');
+      const logoutBtn = el('button', 'pg-nav-item');
+      logoutBtn.type = 'button';
+      const logoutIcon = el('span', 'menu-icon');
+      logoutIcon.setAttribute('aria-hidden', 'true');
+      logoutIcon.append(navIcon('logout'));
+      const logoutText = el('span', '', t('退出'));
+      logoutText.dataset.i18n = '退出';
+      logoutBtn.append(logoutIcon, logoutText);
+      logoutBtn.addEventListener('click', () => {
+        setDrawerOpen(false);
+        logoutUser();
+      });
+      logoutLi.append(logoutBtn);
+      accountList.append(logoutLi);
+
+      footer.append(accountList);
+      nodes.push(footer);
+    } else {
+      const browseItems = [
+        buildNavItem('首页', '/', 'grid'),
+        buildNavItem('最新图片', '/explore/recent', 'image'),
+      ];
+      if (state.features.albums) browseItems.push(buildNavItem('相册', '/explore/albums', 'folder'));
+      if (state.features.search) browseItems.push(buildNavItem('搜索', '/search/images', 'search'));
+
+      const guestGroup = buildNavGroup('探索', browseItems);
+      if (guestGroup) nodes.push(guestGroup);
+
+      const extraItems = [
+        buildNavItem('API', '/api-v1', 'code', { i18n: false }),
+        buildNavItem('插件', '/plugin', 'plug'),
+      ];
+      if (state.site?.consent?.enabled) extraItems.push(buildNavItem('访问确认', '/consent', 'consent'));
+      if (state.features.accounts) {
+        extraItems.push(buildNavItem('登录', '/login', 'login'));
+        extraItems.push(buildNavItem('注册', '/signup', 'signup'));
+      }
+      const extraGroup = buildNavGroup('协作与工具', extraItems);
+      if (extraGroup) nodes.push(extraGroup);
+
+      const footer = el('div', 'pg-nav-footer');
+      if (existingLang) footer.append(existingLang);
+      nodes.push(footer);
+    }
+
+    menu.replaceChildren(...nodes);
+    updateActive();
+    syncBodyAndAria();
+  }
+
+  function viewBreadcrumbLabel(path) {
+    if (path === '/mine') return t('全部图片');
+    if (path === '/albums') return t('相册');
+    if (path === '/upload') return t('上传');
+    if (path.startsWith('/explore/tags') || path.startsWith('/tag/')) return t('标签');
+    if (path.startsWith('/explore/categories') || path.startsWith('/category/')) return t('分类');
+    if (path.startsWith('/explore/albums')) return t('相册');
+    if (path.startsWith('/explore')) return t('探索');
+    if (path.startsWith('/search/')) return t('高级搜索');
+    if (path.startsWith('/settings/api') || path === '/api-v1') return t('API 密钥');
+    if (path === '/plugin') return t('嵌入插件');
+    if (path.startsWith('/settings/')) return t('个人设置');
+    if (path.startsWith('/manage')) return t('站点管理');
+    if (path.startsWith('/album/') && state.album?.title) return state.album.title;
+    if (path.startsWith('/user/')) {
+      const own = state.user && path === profilePath(state.user.username);
+      const ownAlbums = state.user && path === profilePath(state.user.username, true);
+      if (own) return t('全部图片');
+      if (ownAlbums) return t('相册');
+      return t('个人主页');
+    }
+    return state.site?.name || 'PageNest Gallery';
+  }
+
+  function updateActive() {
+    const here = canonicalHere().replace(/\/$/, '') || '/';
+    const ownProfile = state.user ? profilePath(state.user.username) : null;
+    const ownAlbums = state.user ? profilePath(state.user.username, true) : null;
+
+    for (const link of $$('#site-menu a[data-route], #explore-menu a[data-route]')) {
+      const target = canonicalPath(new URL(link.href).pathname, state.site).replace(/\/$/, '') || '/';
+      let active = target === here;
+      if (link.closest('.pg-nav-drawer-only') && ownProfile && here === ownProfile) {
+        active = false;
+      } else if (!active && link.closest('#site-menu')) {
+        if (target === '/mine' && ownProfile && here === ownProfile) active = true;
+        else if (target === '/albums' && ownAlbums && here === ownAlbums) active = true;
+        else if (target === '/settings/profile' && here.startsWith('/settings/') && here !== '/settings/api') active = true;
+        else if (target === '/manage' && here.startsWith('/manage')) active = true;
+        else if (target === '/api-v1' && here === '/settings/api') active = true;
+        else if (target === '/search/images' && here.startsWith('/search/')) active = true;
+        else if (target === '/explore/recent' && (here === '/explore' || (here === '/' && state.site?.home_mode !== 'landing'))) active = true;
+      }
+      link.classList.toggle('current', active);
+      if (active) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+
+    const titleNode = $('#topbar-view-title');
+    if (titleNode) {
+      titleNode.textContent = viewBreadcrumbLabel(here);
+    }
+    syncBodyAndAria();
+  }
+
+  function bindEvents({ closeAccountMenu, setExploreOpen, setSearchOpen, isEditingTarget }) {
+    $('#top-left-toggle')?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      closeAccountMenu();
+      setSearchOpen(false);
+      setExploreOpen(false);
+      togglePrimaryNav();
+    });
+
+    $('#site-menu-backdrop')?.addEventListener('click', () => setDrawerOpen(false, true));
+
+    const menu = $('#site-menu');
+    if (menu) {
+      menu.addEventListener('touchstart', (event) => {
+        if (isDesktopRailMode() || !drawerOpen || event.touches.length !== 1) return;
+        touchStartX = event.touches[0].clientX;
+        touchStartY = event.touches[0].clientY;
+      }, { passive: true });
+      menu.addEventListener('touchend', (event) => {
+        if (touchStartX === null || touchStartY === null || !event.changedTouches.length) return;
+        const dx = event.changedTouches[0].clientX - touchStartX;
+        const dy = event.changedTouches[0].clientY - touchStartY;
+        touchStartX = null;
+        touchStartY = null;
+        if (dx < -48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          setDrawerOpen(false, true);
+        }
+      }, { passive: true });
+    }
+
+    document.addEventListener('keydown', (event) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+        if (!state.features.search || document.body.classList.contains('page-auth') || $$('dialog[open]').length) return;
+        event.preventDefault();
+        closeAccountMenu();
+        setExploreOpen(false);
+        setDrawerOpen(false);
+        setSearchOpen(true);
+        return;
+      }
+      if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !isEditingTarget(event.target)) {
+        if (!state.features.search || document.body.classList.contains('page-auth') || $$('dialog[open]').length) return;
+        event.preventDefault();
+        closeAccountMenu();
+        setExploreOpen(false);
+        setDrawerOpen(false);
+        setSearchOpen(true);
+      }
+    });
+
+    if (typeof desktopMQ.addEventListener === 'function') {
+      desktopMQ.addEventListener('change', syncBodyAndAria);
+    }
+  }
+
+  return {
+    renderMenu,
+    updateActive,
+    sync: syncBodyAndAria,
+    setDrawerOpen,
+    isDrawerOpen: () => !isDesktopRailMode() && drawerOpen,
+    bindEvents,
+  };
+}

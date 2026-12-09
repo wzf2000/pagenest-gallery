@@ -26,9 +26,9 @@ echo "==> Python syntax check (bin, src)"
 
 if command -v "$NODE_BIN" >/dev/null 2>&1; then
   echo "==> JS ESM syntax check (public/assets)"
-  for file in public/assets/*.js; do
+  while IFS= read -r -d '' file; do
     "$NODE_BIN" --check "$file"
-  done
+  done < <(find public/assets -maxdepth 3 -type f -name '*.js' ! -path 'public/assets/releases/*' -print0)
 fi
 
 TMP_RUN="$(mktemp -d "${TMPDIR:-/tmp}/gallery-ci-run.XXXXXX")"
