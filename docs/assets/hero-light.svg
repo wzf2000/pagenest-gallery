@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="220" viewBox="0 0 840 220" role="img" aria-label="PageNest Gallery">
+  <defs>
+    <linearGradient id="bg-light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F7F6F2"/>
+      <stop offset="100%" stop-color="#EAF0EC"/>
+    </linearGradient>
+    <linearGradient id="accent-light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#355848"/>
+      <stop offset="100%" stop-color="#254034"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="839" height="219" rx="16" fill="url(#bg-light)" stroke="#D5DDD8"/>
+  <!-- Minimalist architectural gallery mark -->
+  <g transform="translate(76, 56)">
+    <rect x="0" y="0" width="108" height="108" rx="20" fill="url(#accent-light)"/>
+    <rect x="20" y="22" width="32" height="36" rx="5" fill="#F7F6F2" opacity="0.95"/>
+    <rect x="58" y="22" width="30" height="24" rx="5" fill="#EAF0EC" opacity="0.72"/>
+    <rect x="58" y="52" width="30" height="34" rx="5" fill="#F7F6F2" opacity="0.95"/>
+    <rect x="20" y="64" width="32" height="22" rx="5" fill="#C7D7CE" opacity="0.78"/>
+    <circle cx="31" cy="34" r="4" fill="#355848"/>
+    <path d="M23 53l8-8 6 5 5-4 7 7H23z" fill="#355848" opacity="0.82"/>
+  </g>
+  <!-- Editorial wordmark -->
+  <text x="218" y="106" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="44" font-weight="700" letter-spacing="-0.8" fill="#1D2B24">PageNest <tspan fill="#355848">Gallery</tspan></text>
+  <text x="220" y="140" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="16" font-weight="400" fill="#4E5E55">Self-Hosted PHP 8.2 Image &amp; Media Gallery · Zero-Build Native ESM · Private Object Storage</text>
+  <line x1="220" y1="158" x2="764" y2="158" stroke="#D5DDD8" stroke-width="1"/>
+  <text x="220" y="180" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#7A6348">PHP 8.2+  ·  SQLite WAL (Schema 7)  ·  S3 / OSS Signed Delivery  ·  Atomic Releases</text>
+</svg>
