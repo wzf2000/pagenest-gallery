@@ -38,19 +38,18 @@ function pageURL(type, params, changes = {}) {
 }
 
 function gridCards(ctx, el, items, factory) {
-  const grid = el('div', 'image-grid'); grid.id = 'listing-grid'; grid.dataset.view = ctx.state?.listingView === 'natural' ? 'natural' : 'square';
-  grid.galleryCards = items.map(factory);
+  const grid = el('div', 'image-grid'); grid.id = 'listing-grid'; grid.dataset.view = ctx.state?.listingView === 'square' ? 'square' : 'justified';
+  grid.galleryCards = items.map((item, index) => factory(item, index));
   if (typeof ctx.arrangeGrid === 'function') { ctx.arrangeGrid(grid); return grid; }
   // Match the main gallery's breakpoints without installing a global listener.
   const width = globalThis.innerWidth || 390;
   const count = width >= 2180 ? 7 : width >= 1880 ? 6 : width >= 1200 ? 5 : width >= 992 ? 4 : width >= 768 ? 3 : 1;
   grid.style.setProperty('--columns', count);
-  const columns = Array.from({ length: count }, () => el('div', 'image-column'));
-  grid.galleryCards.forEach((card, index) => columns[index % count].append(card));
-  grid.append(...columns); return grid;
+  grid.append(...grid.galleryCards); return grid;
 }
 
-function imageCard(ctx, item) {
+function imageCard(ctx, item, index = 99) {
+  if (typeof ctx.imageCard === 'function') return ctx.imageCard(item, index, { selectable: false });
   const { el, link } = ui(ctx); const card = el('article', 'image-card'); card.galleryImage = item; card.dataset.id = item.id;
   const title = item.title || item.filename || '图片';
   const target = link('', '/image/' + encodeURIComponent(item.id), 'image-card-link');
@@ -158,7 +157,7 @@ export async function renderSearch(ctx, root, version = ctx.state?.routeVersion)
     if (type === 'images' && typeof ctx.setGalleryContext === 'function') ctx.setGalleryContext(query, result, '/api/search');
     const items = result.items.filter((item) => type === 'users' ? typeof item?.username === 'string' : validId(item?.id));
     if (type === 'users') results.append(userList(ctx, items));
-    else { const grid = gridCards(ctx, el, items, (item) => type === 'albums' ? albumCard(ctx, item) : imageCard(ctx, item)); results.append(grid); if (typeof ctx.arrangeGrid === 'function') ctx.arrangeGrid(grid); }
+    else { const grid = gridCards(ctx, el, items, (item, index) => type === 'albums' ? albumCard(ctx, item) : imageCard(ctx, item, index)); results.append(grid); if (typeof ctx.arrangeGrid === 'function') ctx.arrangeGrid(grid); }
     const pages = Number(result.pages) || 1; const current = Number(result.page) || 1;
     if (pages > 1) {
       const paging = el('nav', 'listing-pager'); paging.setAttribute('aria-label', '搜索结果分页');

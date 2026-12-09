@@ -7,6 +7,9 @@ import { renderAccountMail, mountAccountIdentity } from './account-mail-ui.js';
 import { mountChallenge } from './abuse-ui.js';
 import { canonicalPath, preferredPath, mountLanguageSelector, translateLabel, applyLanguage } from './site-routes-ui.js';
 import { createShellNav } from './ui/shell-nav.js';
+import { preferences, COPY_FORMAT_OPTIONS, copyFormatMeta, formatMediaCode, normalizeGridMode } from './ui/preferences.js';
+import { createJustifiedGrid, targetRowHeightForViewport } from './ui/justified-grid.js';
+import { createCommandPalette } from './ui/command-palette.js';
 
 const requestCache = createRequestCache();
 const routeScroll = new Map();
@@ -21,7 +24,7 @@ const state = {
   galleryItems: [], selected: new Set(), selectionMode: false, sort: 'recent',
   density: 'comfortable', previewUrls: new Map(), routeController: null, library: null,
   site: { name: 'PageNest Gallery', private: true, home_mode: 'landing' },
-  uploadReturnPath: '/', listingView: 'natural', albumTarget: null,
+  uploadReturnPath: '/', listingView: 'justified', albumTarget: null,
 };
 
 const currentLanguage = () => state.site?.presentation?.language === 'en' ? 'en' : 'zh-CN';
@@ -55,12 +58,8 @@ const featureDescriptions = {
   api_keys: '独立生成、管理与撤销上传凭据',
 };
 
-function remember(key, fallback) {
-  try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
-}
-function savePreference(key, value) { try { localStorage.setItem(key, value); } catch {} }
 function storedTheme() {
-  try { const value = localStorage.getItem('gallery-theme'); return value === 'dark' || value === 'light' ? value : null; } catch { return null; }
+  return preferences.getTheme();
 }
 function systemTheme() {
   return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
@@ -93,28 +92,33 @@ function setTheme(theme) {
   $('meta[name="theme-color"]')?.setAttribute('content', dark ? '#141816' : '#F7F6F2');
 }
 let themeSwitchFrame = 0;
-function toggleTheme() {
+function applyThemeAnimated(value) {
   const root = document.documentElement;
-  const value = root.dataset.theme === 'dark' ? 'light' : 'dark';
   if (themeSwitchFrame) {
     cancelAnimationFrame(themeSwitchFrame);
     themeSwitchFrame = 0;
   }
   root.classList.add('theme-switching');
   setTheme(value);
-  savePreference('gallery-theme', value);
   void root.offsetHeight;
   themeSwitchFrame = requestAnimationFrame(() => {
     themeSwitchFrame = 0;
     root.classList.remove('theme-switching');
   });
 }
+function toggleTheme() {
+  const value = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  applyThemeAnimated(value);
+  preferences.setTheme(value);
+}
+let commandPalette = null;
 const shellNav = createShellNav({
-  state, t, el, $, $$,
+  state, preferences, t, el, $, $$,
   routeLink: (...args) => routeLink(...args),
   canonicalHere, canonicalPath,
   profilePath: (...args) => profilePath(...args),
   logoutUser: (...args) => logoutUser(...args),
+  openCommandPalette: () => commandPalette?.open(),
 });
 function setMenu(open, restoreFocus = false) {
   shellNav.setDrawerOpen(open, restoreFocus);
@@ -130,9 +134,9 @@ function setExploreOpen(open, restoreFocus = false) {
   if (!open && restoreFocus) toggle?.focus();
 }
 function setSearchOpen(open, restoreFocus = false) {
-  const form = $('#top-search-form'), button = $('#top-search-toggle'); if (!form || !button) return;
-  form.hidden = !open; button.setAttribute('aria-expanded', String(open));
-  if (open) { const clear = $('.search-clear', form); if (clear) clear.hidden = !$('input', form).value; $('input', form)?.focus(); } else if (restoreFocus) button.focus();
+  if (!commandPalette) return;
+  if (open) commandPalette.open();
+  else commandPalette.close({ restoreFocus });
 }
 function updateNavigationState() {
   shellNav.updateActive();
@@ -154,6 +158,8 @@ function svgIcon(name) {
     upload: ['M12 16V3m-4 4 4-4 4 4', 'M4 15v5h16v-5'],
     folder: ['M3 7V5h7l2 3h9v12H3z'],
     play: ['M8 4l13 8-13 8z'],
+    copy: ['M9 9h11v11H9z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'],
+    check: ['M20 6 9 17l-5-5'],
     search: ['M21 21l-5-5', 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -197,7 +203,17 @@ function stopVideos(root = $('#view')) { if (!root) return; for (const video of 
 function effectivePrivacy(image) { return image.effective_visibility || image.visibility; }
 function isEditingTarget(target) { return target instanceof Element && Boolean(target.closest('input,textarea,select,[contenteditable="true"]')); }
 setTheme(storedTheme() || systemTheme());
-state.listingView = remember('gallery-view', 'square') === 'natural' ? 'natural' : 'square';
+state.listingView = preferences.getGridMode();
+shellNav.sync();
+const justifiedGrid = createJustifiedGrid({
+  updateCardPreview: (card, width) => updateCardPreview(card, width),
+  getColumns: () => columnCount(),
+  onSquareColumnSync: () => syncColumnControl(),
+});
+commandPalette = createCommandPalette({
+  state, preferences, shellNav, t, el, $, api, notify, bytes, navigate, imageViewerPath, canUpload, openUpload, openAlbumForm, toggleTheme,
+  applyGridMode: (mode) => applyGridMode(mode),
+});
 
 class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
@@ -315,8 +331,11 @@ function flushAccessConsent() {
 }
 
 function notify(message, kind = 'success') {
+  const stack = $('#toast-stack');
+  if (!stack) return;
+  while (stack.children.length >= 2) stack.firstElementChild?.remove();
   const toast = el('div', `toast ${kind}`, message);
-  $('#toast-stack').append(toast);
+  stack.append(toast);
   setTimeout(() => toast.remove(), kind === 'error' ? 8000 : 4200);
 }
 
@@ -580,7 +599,7 @@ async function logoutUser() {
   try {
     state.routeController?.abort();
     const response = await api('/api/auth/logout', { method: 'POST', body: {} });
-    resetLibraryState(); state.user = null; state.csrf = response.csrf; state.query = ''; updateAccount();
+    resetLibraryState(); state.user = null; state.csrf = response.csrf; state.query = ''; preferences.setShellHint('showcase'); updateAccount();
     notify('已退出登录'); navigate(state.site?.private ? '/login' : '/', { replace: true });
   } catch (caught) { notify(caught.message, 'error'); }
 }
@@ -1053,6 +1072,8 @@ function renderUploadResults(result) {
       return image.url;
     }).join('\n');
   };
+  const preferredFormat = preferences.getCopyFormat();
+  select.value = preferredFormat === 'url' ? 'direct' : preferredFormat;
   select.addEventListener('change', update); update();
   const tools = el('div', 'upload-code-tools'); tools.append(select, makeButton('复制代码', 'primary', () => copyText(output.value)));
   codeBox.append(heading, tools, output);
@@ -1153,8 +1174,8 @@ async function openAlbumForm(album = null, options = {}) {
   } catch (error) { if (form.isConnected) errorArea(form, error); }
   finally { if (form.isConnected) setBusy(form, !ready); }
 }
-async function copyText(text) {
-  const value = String(text), opener = document.activeElement;
+async function copyText(text, { button = null, manageButtonFeedback = true, showToast = true } = {}) {
+  const value = String(text), opener = button || document.activeElement;
   let copied = false;
   if (navigator.clipboard && window.isSecureContext) {
     try { await navigator.clipboard.writeText(value); copied = true; } catch { /* Try the local user-gesture fallback below. */ }
@@ -1166,17 +1187,18 @@ async function copyText(text) {
     finally { node.remove(); if (opener?.isConnected) opener.focus({ preventScroll: true }); }
   }
   if (copied) {
-    if (opener instanceof HTMLButtonElement && opener.isConnected && !opener.dataset.copyPending) {
+    if (manageButtonFeedback && opener instanceof HTMLButtonElement && opener.isConnected && !opener.dataset.copyPending && !opener.classList.contains('card-copy-btn')) {
       const label = opener.textContent, width = opener.style.minWidth; opener.dataset.copyPending = 'true';
       opener.style.minWidth = `${Math.ceil(opener.getBoundingClientRect().width)}px`; opener.textContent = '已复制'; opener.classList.add('copy-complete');
       setTimeout(() => { if (opener.isConnected) { opener.textContent = label; opener.style.minWidth = width; opener.classList.remove('copy-complete'); } delete opener.dataset.copyPending; }, 1500);
     }
-    notify('已复制到剪贴板'); return true;
+    if (showToast) notify(t('已复制到剪贴板'));
+    return true;
   }
   const scope = $$('dialog[open]').at(-1) || $('#view');
   const field = scope && $$('textarea[readonly],input[readonly]', scope).find(input => input.value === value);
   if (field) { field.focus(); field.select(); notify('自动复制不可用，内容已选中，请按 Ctrl/Cmd+C 或长按复制。', 'error'); }
-  else notify('自动复制不可用，请选中代码手动复制。', 'error');
+  else if (showToast) notify('自动复制不可用，请选中代码手动复制。', 'error');
   return false;
 }
 
@@ -1245,6 +1267,7 @@ function pageHeading(title, description) {
 }
 function siteTitle(title) { document.title = title ? `${title} - ${state.site.name}` : state.site.name; }
 function updateAccount() {
+  preferences.setShellHint(state.user ? 'workspace' : 'showcase');
   $('#site-name') && ($('#site-name').textContent = state.site.name);
   $('#sidebar-site-name') && ($('#sidebar-site-name').textContent = state.site.name);
   applyBrandImages();
@@ -1408,7 +1431,6 @@ async function renderRouteContent() {
   state.routeController?.abort(); state.routeController = new AbortController();
   const version = ++state.routeVersion; const path = canonicalHere().replace(/\/$/, '') || '/';
   routeParameters(); setMenu(false); state.selected.clear();
-  const searchField = $('#top-search-form input[name="q"]'); if (searchField) searchField.value = state.query;
   const accountMailMode = path.match(/^\/account\/(password-reset|email-confirm|email-pending)$/)?.[1] || null;
   const authMode = path === '/login' ? 'login' : path === '/signup' ? 'register' : path === '/account/password-forgot' ? 'forgot' : null;
   const image = path.match(/^\/image\/([a-f0-9]{20})$/);
@@ -1620,6 +1642,23 @@ async function renderAccountSettings(mode, version) {
   });
 }
 
+function applyGridMode(mode) {
+  const next = normalizeGridMode(mode);
+  preferences.setGridMode(next);
+  state.listingView = next;
+  $$('[data-view-mode]').forEach((node) => {
+    const active = node.dataset.viewMode === next;
+    node.classList.toggle('active', active);
+    node.setAttribute('aria-pressed', String(active));
+  });
+  const colSelect = $('#gallery-columns');
+  if (colSelect) colSelect.hidden = next === 'justified';
+  const grid = $('#listing-grid');
+  if (grid && !grid.classList.contains('album-grid')) {
+    grid.dataset.view = next;
+    arrangeGrid(grid, { updatePreviews: true });
+  }
+}
 function listingBar(title, { mine = false, album = null, albums = false, search = false, profile = null } = {}) {
   const bar = el('div', 'top-sub-bar'); const header = el('div', 'content-width listing-header');
   const heading = el('h1', 'listing-title', title); heading.title = title; header.append(heading);
@@ -1633,41 +1672,52 @@ function listingBar(title, { mine = false, album = null, albums = false, search 
   sort.value = state.sort; sort.addEventListener('change', () => navigate(listingURL({ sort: sort.value, page: 1 })));
   if (!albums) tools.append(sort);
   const views = el('div', 'view-switch');
-  for (const [value, label] of [['natural', '自然'], ['square', '方形']]) {
-    const button = makeButton(label, `ghost small${state.listingView === value ? ' active' : ''}`, () => { state.listingView = value; savePreference('gallery-view', value); $$('[data-view-mode]').forEach((node) => node.classList.toggle('active', node.dataset.viewMode === value)); const grid = $('#listing-grid'); if (grid) { grid.dataset.view = value; for (const card of grid.galleryCards || []) updateCardPreview(card); arrangeGrid(grid); } });
-    button.dataset.viewMode = value; button.setAttribute('aria-label', label + '布局'); views.append(button);
+  state.listingView = preferences.getGridMode();
+  for (const [value, label] of [['justified', '自然'], ['square', '方形']]) {
+    const active = state.listingView === value;
+    const button = makeButton(t(label), `ghost small${active ? ' active' : ''}`, () => applyGridMode(value));
+    button.dataset.viewMode = value; button.setAttribute('aria-label', t(label + '布局')); button.setAttribute('aria-pressed', String(active)); views.append(button);
   }
   if (!albums) { tools.append(views); mountListingPreferences(tools); } header.append(tools); bar.append(header); return { bar, tools, title: heading };
 }
 function columnCount() {
-  const chosen = remember(displayColumnsKey(), 'auto'); if (/^[1-8]$/.test(chosen) && (innerWidth >= 768 || Number(chosen) <= 3)) return Number(chosen);
+  const mobile = innerWidth < 768;
+  const chosen = preferences.getColumns(mobile);
+  if (/^[1-8]$/.test(chosen) && (!mobile || Number(chosen) <= 3)) return Number(chosen);
   const width = innerWidth;
   return width >= 1440 ? 6 : width >= 1024 ? 5 : width >= 768 ? 4 : width >= 481 ? 3 : 1;
 }
-function arrangeGrid(grid) {
-  const cards = grid.galleryCards || $$('.image-card', grid); const count = columnCount();
-  // Resizing within one breakpoint must not detach loaded images or reset focus.
-  if (grid.galleryColumnCount === count && grid.children.length === count && grid.children[0]?.classList.contains('image-column')) {
-    let placed = Number(grid.galleryPlaced || 0);
-    for (; placed < cards.length; placed++) grid.children[placed % count].append(cards[placed]);
-    grid.galleryPlaced = cards.length;
-    const width = grid.firstElementChild?.getBoundingClientRect().width || 0; for (const card of cards) updateCardPreview(card, width); return;
-  }
-  const focused = grid.contains(document.activeElement) ? document.activeElement : null;
-  grid.style.setProperty('--columns', count); const columns = Array.from({ length: count }, () => el('div', 'image-column'));
-  cards.forEach((card, index) => columns[index % count].append(card)); grid.replaceChildren(...columns);
-  if (focused?.isConnected) focused.focus({ preventScroll: true });
-  grid.galleryColumnCount = count; grid.galleryPlaced = cards.length;
-  const width = columns[0]?.getBoundingClientRect().width || 0; for (const card of cards) updateCardPreview(card, width);
+function arrangeGrid(grid, options = {}) {
+  justifiedGrid.layout(grid, options);
 }
 function fillGrid(grid, items, factory = imageCard) {
   grid.galleryCards = items.map((item, index) => factory(item, index)); grid.galleryColumnCount = null; grid.galleryPlaced = 0;
-  arrangeGrid(grid);
+  arrangeGrid(grid, { updatePreviews: true });
 }
 function gallerySkeleton(grid) {
-  grid.setAttribute('aria-busy', 'true'); const columns = Array.from({ length: columnCount() }, () => el('div', 'image-column'));
-  for (let i = 0; i < 12; i++) { const card = el('div', 'image-card image-skeleton'); card.setAttribute('aria-hidden', 'true'); card.style.aspectRatio = [1.15, .82, 1.4, 1][i % 4]; columns[i % columns.length].append(card); }
-  grid.style.setProperty('--columns', columns.length); grid.replaceChildren(...columns);
+  grid.setAttribute('aria-busy', 'true');
+  const isJustified = !grid.classList.contains('album-grid') && grid.dataset.view === 'justified';
+  const count = isJustified ? 16 : 12;
+  const height = targetRowHeightForViewport(innerWidth);
+  const ratios = [1.35, 0.78, 1.5, 1.0, 0.72, 1.33, 1.75, 0.85];
+  const nodes = [];
+  for (let i = 0; i < count; i++) {
+    const card = el('div', 'image-card image-skeleton');
+    card.setAttribute('aria-hidden', 'true');
+    if (isJustified) {
+      const ratio = ratios[i % ratios.length];
+      const w = Math.round(ratio * height);
+      card.style.flex = `${ratio} 1 ${w}px`;
+      card.style.width = `${w}px`;
+      card.style.height = `${height}px`;
+    } else {
+      card.style.aspectRatio = '1';
+    }
+    nodes.push(card);
+  }
+  if (!isJustified) grid.style.setProperty('--columns', String(columnCount()));
+  else grid.style.removeProperty('--columns');
+  grid.replaceChildren(...nodes);
 }
 function updateCardPreview(card, width = card.getBoundingClientRect().width) {
   const photo = $('img', card); const cover = card.galleryCover;
@@ -1703,19 +1753,97 @@ function mountPreviewRecovery(photo, container) {
   photo.addEventListener('load', () => { container.classList.add('image-ready'); container.classList.remove('image-failed'); container.removeAttribute('aria-busy'); message.hidden = true; retry.disabled = false; retry.textContent = retryLabel; if (returnFocus) { (originalLink || container.closest('.viewer-page')?.querySelector('.viewer-fit') || container.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true }); returnFocus = false; } });
   photo.addEventListener('error', () => { if (!photo.getAttribute('src')) return; container.classList.add('image-failed'); container.removeAttribute('aria-busy'); message.hidden = false; retry.disabled = false; retry.textContent = retryLabel; if (returnFocus) { retry.focus({ preventScroll: true }); returnFocus = false; } });
 }
-function imageCard(image, index = 99) {
+const copyFeedbackTimers = new WeakMap();
+let lastCopyAnnouncement = '';
+
+function mountCardCopy(card, image) {
+  if (!card || !image || typeof image.url !== 'string') return;
+  const wrap = el('div', 'card-copy');
+  const button = el('button', 'card-copy-btn');
+  button.type = 'button';
+  const iconSlot = el('span', 'card-copy-icon');
+  iconSlot.setAttribute('aria-hidden', 'true');
+  const label = el('span', 'card-copy-label');
+  label.dataset.copyLabel = '';
+  const live = el('span', 'card-copy-live sr-only');
+  live.setAttribute('role', 'status');
+  button.append(iconSlot, label);
+  wrap.append(button, live);
+
+  const titleText = image.title || image.filename || t('图片');
+  const syncLabel = () => {
+    if (button.dataset.copied || button.dataset.failed) return;
+    const meta = copyFormatMeta(preferences.getCopyFormat());
+    iconSlot.replaceChildren(svgIcon('copy'));
+    label.textContent = meta.short;
+    button.setAttribute('aria-label', `${t('复制')} ${meta.short}：${titleText}`);
+    button.title = `${t('一键复制')} ${meta.label} (${meta.short})`;
+  };
+  card._syncCopyLabel = syncLabel;
+  syncLabel();
+
+  const stopBubble = (event) => { event.stopPropagation(); };
+  button.addEventListener('pointerdown', stopBubble);
+  button.addEventListener('mousedown', stopBubble);
+  button.addEventListener('click', async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const format = preferences.getCopyFormat();
+    const snippet = formatMediaCode(image, format, safeShareTitle);
+    if (!snippet) return;
+    const ok = await copyText(snippet, { button, manageButtonFeedback: false, showToast: true });
+    clearTimeout(copyFeedbackTimers.get(button));
+    delete button.dataset.copied;
+    delete button.dataset.failed;
+    button.classList.remove('copy-complete', 'copy-failed');
+    let announcement = ok ? t('已复制') : t('复制失败');
+    if (announcement === lastCopyAnnouncement) announcement += '\u00A0';
+    lastCopyAnnouncement = announcement;
+    live.textContent = '';
+
+    if (ok) {
+      iconSlot.replaceChildren(svgIcon('check'));
+      label.textContent = t('已复制');
+      button.dataset.copied = 'true';
+      button.classList.add('copy-complete');
+      requestAnimationFrame(() => { if (live.isConnected) live.textContent = announcement; });
+      copyFeedbackTimers.set(button, setTimeout(() => {
+        delete button.dataset.copied;
+        button.classList.remove('copy-complete');
+        if (live.isConnected) live.textContent = '';
+        if (button.isConnected) syncLabel();
+      }, 1600));
+    } else {
+      label.textContent = t('失败');
+      button.dataset.failed = 'true';
+      button.classList.add('copy-failed');
+      requestAnimationFrame(() => { if (live.isConnected) live.textContent = announcement; });
+      copyFeedbackTimers.set(button, setTimeout(() => {
+        delete button.dataset.failed;
+        button.classList.remove('copy-failed');
+        if (live.isConnected) live.textContent = '';
+        if (button.isConnected) syncLabel();
+      }, 2000));
+    }
+  });
+
+  card.append(wrap);
+}
+
+function imageCard(image, index = 99, { selectable = true } = {}) {
   const card = el('article', 'image-card'); card.dataset.id = image.id; card.galleryImage = image;
   const link = routeLink('', imageViewerPath(image), 'image-card-link'); const photo = el('img');
-  photo.alt = image.title || image.filename; photo.loading = index < columnCount() ? 'eager' : 'lazy'; photo.decoding = 'async'; photo.width = image.width; photo.height = image.height;
-  if (index < Math.min(columnCount(), 2)) photo.fetchPriority = 'high';
+  photo.alt = image.title || image.filename; photo.loading = index < Math.max(columnCount(), 6) ? 'eager' : 'lazy'; photo.decoding = 'async'; photo.width = image.width; photo.height = image.height;
+  if (index < 2) photo.fetchPriority = 'high';
   const overlay = el('div', 'image-overlay'); overlay.append(el('strong', 'image-card-title', image.title || image.filename));
   const meta = el('span', 'image-card-meta', `${image.width} × ${image.height} · ${bytes(image.size)}`); const privacy = effectivePrivacy(image);
   if (privacy !== 'public') meta.append(document.createTextNode(' · ' + privacyName[privacy])); if (image.moderation_status && image.moderation_status !== 'approved') meta.append(document.createTextNode(image.moderation_status === 'pending' ? ' · 待审核' : ' · 未通过审核')); overlay.append(meta); link.append(photo, overlay); if (isVideoMedia(image)) { card.classList.add('video-card'); const badge = el('span', 'media-type-badge', '视频'); badge.prepend(svgIcon('play')); link.append(badge); } card.append(link);
-  if (image.owned) {
+  if (image.owned && selectable) {
     const label = el('label', 'card-select'); const input = el('input'); input.type = 'checkbox'; input.value = image.id; input.dataset.imageId = image.id;
     input.checked = state.selected.has(image.id); input.setAttribute('aria-label', `选择 ${image.title || image.filename}`);
-    input.addEventListener('change', () => { state.selectionMode = true; if (input.checked) state.selected.add(image.id); else state.selected.delete(image.id); renderBulkToolbar(); }); label.append(input); card.append(label);
+    input.addEventListener('change', () => { if (input.checked) { state.selectionMode = true; state.selected.add(image.id); } else { state.selected.delete(image.id); } renderBulkToolbar(); }); label.append(input); card.append(label);
   }
+  mountCardCopy(card, image);
   mountPreviewRecovery(photo, card); coverSensitive(card, image, 'sensitive-reveal-card');
   card.classList.toggle('selected', state.selected.has(image.id)); return card;
 }
@@ -1755,12 +1883,14 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   if (!result.items.length) { const empty = emptyState(state.query ? '没有找到匹配的图片' : '这里还没有图片', state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
   fillGrid(grid, result.items);
   if (result.items.some((item) => item.owned)) {
-    const choose = makeButton(state.selectionMode ? '完成选择' : '选择', 'ghost small selection-toggle', () => { state.selectionMode = !state.selectionMode; state.selected.clear(); choose.textContent = state.selectionMode ? '完成选择' : '选择'; grid.classList.toggle('selecting', state.selectionMode); renderBulkToolbar(); }); choose.id = 'selection-toggle'; listing.tools.append(choose); grid.classList.toggle('selecting', state.selectionMode); renderBulkToolbar();
+    const choose = makeButton(t(state.selectionMode ? '完成选择' : '选择'), 'ghost small selection-toggle', () => { state.selectionMode = !state.selectionMode; state.selected.clear(); renderBulkToolbar(); }); choose.id = 'selection-toggle'; listing.tools.append(choose); renderBulkToolbar();
   }
   mountGalleryPager(content, grid, result, params, version, snapshot?.loadedPage || result.page, snapshotKey);
 }
 function renderBulkToolbar() {
   const toolbar = $('#bulk-toolbar'); if (!toolbar) return;
+  $('#listing-grid')?.classList.toggle('selecting', state.selectionMode);
+  const toggle = $('#selection-toggle'); if (toggle) toggle.textContent = t(state.selectionMode ? '完成选择' : '选择');
   $$('.image-card').forEach((card) => { const selected = state.selected.has(card.dataset.id); card.classList.toggle('selected', selected); const input = $('input', card); if (input) input.checked = selected; });
   if (!state.selectionMode) {
     if (toolbar.contains(document.activeElement)) $('#selection-toggle')?.focus({ preventScroll: true });
@@ -1780,7 +1910,7 @@ function renderBulkToolbar() {
       const button = makeButton(text, action === 'delete' ? 'danger small' : 'ghost small', () => openBulkDialog(action)); button.dataset.requiresSelection = ''; menu.append(button);
     }
     const clear = makeButton('清空', 'ghost small', () => { state.selected.clear(); renderBulkToolbar(); }); clear.id = 'bulk-clear-selection';
-    const exit = makeButton('退出选择', 'ghost small', () => { state.selectionMode = false; state.selected.clear(); $('#listing-grid')?.classList.remove('selecting'); const toggle = $('#selection-toggle'); if (toggle) toggle.textContent = '选择'; renderBulkToolbar(); });
+    const exit = makeButton('退出选择', 'ghost small', () => { state.selectionMode = false; state.selected.clear(); renderBulkToolbar(); });
     actions.append(summary, menu); toolbar.append(actions, clear, exit);
   }
   const owned = state.galleryItems.filter(image => image.owned), all = $('#gallery-select-all', toolbar);
@@ -1881,7 +2011,10 @@ async function renderImagePage(id, version = state.routeVersion, target = null) 
   }
   const embed = el('section', 'viewer-tab-panel'); embed.dataset.panel = 'embed'; embed.hidden = true; const select = el('select', 'embed-format'); select.id = 'image-embed-format';
   const formats = { url: [videoMedia ? '视频链接' : '图片链接', image.url], markdown: ['Markdown', markdownCode(image)], html: ['HTML', htmlCode(image)], bbcode: ['BBCode', bbCode(image)] };
-  for (const [key, [label]] of Object.entries(formats)) { const option = el('option', '', label); option.value = key; select.append(option); } const code = el('textarea', 'code-output'); code.readOnly = true; code.rows = 4; code.value = image.url; code.setAttribute('aria-label', '嵌入代码'); select.addEventListener('change', () => { code.value = formats[select.value][1]; }); embed.append(select, code, makeButton(t('复制'), 'secondary small', () => copyText(code.value)));
+  for (const [key, [label]] of Object.entries(formats)) { const option = el('option', '', label); option.value = key; select.append(option); }
+  const preferredEmbed = preferences.getCopyFormat();
+  select.value = formats[preferredEmbed] ? preferredEmbed : 'url';
+  const code = el('textarea', 'code-output'); code.readOnly = true; code.rows = 4; code.value = formats[select.value][1]; code.setAttribute('aria-label', '嵌入代码'); select.addEventListener('change', () => { code.value = formats[select.value][1]; }); embed.append(select, code, makeButton(t('复制'), 'secondary small', () => copyText(code.value)));
   const share = el('section', 'viewer-tab-panel'); share.dataset.panel = 'share'; share.hidden = true; const link = el('input'); link.readOnly = true; link.value = image.url_viewer; share.append(el('label', '', '页面链接'), link, makeButton('复制页面链接', 'secondary small', () => copyText(image.url_viewer)));
   if (state.features.oembed && privacy === 'public' && (!image.moderation_status || image.moderation_status === 'approved')) { const address = new URL('/oembed', location.origin); address.searchParams.set('url', image.url_viewer); address.searchParams.set('format', 'json'); const input = el('input'); input.id = 'image-oembed-url'; input.readOnly = true; input.value = address.href; input.setAttribute('aria-label', 'oEmbed 地址'); share.append(el('label', '', 'oEmbed 地址'), input, makeButton('复制 oEmbed 地址', 'secondary small', () => copyText(address.href))); if (state.site.private) share.append(el('p', 'muted form-hint', '本站的嵌入信息需要登录后读取。')); }
   panels.append(about, embed, share); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '图片信息');
@@ -2007,28 +2140,53 @@ function wireShell() {
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   shellNav.bindEvents({ closeAccountMenu, setExploreOpen, setSearchOpen, isEditingTarget });
   $('#explore-menu-toggle')?.addEventListener('click', (event) => { event.stopPropagation(); const menu = $('#explore-menu'); if (menu) { const open = menu.hidden; closeAccountMenu(); setMenu(false); setSearchOpen(false); setExploreOpen(open); } });
-  $('#top-search-toggle')?.addEventListener('click', () => { const form = $('#top-search-form'); if (form) { const open = form.hidden; closeAccountMenu(); setMenu(false); setExploreOpen(false); setSearchOpen(open); } });
-  $('#top-search-form')?.addEventListener('submit', (event) => { event.preventDefault(); const q = new FormData(event.currentTarget).get('q')?.trim(); setSearchOpen(false); navigate('/search/images' + (q ? '?q=' + encodeURIComponent(q) : '')); });
-  const searchForm = $('#top-search-form');
-  if (searchForm) {
-    const input = $('input', searchForm), clear = makeButton('×', 'search-clear', () => { input.value = ''; clear.hidden = true; input.focus(); });
-    clear.setAttribute('aria-label', '清空搜索关键词'); clear.hidden = !input.value;
-    input.addEventListener('input', () => { clear.hidden = !input.value; }); searchForm.insertBefore(clear, $('button[type="submit"]', searchForm));
-  }
+  $('#top-search-toggle')?.addEventListener('click', () => {
+    closeAccountMenu(); setMenu(false); setExploreOpen(false);
+    commandPalette.open({ trigger: $('#top-search-toggle') });
+  });
   $('#top-upload')?.addEventListener('click', (event) => { if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; event.preventDefault(); state.uploadReturnPath = location.pathname + location.search; openUpload().catch((error) => notify(error.message, 'error')); });
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
   if (typeof matchMedia === 'function') {
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (!storedTheme()) setTheme(systemTheme()); });
   }
+  preferences.subscribe((event) => {
+    if (event.key === 'theme') {
+      applyThemeAnimated(event.value || systemTheme());
+      return;
+    }
+    if (event.key === 'copyFormat') {
+      const select = $('#gallery-copy-format');
+      if (select && select.value !== event.value) select.value = event.value;
+      for (const card of $$('.image-card')) card._syncCopyLabel?.();
+      return;
+    }
+    if (event.key === 'gridMode') {
+      if (state.listingView !== event.value) applyGridMode(event.value);
+      return;
+    }
+    if (event.key === 'columnsDesktop' || event.key === 'columnsMobile') {
+      syncColumnControl();
+      const grid = $('#listing-grid');
+      if (grid && (grid.dataset.view === 'square' || grid.classList.contains('album-grid'))) arrangeGrid(grid);
+      return;
+    }
+    if (event.key === 'pagination') {
+      const paging = $('#gallery-pagination-mode');
+      if (paging && paging.value !== event.value) {
+        paging.value = event.value;
+        listingSnapshots.delete(location.pathname + location.search);
+        renderRoute().catch(handlePageError);
+      }
+    }
+  });
   $$('dialog').forEach(bindDialogBackdrop);
   document.addEventListener('click', (event) => { const target = event.target instanceof Element ? event.target : null; if (!target) return;
-    if (!target.closest('#top-search-form,#top-search-toggle')) setSearchOpen(false);
     if (!target.closest('.account-menu')) closeAccountMenu();
     const link = target.closest('a[data-route]'); if (link && !event.defaultPrevented && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); const card = link.closest('.image-card'); const checkbox = card && $('input[data-image-id]', card); if (state.selectionMode && !state.listingViewer && checkbox) { checkbox.click(); return; } const url = new URL(link.href); const next = url.pathname + url.search; if (!state.listingViewer && card && listingImagePath(next) && typeof HTMLDialogElement !== 'undefined') openListingViewer(next, link); else navigate(next); return; }
     if (shellNav.isDrawerOpen() && !target.closest('#site-menu,#top-left-toggle')) setMenu(false);
     if (!target.closest('#explore-menu,#explore-menu-toggle')) setExploreOpen(false);
   });
-  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { if (closeAccountMenu(true)) { event.preventDefault(); return; } if ($('#top-search-form') && !$('#top-search-form').hidden) { setSearchOpen(false, true); event.preventDefault(); return; } const menuOpen = shellNav.isDrawerOpen(); if (menuOpen) { setMenu(false, true); event.preventDefault(); return; } const exploreOpen = $('#explore-menu') && !$('#explore-menu').hidden; setExploreOpen(false, exploreOpen); }
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { if (closeAccountMenu(true)) { event.preventDefault(); return; } const menuOpen = shellNav.isDrawerOpen(); if (menuOpen) { setMenu(false, true); event.preventDefault(); return; } const exploreOpen = $('#explore-menu') && !$('#explore-menu').hidden; setExploreOpen(false, exploreOpen); }
     if (event.key === ' ' && state.selectionMode && !state.listingViewer && event.target instanceof Element && event.target.closest('.image-card-link')) { const checkbox = $('input[data-image-id]', event.target.closest('.image-card')); if (checkbox) { event.preventDefault(); checkbox.click(); return; } }
     if (!canonicalHere().startsWith('/image/') || !state.currentImage || $$('dialog[open]').some(dialog => dialog.id !== 'listing-viewer') || event.ctrlKey || event.metaKey || event.altKey || isEditingTarget(event.target) || event.target instanceof HTMLMediaElement || event.target instanceof HTMLCanvasElement) return;
     if (event.key === 'Escape' && state.listingViewer) return;
@@ -2042,7 +2200,7 @@ function wireShell() {
   document.addEventListener('drop', (event) => { if (!canUpload() || state.uploadBusy || $$('dialog[open]').some((dialog) => dialog.id !== 'upload-dialog') || ![...(event.dataTransfer?.types || [])].includes('Files')) return; event.preventDefault(); openUpload([...event.dataTransfer.files]).catch((error) => notify(error.message, 'error')); });
   window.addEventListener('popstate', handleBrowserHistory);
   document.addEventListener('visibilitychange', refreshVisibleSession); window.addEventListener('pagehide', () => { releaseUploadPreviews(); state.siteDisplay?.destroy(); state.uploadChallenge?.destroy(); state.languageCleanup?.remove(); });
-  let resize; window.addEventListener('resize', () => { clearTimeout(resize); resize = setTimeout(() => { syncColumnControl(); const grid = $('#listing-grid'); if (grid && $('.image-card', grid)) arrangeGrid(grid); }, 100); });
+  let resize; window.addEventListener('resize', () => { clearTimeout(resize); resize = setTimeout(() => { syncColumnControl(); const grid = $('#listing-grid'); if (grid && $('.image-card', grid) && (grid.dataset.view === 'square' || grid.classList.contains('album-grid'))) arrangeGrid(grid); }, 100); });
 }
 function safeBrandAsset(value, kind) {
   if (typeof value !== 'string' || !['logo', 'favicon'].includes(kind)) return null;
@@ -2150,7 +2308,7 @@ function refreshSiteChrome() {
   state.siteDisplay?.refresh(state.site.display); applyLanguage(document, currentLanguage());
 }
 function uiContext() {
-  return { canonicalPath: value => canonicalPath(value, state.site), onLanguageChange: async () => { updateAccount(); refreshSiteChrome(); await renderRoute(); }, refreshSite, refreshMediaPreferences, onSiteUpdate: (site) => { if (site) applySite(site); }, api: contextApi, el, state, notify, navigate, routeLink, makeButton, copyText, updateAccount, settingsFrame, errorArea, setBusy, dateText, bytes, safeReturnPath, redirectGitHub, oauthErrorMessage, imageCard, fillGrid, arrangeGrid, mountPreviewRecovery, setGalleryContext, emptyState, siteTitle, stopVideos, coverSensitive, refreshUploadLimits }; 
+  return { canonicalPath: value => canonicalPath(value, state.site), onLanguageChange: async () => { updateAccount(); refreshSiteChrome(); await renderRoute(); }, refreshSite, refreshMediaPreferences, onSiteUpdate: (site) => { if (site) applySite(site); }, api: contextApi, el, state, preferences, notify, navigate, routeLink, makeButton, copyText, updateAccount, settingsFrame, errorArea, setBusy, dateText, bytes, safeReturnPath, redirectGitHub, oauthErrorMessage, imageCard, fillGrid, arrangeGrid, mountCardCopy, mountPreviewRecovery, setGalleryContext, emptyState, siteTitle, stopVideos, coverSensitive, refreshUploadLimits }; 
 }
 function redirectGitHub(value) {
   const url = new URL(value, location.origin);
@@ -2236,6 +2394,7 @@ function stopPageEnhancements() {
   state.viewerCleanup?.(); state.viewerCleanup = null;
   state.listingObserver?.disconnect(); state.listingObserver = null;
   state.panoramaCleanup?.(); state.panoramaCleanup = null;
+  justifiedGrid.disconnect();
 }
 async function refreshMediaPreferences() {
   const actor = state.user?.id;
@@ -2294,28 +2453,50 @@ function appendMediaInformation(about, image) {
   const entries = Object.entries(image.exif || {}).filter(([key, value]) => labels[key] && typeof value === 'string' && value.length < 2000);
   if (entries.length) { const section = el('section', 'exif-information'); section.append(el('h3', '', '拍摄信息')); const list = el('dl', 'viewer-info'); for (const [key, value] of entries) list.append(el('dt', '', labels[key]), el('dd', '', value)); section.append(list); about.append(section); }
 }
-function displayColumnsKey() { return innerWidth < 768 ? 'gallery-columns-mobile' : 'gallery-columns-desktop'; }
+function displayColumnsKey() { return innerWidth < 768 ? 'mobile' : 'desktop'; }
 function syncColumnControl(columns = $('#gallery-columns')) {
-  if (!columns) return; const key = displayColumnsKey();
-  if (columns.dataset.preferenceKey !== key) {
-    const values = [['auto', '自动列数'], ...Array.from({ length: innerWidth < 768 ? 3 : 8 }, (_, index) => [String(index + 1), `${index + 1}列`])];
-    columns.replaceChildren(...values.map(([value, label]) => { const option = el('option', '', label); option.value = value; return option; })); columns.dataset.preferenceKey = key;
+  if (!columns) return; const scope = displayColumnsKey();
+  if (columns.dataset.preferenceKey !== scope) {
+    const values = [['auto', '自动列数'], ...Array.from({ length: scope === 'mobile' ? 3 : 8 }, (_, index) => [String(index + 1), `${index + 1}列`])];
+    columns.replaceChildren(...values.map(([value, label]) => { const option = el('option', '', label); option.value = value; return option; })); columns.dataset.preferenceKey = scope;
   }
-  columns.value = remember(key, 'auto'); if (!columns.value) columns.value = 'auto';
+  columns.value = preferences.getColumns(scope === 'mobile'); if (!columns.value) columns.value = 'auto';
+  columns.hidden = preferences.getGridMode() === 'justified';
 }
 function mountListingPreferences(tools) {
   const group = el('div', 'listing-preferences');
+  const copyFormat = el('select', 'sort-select'); copyFormat.id = 'gallery-copy-format'; copyFormat.setAttribute('aria-label', t('默认复制格式'));
+  for (const item of COPY_FORMAT_OPTIONS) {
+    const option = el('option', '', `${t('复制')}: ${item.label}`);
+    option.value = item.id;
+    copyFormat.append(option);
+  }
+  copyFormat.value = preferences.getCopyFormat();
+  copyFormat.addEventListener('change', () => {
+    preferences.setCopyFormat(copyFormat.value);
+    notify(`${t('默认复制格式已设为')} ${copyFormatMeta(copyFormat.value).label}`);
+  });
+  group.append(copyFormat);
+
   const columns = el('select', 'sort-select'); columns.id = 'gallery-columns'; columns.setAttribute('aria-label', '每行图片列数');
   syncColumnControl(columns);
-  columns.addEventListener('change', () => { if (columns.dataset.preferenceKey !== displayColumnsKey()) { syncColumnControl(columns); return; } savePreference(displayColumnsKey(), columns.value); const grid = $('#listing-grid'); if (grid) arrangeGrid(grid); }); group.append(columns);
+  columns.addEventListener('change', () => {
+    if (columns.dataset.preferenceKey !== displayColumnsKey()) { syncColumnControl(columns); return; }
+    preferences.setColumns(displayColumnsKey() === 'mobile', columns.value);
+    const grid = $('#listing-grid'); if (grid) arrangeGrid(grid);
+  });
+  group.append(columns);
+
   const paging = el('select', 'sort-select'); paging.id = 'gallery-pagination-mode'; paging.setAttribute('aria-label', '翻页方式');
   for (const [value, label] of [['pages', '分页浏览'], ['more', '加载更多'], ['auto', '滚动加载']]) { const option = el('option', '', label); option.value = value; paging.append(option); }
-  paging.value = remember('gallery-pagination', 'pages'); paging.addEventListener('change', () => { savePreference('gallery-pagination', paging.value); listingSnapshots.delete(location.pathname + location.search); renderRoute().catch(handlePageError); }); group.append(paging); tools.append(group);
+  paging.value = preferences.getPagination();
+  paging.addEventListener('change', () => { preferences.setPagination(paging.value); listingSnapshots.delete(location.pathname + location.search); renderRoute().catch(handlePageError); });
+  group.append(paging); tools.append(group);
 }
 function mountGalleryPager(content, grid, result, params, version, loadedPage = result.page, snapshotKey = location.pathname + location.search) {
   if (result.pages <= 1) return;
   const pages = el('nav', 'listing-pager'); pages.setAttribute('aria-label', '图片翻页'); content.append(pages);
-  const mode = remember('gallery-pagination', 'pages');
+  const mode = preferences.getPagination();
   if (mode === 'pages') {
     const jumpTo = page => { const path = listingURL({ page }); routeScroll.delete(path); navigate(path); };
     const prev = makeButton(t('上一页'), 'secondary small', () => jumpTo(state.page - 1)); prev.disabled = state.page <= 1;
@@ -2366,23 +2547,25 @@ async function renderMediaSettings(version) {
   form.append(el('p', 'muted form-hint', '展示偏好不会改变图片本身或相册的访问权限；单次上传可另选拍摄信息处理方式。'));
   checkField(form, 'preference-profile-private', '隐藏个人主页', response.preferences.profile_private === true);
   form.append(el('p', 'muted form-hint', '隐藏主页和资料发现，不更改已有图片及相册的可见范围。'));
-  selectField(form, 'preference-columns-desktop', '桌面每行列数', [['auto', '自动'], ...Array.from({ length: 8 }, (_, i) => [String(i + 1), `${i + 1}列`])], remember('gallery-columns-desktop', 'auto'));
-  selectField(form, 'preference-columns-mobile', '手机每行列数', [['auto', '自动'], ['1', '1列'], ['2', '2列'], ['3', '3列']], remember('gallery-columns-mobile', 'auto'));
-  selectField(form, 'preference-pagination', '浏览方式', [['pages', '分页浏览'], ['more', '点击加载更多'], ['auto', '滚动加载']], remember('gallery-pagination', 'pages'));
+  selectField(form, 'preference-columns-desktop', '桌面每行列数', [['auto', '自动'], ...Array.from({ length: 8 }, (_, i) => [String(i + 1), `${i + 1}列`])], preferences.getColumns(false));
+  selectField(form, 'preference-columns-mobile', '手机每行列数', [['auto', '自动'], ['1', '1列'], ['2', '2列'], ['3', '3列']], preferences.getColumns(true));
+  selectField(form, 'preference-pagination', '浏览方式', [['pages', '分页浏览'], ['more', '点击加载更多'], ['auto', '滚动加载']], preferences.getPagination());
   form.append(el('p', 'muted form-hint', '列数和翻页方式只保存在此浏览器，手机和桌面分别设置。'));
   const failure = el('div', 'error-box'); failure.dataset.error = ''; failure.hidden = true; form.append(failure); const submit = el('button', 'button primary', '保存设置'); submit.type = 'submit'; form.append(submit); body.append(form);
   form.addEventListener('submit', async event => {
     event.preventDefault(); if (!form.reportValidity() || actor !== state.user?.id || version !== state.routeVersion) return; failure.hidden = true; setBusy(form, true);
     try { const result = await api('/api/account/media-preferences', { method: 'PATCH', body: { sensitive_mode: $('#preference-sensitive-mode', form).value, exif_preference: $('#preference-exif', form).value, profile_private: $('#preference-profile-private', form).checked } }); if (actor !== state.user?.id || version !== state.routeVersion) return;
-      state.mediaPreferences = result.preferences; savePreference('gallery-columns-desktop', $('#preference-columns-desktop', form).value); savePreference('gallery-columns-mobile', $('#preference-columns-mobile', form).value); savePreference('gallery-pagination', $('#preference-pagination', form).value); notify('展示与上传设置已保存');
+      state.mediaPreferences = result.preferences; preferences.setColumns(false, $('#preference-columns-desktop', form).value); preferences.setColumns(true, $('#preference-columns-mobile', form).value); preferences.setPagination($('#preference-pagination', form).value); notify('展示与上传设置已保存');
     } catch (error) { if (form.isConnected) errorArea(form, error); } finally { if (form.isConnected) setBusy(form, false); }
   });
 }
 
 async function start() {
   const [site, config, session, providers] = await Promise.all([api('/api/site'), api('/api/features'), api('/api/session'), api('/api/auth/providers').catch(() => ({ github: { enabled: false, configured: false } }))]); state.providers = providers; state.twoFactorPending = Boolean(session.two_factor_pending); state.site = site.site; state.features = config.features; state.limits = config.limits; state.user = session.user; state.csrf = session.csrf;
+  preferences.setShellHint(state.user ? 'workspace' : 'showcase');
   await refreshMediaPreferences(); updateAccount(); wireShell(); await mountSiteChrome(); state.booted = true;
   if (state.pendingConsentPath) { flushAccessConsent(); return; }
   await renderRoute();
+  requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('pg-shell-animated')));
 }
 start().catch(handlePageError);

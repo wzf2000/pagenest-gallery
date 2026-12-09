@@ -387,6 +387,8 @@ code, pre, .code-output, .secret-output, .api-endpoint, .security-secret, .recov
 }
 .modal-wide { width: min(760px, calc(100% - 24px)); }
 .modal-confirm { width: min(440px, calc(100vw - 24px)); }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .modal::backdrop { background: var(--pg-scrim); }
 
 .modal-header {
@@ -497,6 +499,9 @@ code, pre, .code-output, .secret-output, .api-endpoint, .security-secret, .recov
   min-height: 180px;
   padding: 36px 12px;
   color: var(--pg-ink-muted);
+}
+#view > .loading {
+  min-height: calc(100dvh - var(--pg-topbar-height));
 }
 .spinner {
   display: inline-block;

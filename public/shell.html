@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/assets/styles/upload.css">
   <link rel="stylesheet" href="/assets/styles/auth.css">
   <link rel="stylesheet" href="/assets/styles/admin.css">
+  <script src="/assets/ui/boot.js"></script>
   <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
@@ -41,8 +42,7 @@
         </nav>
       </div>
       <div class="top-bar-center">
-        <button id="top-search-toggle" class="top-nav-button top-search-pill" type="button" aria-label="搜索" aria-expanded="false" aria-controls="top-search-form" data-requires="search"><span class="search-pill-lead"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><span class="search-pill-text" data-i18n="搜索图片、相册或标签…">搜索图片、相册或标签…</span></span><kbd class="search-kbd" aria-hidden="true">⌘K</kbd></button>
-        <form id="top-search-form" class="top-search-form" action="/search/images" method="get" hidden><input type="search" name="q" aria-label="搜索图片" placeholder="搜索图片、相册或用户" data-i18n-placeholder="搜索图片、相册或用户" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search"><button type="submit" aria-label="提交搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></form>
+        <button id="top-search-toggle" class="top-nav-button top-search-pill" type="button" aria-label="搜索" aria-expanded="false" aria-haspopup="dialog" aria-controls="command-palette-dialog" data-requires="search"><span class="search-pill-lead"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><span class="search-pill-text" data-i18n="搜索图片、相册或标签…">搜索图片、相册或标签…</span></span><kbd class="search-kbd" aria-hidden="true">⌘K</kbd></button>
       </div>
       <div class="top-bar-right">
         <a id="top-upload" class="top-nav-button" href="/upload" aria-label="上传图片" data-route data-requires="uploads"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4M4 15v5h16v-5"/></svg><span class="nav-text" data-i18n="上传">上传</span></a>
@@ -61,6 +61,7 @@
   <dialog id="album-dialog" class="modal" aria-labelledby="album-form-title"></dialog>
   <dialog id="image-dialog" class="modal" aria-labelledby="image-title"></dialog>
   <dialog id="keys-dialog" class="modal modal-wide" aria-labelledby="keys-title"></dialog>
+  <dialog id="command-palette-dialog" class="modal command-palette-dialog" closedby="any" aria-labelledby="command-palette-title" aria-modal="true"></dialog>
   <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
   <noscript><p class="error-box">请启用 JavaScript 后使用图片上传与整理功能。</p></noscript>
 </body>

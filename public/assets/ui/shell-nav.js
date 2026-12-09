@@ -51,9 +51,9 @@ function navIcon(name) {
 }
 
 export function createShellNav({
-  state, t, el, $, $$, routeLink, canonicalHere, canonicalPath, profilePath, logoutUser,
+  state, preferences = null, t, el, $, $$, routeLink, canonicalHere, canonicalPath, profilePath, logoutUser, openCommandPalette = null,
 }) {
-  let collapsed = readCollapsedPreference();
+  let collapsed = preferences ? preferences.getSidebarCollapsed() : readCollapsedPreference();
   let drawerOpen = false;
   let touchStartX = null;
   let touchStartY = null;
@@ -67,6 +67,13 @@ export function createShellNav({
   function resolveMode() {
     const path = canonicalHere().replace(/\/$/, '') || '/';
     if (document.body.classList.contains('page-auth') || path === '/consent') return 'auth';
+    if (!state.booted && preferences) {
+      if (path.startsWith('/image/') || path === '/login' || path === '/signup' || path.startsWith('/account/')) {
+        return path.startsWith('/image/') ? 'showcase' : 'auth';
+      }
+      const hint = preferences.getShellHint();
+      if (hint === 'workspace') return 'workspace';
+    }
     if (!state.user) return 'showcase';
     if (path.startsWith('/image/')) return 'showcase';
     if (path.startsWith('/album/') && state.album && !state.album.owned) {
@@ -84,6 +91,8 @@ export function createShellNav({
     const rail = isDesktopRailMode(mode);
     document.body.dataset.shellMode = mode;
     document.body.classList.toggle('sidebar-collapsed', mode === 'workspace' && collapsed);
+    delete document.documentElement.dataset.pgBootShell;
+    delete document.documentElement.dataset.pgBootCollapsed;
 
     if (rail && drawerOpen) drawerOpen = false;
     document.body.classList.toggle('menu-open', !rail && drawerOpen);
@@ -155,12 +164,22 @@ export function createShellNav({
     }
   }
 
+  function setSidebarCollapsed(nextCollapsed) {
+    collapsed = Boolean(nextCollapsed);
+    if (preferences) preferences.setSidebarCollapsed(collapsed);
+    else saveCollapsedPreference(collapsed);
+    syncBodyAndAria();
+    return collapsed;
+  }
+
+  function toggleSidebar() {
+    return setSidebarCollapsed(!collapsed);
+  }
+
   function togglePrimaryNav() {
     const mode = resolveMode();
     if (isDesktopRailMode(mode)) {
-      collapsed = !collapsed;
-      saveCollapsedPreference(collapsed);
-      syncBodyAndAria();
+      toggleSidebar();
       return;
     }
     setDrawerOpen(!drawerOpen, true);
@@ -386,23 +405,37 @@ export function createShellNav({
     }
 
     document.addEventListener('keydown', (event) => {
+      const path = canonicalHere().replace(/\/$/, '') || '/';
+      const blockedSurface = document.body.classList.contains('page-auth') || path === '/consent';
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
-        if (!state.features.search || document.body.classList.contains('page-auth') || $$('dialog[open]').length) return;
+        if (blockedSurface) return;
+        const palette = $('#command-palette-dialog');
+        const paletteOpen = Boolean(palette?.open);
+        const otherOpenDialogs = $$('dialog[open]').some((dialog) => dialog.id !== 'command-palette-dialog');
+        if (otherOpenDialogs) return;
+        if (!paletteOpen && isEditingTarget(event.target)) return;
         event.preventDefault();
         closeAccountMenu();
         setExploreOpen(false);
         setDrawerOpen(false);
-        setSearchOpen(true);
+        if (typeof openCommandPalette === 'function') openCommandPalette();
+        else setSearchOpen(true);
         return;
       }
       if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !isEditingTarget(event.target)) {
-        if (!state.features.search || document.body.classList.contains('page-auth') || $$('dialog[open]').length) return;
+        if (!state.features.search || blockedSurface || $$('dialog[open]').length) return;
         event.preventDefault();
         closeAccountMenu();
         setExploreOpen(false);
         setDrawerOpen(false);
-        setSearchOpen(true);
+        if (typeof openCommandPalette === 'function') openCommandPalette();
+        else setSearchOpen(true);
       }
+    });
+
+    preferences?.subscribeKey?.('sidebarCollapsed', (nextCollapsed) => {
+      collapsed = Boolean(nextCollapsed);
+      syncBodyAndAria();
     });
 
     if (typeof desktopMQ.addEventListener === 'function') {
@@ -415,6 +448,9 @@ export function createShellNav({
     updateActive,
     sync: syncBodyAndAria,
     setDrawerOpen,
+    setSidebarCollapsed,
+    toggleSidebar,
+    canCollapseSidebar: () => isDesktopRailMode(),
     isDrawerOpen: () => !isDesktopRailMode() && drawerOpen,
     bindEvents,
   };
