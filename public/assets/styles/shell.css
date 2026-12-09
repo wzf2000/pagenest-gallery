@@ -8,9 +8,6 @@ body {
   flex-direction: column;
   min-height: 100dvh;
 }
-body.pg-shell-animated {
-  transition: padding-inline-start var(--pg-duration) var(--pg-ease);
-}
 
 #view {
   flex: 1 0 auto;
@@ -117,6 +114,7 @@ body.pg-shell-animated {
 }
 #site-logo {
   max-width: 240px;
+  overflow: hidden;
   padding: 4px 6px;
   border-radius: var(--pg-radius-sm);
 }
@@ -127,6 +125,7 @@ body.pg-shell-animated {
 #site-name,
 #sidebar-site-name {
   display: block;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -834,6 +833,9 @@ body.menu-open #site-menu-backdrop {
 
 /* Desktop Authenticated Workspace Mode (>= 1024px) */
 @media (min-width: 1024px) {
+  body.pg-shell-animated {
+    transition: padding-inline-start var(--pg-duration) var(--pg-ease);
+  }
   body:not(.page-auth) .top-bar-inner,
   body:not(.page-auth) #top-bar > .content-width {
     display: grid;

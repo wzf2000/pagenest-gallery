@@ -2,6 +2,59 @@
 
 /* PageNest Gallery — Upload Drawer, Queue Cards, Chunked Progress & Results */
 
+/* Full-Viewport Drag-and-Drop Overlay */
+.pg-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  pointer-events: none;
+  background: rgba(18, 28, 23, 0.72);
+  backdrop-filter: blur(4px);
+  opacity: 0;
+  transition: opacity var(--pg-duration) var(--pg-ease);
+}
+.pg-drop-overlay.is-active { opacity: 1; }
+.pg-drop-frame {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: min(560px, 100%);
+  min-height: min(320px, 60dvh);
+  padding: 36px 28px;
+  border: 2px dashed color-mix(in oklab, var(--pg-accent) 70%, #FFFFFF);
+  border-radius: var(--pg-radius-lg);
+  color: #EEF2EF;
+  background: rgba(27, 36, 31, 0.9);
+  box-shadow: var(--pg-shadow-float);
+  text-align: center;
+}
+.pg-drop-icon {
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 68px;
+  border-radius: 18px;
+  color: #7CB096;
+  background: rgba(124, 176, 150, 0.16);
+}
+.pg-drop-icon svg { width: 32px; height: 32px; }
+.pg-drop-title {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.pg-drop-subtitle {
+  margin: 0;
+  color: #B3C0B8;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
 dialog.upload-panel,
 #upload-dialog.upload-panel {
   position: fixed;
@@ -220,6 +273,38 @@ dialog.upload-panel,
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+.upload-card-status {
+  min-height: 15px;
+  color: var(--pg-accent);
+  font-weight: 500;
+}
+.upload-chunk-badge {
+  position: absolute;
+  z-index: 1;
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: #FFFFFF;
+  background: rgba(18, 22, 20, 0.74);
+  font-size: 10px;
+  font-weight: 600;
+}
+.upload-card-progress {
+  height: 3px;
+  width: 100%;
+  background: var(--pg-surface-raised);
+}
+.upload-card-progress-fill {
+  width: 0%;
+  height: 100%;
+  background: var(--pg-accent);
+  transition: width var(--pg-duration) var(--pg-ease);
+}
+.upload-queue-item.is-processing .upload-card-progress-fill {
+  opacity: 0.7;
+  animation: pg-progress-pulse 1.2s ease-in-out infinite;
+}
 .upload-queue-item .remove {
   position: absolute;
   top: 8px;
@@ -258,7 +343,42 @@ dialog.upload-panel,
   border-radius: var(--pg-radius-md);
   background: var(--pg-surface-soft);
 }
-.upload-options summary { color: var(--pg-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
+.upload-options summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  color: var(--pg-ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.upload-options summary::-webkit-details-marker { display: none; }
+.upload-options summary::before {
+  content: "▸";
+  display: inline-block;
+  flex: 0 0 auto;
+  color: var(--pg-ink-muted);
+  font-size: 12px;
+  line-height: 1;
+  transition: transform var(--pg-duration) var(--pg-ease), color var(--pg-duration) var(--pg-ease);
+}
+.upload-options summary:hover::before { color: var(--pg-accent); }
+.upload-options[open] summary::before {
+  transform: rotate(90deg);
+  color: var(--pg-accent);
+}
+.upload-defaults-pill {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--pg-line-strong);
+  border-radius: 99px;
+  color: var(--pg-ink-secondary);
+  background: var(--pg-surface);
+  font-size: 11px;
+  font-weight: 500;
+}
 .upload-options[open] summary { margin-bottom: 18px; }
 
 .upload-panel-actions {
@@ -270,13 +390,56 @@ dialog.upload-panel,
 }
 .upload-panel-actions .button { min-height: 42px; padding-inline: 26px; }
 
+.upload-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 820px;
+  margin: 18px auto 6px;
+}
+.upload-phase-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--pg-line-strong);
+  border-radius: 99px;
+  color: var(--pg-ink-secondary);
+  background: var(--pg-surface-soft);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.upload-phase-badge[data-phase="transfer"] {
+  border-color: color-mix(in oklab, var(--pg-accent) 40%, var(--pg-line));
+  color: var(--pg-accent);
+  background: var(--pg-accent-tint);
+}
+.upload-phase-badge[data-phase="processing"] {
+  border-color: var(--pg-secondary);
+  color: var(--pg-secondary);
+  background: var(--pg-surface-soft);
+}
+.upload-phase-badge[data-phase="complete"] {
+  border-color: color-mix(in oklab, var(--pg-success) 45%, var(--pg-line));
+  color: var(--pg-success);
+  background: var(--pg-success-soft);
+}
+
 .upload-panel #upload-progress {
   height: 6px;
   max-width: 820px;
-  margin: 20px auto 10px;
+  margin: 6px auto 10px;
   border-radius: 99px;
 }
-.progress-track.is-processing .progress-fill { opacity: 0.68; }
+.progress-track.is-processing .progress-fill {
+  opacity: 0.78;
+  animation: pg-progress-pulse 1.2s ease-in-out infinite;
+}
+@keyframes pg-progress-pulse {
+  0%, 100% { opacity: 0.48; }
+  50% { opacity: 0.92; }
+}
 .upload-progress-status,
 .upload-progress-label {
   max-width: 820px;
@@ -317,13 +480,54 @@ dialog.upload-panel,
   grid-template-columns: minmax(230px, 32%) minmax(0, 1fr);
   grid-template-areas:
     "heading heading"
+    "batch batch"
     "queue codes"
     "organize organize";
   align-items: start;
-  gap: 24px 30px;
+  gap: 20px 30px;
   width: 100%;
   max-width: 1120px;
   margin: 4px auto 0;
+}
+.upload-batch-copy-bar {
+  grid-area: batch;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 16px;
+  border: 1px solid color-mix(in oklab, var(--pg-accent) 36%, var(--pg-line));
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-accent-tint);
+}
+.upload-batch-copy-primary {
+  min-height: 38px;
+  padding-inline: 18px;
+}
+.upload-batch-copy-formats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.upload-batch-format-btn.active {
+  border-color: var(--pg-accent);
+  color: var(--pg-accent);
+  background: var(--pg-surface);
+  font-weight: 600;
+}
+.upload-item-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 8px 10px;
+}
+.upload-item-actions .button {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 11px;
 }
 .upload-completed-heading {
   grid-area: heading;
@@ -537,9 +741,20 @@ body.page-upload #site-footer { display: none; }
   .upload-queue-summary { margin-top: 12px; font-size: 11px; }
   .queue-completed #upload-results {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "heading" "queue" "codes" "organize";
-    gap: 18px;
+    grid-template-areas: "heading" "batch" "queue" "codes" "organize";
+    gap: 16px;
     margin-top: 0;
+  }
+  .upload-batch-copy-bar {
+    padding: 12px;
+    gap: 8px;
+  }
+  .upload-batch-copy-primary {
+    width: 100%;
+    min-height: 42px;
+  }
+  .upload-batch-format-btn {
+    min-height: 36px;
   }
   .upload-completed-heading { padding-bottom: 14px; gap: 8px; }
   .upload-completed-heading h2,
@@ -562,6 +777,8 @@ body.page-upload #site-footer { display: none; }
   .upload-results-queue .upload-queue-item .info strong { font-size: 11px; }
   .upload-results-queue .upload-queue-item .info .muted { margin-top: 3px; font-size: 10px; }
   .upload-results-queue .upload-queue-item > .button { margin: 0 6px 6px; padding-block: 4px; font-size: 11px; min-height: 30px; }
+  .upload-results-queue .upload-queue-item .upload-item-actions { padding: 0 6px 8px; }
+  .upload-results-queue .upload-queue-item .upload-item-actions .button { min-height: 30px; font-size: 11px; }
   .upload-results-queue:has(> .upload-queue-item:only-child) { display: block; overflow: visible; padding-bottom: 0; }
   .upload-results-queue > .upload-queue-item:only-child {
     display: grid;
@@ -580,7 +797,8 @@ body.page-upload #site-footer { display: none; }
     object-fit: cover;
   }
   .upload-results-queue > .upload-queue-item:only-child .info { grid-area: info; align-self: end; min-width: 0; padding: 12px 13px 5px; }
-  .upload-results-queue > .upload-queue-item:only-child > .button { grid-area: action; justify-self: start; margin: 0 10px 10px; }
+  .upload-results-queue > .upload-queue-item:only-child > .button,
+  .upload-results-queue > .upload-queue-item:only-child > .upload-item-actions { grid-area: action; justify-self: start; margin: 0 10px 10px; padding: 0; }
   .upload-results-queue > .upload-queue-item:only-child > .upload-delete-credential { grid-column: 1 / -1; }
   .queue-completed .upload-result-codes .code-output { min-height: 100px; }
   .queue-completed .upload-result-organize { gap: 10px; padding-top: 12px; }

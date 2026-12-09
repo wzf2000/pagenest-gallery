@@ -1,6 +1,5 @@
 import { createRequestCache } from './gallery-request-cache.js';
-import { canResumeUpload, resumableUpload, cancelResumableUpload } from './resumable-upload.js';
-import { mountEditor, renderMetadataLinks } from './metadata-ui.js';
+import { mountEditor } from './metadata-ui.js';
 import { mountProfileMedia } from './profile-media-ui.js';
 import { renderConnections, renderSecurity, renderTwoFactorChallenge } from './identity-ui.js';
 import { renderAccountMail, mountAccountIdentity } from './account-mail-ui.js';
@@ -10,6 +9,8 @@ import { createShellNav } from './ui/shell-nav.js';
 import { preferences, COPY_FORMAT_OPTIONS, copyFormatMeta, formatMediaCode, normalizeGridMode } from './ui/preferences.js';
 import { createJustifiedGrid, targetRowHeightForViewport } from './ui/justified-grid.js';
 import { createCommandPalette } from './ui/command-palette.js';
+import { createLightboxViewer } from './ui/lightbox-viewer.js';
+import { createUploadFlow } from './ui/upload-flow.js';
 
 const requestCache = createRequestCache();
 const routeScroll = new Map();
@@ -177,31 +178,18 @@ function imageViewerPath(image) {
 }
 function safeShareTitle(image) { return (image.title || image.filename || '图片').replace(/[\[\]<>"'\n\r]/g, ''); }
 function isVideoMedia(media) { return typeof media?.mime === 'string' && media.mime.startsWith('video/'); }
-function uploadMimes() {
-  const images = Array.isArray(state.limits.supported_image_mimes) ? state.limits.supported_image_mimes : ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp'];
-  const allowed = Array.isArray(state.limits.allowed_mimes) ? state.limits.allowed_mimes : null;
-  const candidates = [...images, ...(state.features.video_uploads ? ['video/mp4', 'video/quicktime', 'video/webm'] : [])];
-  return candidates.filter(mime => !allowed || allowed.includes(mime));
-}
-function uploadFileKind(file) {
-  if (!(file instanceof File)) return null;
-  let mime = file.type.toLowerCase(); if (mime === 'image/x-ms-bmp') mime = 'image/bmp';
-  if (!mime || mime === 'application/octet-stream') { const ext = file.name.split('.').pop()?.toLowerCase(); mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' }[ext] || ''; }
-  if (!uploadMimes().includes(mime)) return null;
-  return mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : null;
-}
-function uploadAccept() { const mimes = uploadMimes(); return [...mimes, ...(mimes.includes('image/bmp') ? ['image/x-ms-bmp'] : [])].join(','); }
 async function refreshUploadLimits() {
-  const result = await api('/api/features'); state.limits = result.limits; state.features = result.features; updateAccount();
-  const input = $('#upload-files'); if (input) input.accept = uploadAccept();
+  const result = await uploadFlow.refreshUploadLimits();
+  updateAccount();
+  return result;
 }
-function markdownCode(media) { return isVideoMedia(media) ? `[${safeShareTitle(media)}](${media.url})` : `![${safeShareTitle(media)}](${media.url})`; }
-function htmlCode(media) { return isVideoMedia(media) ? `<video controls preload="metadata" src="${media.url}" poster="${media.medium_url || media.thumb_url}"></video>` : `<img src="${media.url}" alt="${safeShareTitle(media)}">`; }
-function bbCode(media) { return isVideoMedia(media) ? `[url=${media.url}]${safeShareTitle(media)}[/url]` : `[img]${media.url}[/img]`; }
+function markdownCode(media) { return formatMediaCode(media, 'markdown', safeShareTitle); }
 function stopVideos(root = $('#view')) { if (!root) return; for (const video of $$('video', root)) { video.pause(); video.removeAttribute('src'); video.load(); } }
 
 function effectivePrivacy(image) { return image.effective_visibility || image.visibility; }
-function isEditingTarget(target) { return target instanceof Element && Boolean(target.closest('input,textarea,select,[contenteditable="true"]')); }
+function isEditingTarget(target) {
+  return target instanceof Element && (Boolean(target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) || (target instanceof HTMLElement && target.isContentEditable));
+}
 setTheme(storedTheme() || systemTheme());
 state.listingView = preferences.getGridMode();
 shellNav.sync();
@@ -210,8 +198,13 @@ const justifiedGrid = createJustifiedGrid({
   getColumns: () => columnCount(),
   onSquareColumnSync: () => syncColumnControl(),
 });
+let uploadFlow = null;
+let lightboxViewer = null;
 commandPalette = createCommandPalette({
-  state, preferences, shellNav, t, el, $, api, notify, bytes, navigate, imageViewerPath, canUpload, openUpload, openAlbumForm, toggleTheme,
+  state, preferences, shellNav, t, el, $, api, notify, bytes, navigate, imageViewerPath,
+  canUpload: () => uploadFlow?.canUpload() ?? false,
+  openUpload: (...args) => uploadFlow?.openUpload(...args),
+  openAlbumForm, toggleTheme,
   applyGridMode: (mode) => applyGridMode(mode),
 });
 
@@ -336,7 +329,22 @@ function notify(message, kind = 'success') {
   while (stack.children.length >= 2) stack.firstElementChild?.remove();
   const toast = el('div', `toast ${kind}`, message);
   stack.append(toast);
-  setTimeout(() => toast.remove(), kind === 'error' ? 8000 : 4200);
+  if (typeof stack.showPopover === 'function') {
+    try {
+      if (stack.matches(':popover-open')) stack.hidePopover();
+    } catch {}
+    try {
+      stack.showPopover();
+    } catch {}
+  }
+  setTimeout(() => {
+    toast.remove();
+    if (!stack.children.length && typeof stack.hidePopover === 'function') {
+      try {
+        if (stack.matches(':popover-open')) stack.hidePopover();
+      } catch {}
+    }
+  }, kind === 'error' ? 8000 : 4200);
 }
 
 function emptyState(title, message, icon = 'image') {
@@ -364,21 +372,11 @@ function showDialog(dialog) {
 }
 
 function closeDialog(dialog) {
-  if (dialog.id === 'upload-dialog' && state.uploadBusy) return;
-  if (dialog.id === 'upload-dialog' && dialog.open && state.uploadFiles.length) { confirmDiscardUpload(dialog); return; }
+  if (dialog.id === 'upload-dialog') { uploadFlow.closeUploadDialog(dialog); return; }
   if (dialog.open) dialog.close();
 }
 function confirmDiscardUpload(upload) {
-  let dialog = $('#upload-discard-dialog'); if (dialog?.open) return;
-  dialog?.remove(); dialog = el('dialog', 'modal modal-confirm'); dialog.id = 'upload-discard-dialog';
-  dialog.setAttribute('aria-labelledby', 'upload-discard-title'); dialog.setAttribute('aria-describedby', 'upload-discard-description');
-  const body = el('div', 'modal-body'), title = el('h2', '', '保留待上传的文件？'); title.id = 'upload-discard-title';
-  const description = el('p', 'muted', `还有 ${state.uploadFiles.length} 个文件尚未上传。继续操作可保留当前选图和上传选项；放弃后将清空队列。`); description.id = 'upload-discard-description';
-  const actions = el('div', 'form-actions');
-  const keep = makeButton('继续上传', 'primary', () => dialog.close()); keep.autofocus = true;
-  const discard = makeButton('放弃并关闭', 'danger', () => { state.uploadFiles = []; dialog.close(); if (upload.open) upload.close(); });
-  actions.append(keep, discard); body.append(title, description, actions); dialog.append(body); document.body.append(dialog);
-  dialog.addEventListener('close', () => dialog.remove(), { once: true }); dialog.showModal();
+  uploadFlow.confirmDiscardUpload(upload);
 }
 
 function dialogFrame(dialog, title, bodyHtml, footerHtml = '') {
@@ -605,487 +603,47 @@ async function logoutUser() {
 }
 
 
-function canUpload() {
-  return !!state.features.uploads && !(state.site?.private && !state.user)
-    && (!!state.user || !!state.features.guest_uploads);
-}
+uploadFlow = createUploadFlow({
+  state,
+  preferences,
+  t,
+  el,
+  $,
+  $$,
+  api,
+  ApiError,
+  notify,
+  bytes,
+  navigate,
+  imageViewerPath,
+  isVideoMedia,
+  safeShareTitle,
+  profilePath: (...args) => profilePath(...args),
+  copyText: (...args) => copyText(...args),
+  makeButton: (...args) => makeButton(...args),
+  errorArea,
+  showDialog,
+  invalidateViewCache,
+  flushAccessConsent,
+  requestAccessConsent,
+  mountEditor,
+  mountChallenge,
+  openAlbumForm: (...args) => openAlbumForm(...args),
+  openBulkDialog: (...args) => openBulkDialog(...args),
+  mountUploadMediaControls: (...args) => mountUploadMediaControls(...args),
+  uploadMediaValues: (...args) => uploadMediaValues(...args),
+  albumPrivacyLabel: (...args) => albumPrivacyLabel(...args),
+  renderRoute: (...args) => renderRoute(...args),
+  svgIcon,
+  uiContext: (...args) => uiContext(...args),
+  isEditingTarget,
+});
 
-function releaseUploadPreviews() {
-  for (const url of state.previewUrls.values()) URL.revokeObjectURL(url);
-  state.previewUrls.clear();
-}
-
-function bindFileDrop(node) {
-  let depth = 0;
-  const filesOnly = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
-  node.addEventListener('dragenter', (event) => {
-    if (!filesOnly(event) || !canUpload()) return;
-    event.preventDefault(); depth++; node.classList.add('dragover');
-  });
-  node.addEventListener('dragover', (event) => {
-    if (filesOnly(event) && canUpload()) event.preventDefault();
-  });
-  node.addEventListener('dragleave', () => {
-    depth = Math.max(0, depth - 1); if (!depth) node.classList.remove('dragover');
-  });
-  node.addEventListener('drop', (event) => {
-    if (!filesOnly(event) || !canUpload()) return;
-    event.preventDefault(); event.stopPropagation(); depth = 0; node.classList.remove('dragover');
-    openUpload([...event.dataTransfer.files]).catch((error) => notify(error.message, 'error'));
-  });
-}
-
-function addUploadFiles(files) {
-  if (state.uploadBusy) return;
-  const accepted = [], skipped = [], limit = Number(state.limits.max_batch) || 10;
-  const maximum = Number(state.limits.max_upload_bytes) || Infinity;
-  for (const file of files) {
-    let reason = '';
-    if (!uploadFileKind(file)) reason = '不支持的文件类型';
-    else if (!file.size) reason = '文件为空';
-    else if (file.size > maximum) reason = `超过单张 ${bytes(maximum)} 上限`;
-    else if ([...state.uploadFiles, ...accepted].some(item => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified)) reason = '已在队列中';
-    else if (state.uploadFiles.length + accepted.length >= limit) reason = `本批最多 ${limit} 个文件`;
-    if (reason) skipped.push({ name: file.name, reason }); else accepted.push(file);
-  }
-  if (accepted.length && state.uploadResults.length) {
-    state.uploadResults = []; $('#upload-results')?.replaceChildren();
-    if ($('#upload-progress')) $('#upload-progress').hidden = true;
-    if ($('#upload-status')) $('#upload-status').textContent = '';
-  }
-  state.uploadFiles.push(...accepted);
-  $('#upload-selection-feedback')?.remove();
-  if (skipped.length) {
-    const feedback = el('details', 'upload-selection-feedback'); feedback.id = 'upload-selection-feedback'; feedback.open = skipped.length <= 3;
-    feedback.setAttribute('role', 'status'); feedback.setAttribute('aria-live', 'polite');
-    feedback.append(el('summary', '', `已添加 ${accepted.length} 个文件，跳过 ${skipped.length} 个`));
-    const list = el('ul'); for (const item of skipped.slice(0, 10)) list.append(el('li', '', `${item.name}：${item.reason}`));
-    if (skipped.length > 10) list.append(el('li', 'muted', `另有 ${skipped.length - 10} 个文件未加入，请分批选择。`));
-    feedback.append(list); $('#upload-form')?.before(feedback);
-  }
-  renderUploadFiles();
-}
-
-function refreshUploadStatus() {
-  flushAccessConsent();
-  const dialog = $('#upload-dialog');
-  if (!dialog || !$('#upload-heading', dialog)) return;
-  const queued = state.uploadFiles.length;
-  const completed = state.uploadResults.length;
-  const finished = !queued && completed > 0 && !state.uploadBusy;
-  $('#upload-form', dialog).hidden = finished;
-  const challenge = $('#upload-challenge', dialog); if (challenge) challenge.hidden = finished;
-  const remoteSection = $('#upload-url-section', dialog); if (remoteSection) remoteSection.hidden = finished;
-  const summary = $('#upload-queue-summary', dialog);
-  if (summary) { summary.hidden = !queued; $('.upload-batch-count', summary).textContent = `${queued} 个文件 · ${bytes(state.uploadFiles.reduce((sum, file) => sum + file.size, 0))}`; $('#upload-add-more', summary).disabled = state.uploadBusy; }
-  const step = state.uploadBusy ? 'upload' : completed && !queued ? 'complete' : 'choose';
-  $$('[data-upload-step]', dialog).forEach(node => { node.classList.toggle('active', node.dataset.uploadStep === step); node.setAttribute('aria-current', node.dataset.uploadStep === step ? 'step' : 'false'); });
-  const remoteOpen = Boolean($('#upload-url-section', dialog)?.open);
-  dialog.classList.toggle('queue-empty', !queued && !completed && !state.uploadBusy && !remoteOpen);
-  dialog.classList.toggle('queue-ready', !!queued && !state.uploadBusy);
-  dialog.classList.toggle('queue-uploading', state.uploadBusy);
-  dialog.classList.toggle('queue-completed', !queued && !!completed && !state.uploadBusy);
-  $('#upload-heading', dialog).textContent = state.uploadBusy ? (state.uploadSource === 'url' ? '正在获取网址图片' : (state.features.video_uploads ? '正在上传媒体文件' : '正在上传图片'))
-    : queued ? `已选择 ${queued} 个文件` : completed ? '上传完成' : (state.features.video_uploads ? '拖放图片或视频，或粘贴图片上传' : '拖放或粘贴图片到这里上传');
-  $('#upload-status-description', dialog).textContent = state.uploadBusy ? '正在处理上传队列，请稍候。'
-    : queued ? '您可以继续添加图片，展开选项调整本批内容，然后开始上传。'
-      : completed ? `已成功上传 ${completed} 个文件。下方可取得分享与嵌入代码。`
-        : '您也可以从设备中选择图片。';
-  $('#upload-limits', dialog).textContent = `JPG PNG GIF WEBP BMP${state.features.video_uploads ? ' · MP4 MOV WEBM' : ''} · 最大 ${bytes(state.limits.max_upload_bytes)} · 每批 ${state.limits.max_batch} 个文件`;
-  $('#upload-options', dialog).hidden = !queued && !remoteOpen;
-  $('#upload-panel-actions', dialog).hidden = !queued;
-  $('#upload-submit', dialog).disabled = !queued || state.uploadBusy || !!state.uploadAlbumsLoading || !!state.uploadAlbumFailed || !!state.uploadMetadataLoading || !!state.uploadMetadataFailed;
-  $('[data-close]', dialog).disabled = state.uploadBusy;
-  const resumeControls = $('#upload-resume-controls', dialog); if (resumeControls) resumeControls.hidden = !state.chunkResume || state.chunkResume.user_id !== state.user?.id || state.uploadFiles.length !== 1 || state.uploadFiles[0] !== state.chunkResume.file;
-  const resumeCancel = $('#upload-resume-cancel', dialog); if (resumeCancel) resumeCancel.disabled = state.uploadBusy;
-  const remoteInput = $('#upload-url-input', dialog); if (remoteInput) remoteInput.disabled = state.uploadBusy;
-  const remoteSubmit = $('#upload-url-submit', dialog); if (remoteSubmit) remoteSubmit.disabled = state.uploadBusy || !!state.uploadAlbumsLoading || !!state.uploadAlbumFailed || !!state.uploadMetadataLoading || !!state.uploadMetadataFailed;
-}
-
-function initUploadPanelEvents(dialog) {
-  if (dialog.dataset.uploadEventsBound) return;
-  dialog.dataset.uploadEventsBound = 'true';
-  dialog.addEventListener('cancel', (event) => { if (state.uploadBusy) event.preventDefault(); else if (state.uploadFiles.length) { event.preventDefault(); confirmDiscardUpload(dialog); } });
-  dialog.addEventListener('close', () => {
-    state.uploadChallenge?.destroy(); state.uploadChallenge = null; state.uploadChallengeReady = null; state.uploadChallengeError = null; state.uploadChallengeVersion = null;
-    if (state.uploadBusy) return;
-    state.uploadGeneration = (state.uploadGeneration || 0) + 1;
-    releaseUploadPreviews(); state.uploadFiles = []; state.chunkResume = null;
-    document.body.classList.remove('page-upload', 'upload-open');
-    const here = location.pathname + location.search;
-    const returnPath = state.uploadReturnPath && state.uploadReturnPath !== '/upload' ? state.uploadReturnPath : '/';
-    if (location.pathname.replace(/\/$/, '') === '/upload') {
-      state.uploadRefreshPending = false;
-      navigate(returnPath, { replace: true });
-    } else if (state.uploadRefreshPending && here === state.uploadOriginPath) {
-      state.uploadRefreshPending = false;
-      const view = $('#view'), wasInert = view.inert, wasBusy = view.getAttribute('aria-busy');
-      view.inert = true; view.setAttribute('aria-busy', 'true');
-      renderRoute().catch((error) => { if (error.name !== 'AbortError') notify(error.message, 'error'); }).finally(() => {
-        view.inert = wasInert; if (wasBusy === null) view.removeAttribute('aria-busy'); else view.setAttribute('aria-busy', wasBusy);
-      });
-    }
-  });
-}
-
-async function renderUploadPage() {
-  document.body.classList.add('page-upload');
-  const view = $('#view'); view.replaceChildren();
-  const page = el('section', 'upload-page');
-  page.append(el('h1', '', state.features.video_uploads ? '上传图片或视频' : '上传图片'), makeButton('选择文件', 'primary', () => openUpload())); view.append(page);
-  await openUpload();
-}
-
-async function openUpload(initialFiles = []) {
-  if (state.uploadBusy) { showDialog($('#upload-dialog')); return; }
-  if (!canUpload()) {
-    if (!state.user && state.features.accounts) navigate('/login?next=%2Fupload');
-    else notify('当前无法上传文件。', 'error');
-    return;
-  }
-  const dialog = $('#upload-dialog');
-  initUploadPanelEvents(dialog);
-  if (dialog.open) { mountUploadChallenge(dialog, state.uploadGeneration); addUploadFiles(initialFiles); return; }
-  const path = location.pathname + location.search;
-  if (location.pathname.replace(/\/$/, '') !== '/upload') state.uploadReturnPath = path;
-  state.uploadOriginPath = path;
-  state.uploadRefreshPending = false;
-  const targetAlbum = state.album?.owned ? state.album.id : null;
-  const actor = state.user?.id ?? null;
-  const generation = state.uploadGeneration = (state.uploadGeneration || 0) + 1;
-  releaseUploadPreviews(); state.uploadFiles = []; state.uploadResults = []; state.chunkResume = null;
-  state.uploadAlbumsLoading = !!(state.user && state.features.albums); state.uploadMetadataLoading = true; state.uploadMetadataFailed = false;
-  state.uploadAlbumFailed = false;
-  dialog.className = 'upload-panel';
-  dialog.classList.toggle('upload-page-panel', location.pathname.replace(/\/$/, '') === '/upload');
-  dialog.setAttribute('aria-labelledby', 'upload-title');
-  dialog.innerHTML = `
-    <div class="upload-panel-header"><h2 id="upload-title">${state.features.video_uploads ? '上传图片或视频' : '上传图片'}</h2><nav class="upload-stepper" aria-label="上传步骤"><span data-upload-step="choose">选择图片</span><span data-upload-step="upload">上传</span><span data-upload-step="complete">获取链接</span></nav><button class="close-button" data-close type="button" aria-label="关闭上传">×</button></div>
-    <div class="upload-panel-body">
-      <form id="upload-form">
-        <section class="upload-status" aria-live="polite">
-          <span class="upload-status-icon" aria-hidden="true"></span>
-          <h2 id="upload-heading">拖放或粘贴图片到这里上传</h2>
-          <p id="upload-status-description"></p>
-          <button class="upload-choose button secondary" type="button" id="upload-choose">从设备中选择图片</button>
-          <input id="upload-files" class="screen-reader-only" tabindex="-1" aria-label="选择要上传的文件" type="file" accept="${uploadAccept()}" multiple>
-          <p id="upload-limits" class="upload-limits"></p>
-        </section>
-        <div id="upload-queue-summary" class="upload-queue-summary" hidden><span class="upload-batch-count"></span><button class="button secondary small" id="upload-add-more" type="button">＋ 继续添加</button></div>
-        <ul id="upload-list" class="upload-queue"></ul>
-        <details id="upload-options" class="upload-options" hidden>
-          <summary>本批上传选项</summary>
-          <div class="upload-options-fields">
-            <div class="form-grid">
-              <div class="field"><label for="upload-title-input">图片标题（可选）</label><input id="upload-title-input" name="title" maxlength="200" placeholder="留空则使用文件名"></div>
-              <div class="field"><label for="upload-visibility">可见范围</label><select id="upload-visibility" name="visibility"><option value="public">公开</option><option value="unlisted">仅链接可见</option>${state.user ? '<option value="private">私密</option>' : ''}</select></div>
-            </div>
-            <div class="field" id="upload-album-field" hidden><label for="upload-album">添加到相册</label><select id="upload-album" name="album_id"><option value="">不添加到相册</option></select><span class="muted form-hint">图片仍受所在相册的访问权限约束。</span></div>
-            <div class="field"><label for="upload-description">描述（可选）</label><textarea id="upload-description" name="description" rows="2" maxlength="5000"></textarea></div>
-          </div>
-        </details>
-        <div class="error-box" data-error hidden></div>
-        <div class="progress-track" id="upload-progress" role="progressbar" aria-label="文件上传进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><div class="progress-fill"></div></div>
-        <p class="upload-progress-status muted" id="upload-status" role="status"></p>
-        <div class="upload-resume-controls" id="upload-resume-controls" hidden><span class="muted form-hint">分片进度已保留，再次点击上传可继续。</span><button class="button secondary small" id="upload-resume-cancel" type="button">取消分片任务</button></div>
-        ${!state.user ? '<div class="notice upload-guest-notice">访客上传后，请保存一次性删除凭据，离开页面后无法重新查询。</div>' : ''}
-        <div class="upload-panel-actions" id="upload-panel-actions" hidden><button class="button primary" id="upload-submit" type="submit">上传</button><button class="button secondary" id="upload-clear" type="button">清空队列</button></div>
-      </form>
-      <div id="upload-challenge" class="upload-challenge-slot"></div>
-      <div id="upload-results"></div>
-    </div>`;
-  mountUploadMediaControls($('#upload-form', dialog));
-  $('.upload-status-icon', dialog).append(svgIcon('upload'));
-  $('[data-close]', dialog).addEventListener('click', () => closeDialog(dialog));
-  $('#upload-choose', dialog).addEventListener('click', () => $('#upload-files', dialog).click());
-  $('#upload-add-more', dialog).addEventListener('click', () => $('#upload-files', dialog).click());
-  $('#upload-clear', dialog).addEventListener('click', () => { if (state.uploadBusy) return; state.uploadFiles = []; renderUploadFiles(); });
-  const input = $('#upload-files', dialog);
-  input.addEventListener('change', () => { addUploadFiles([...input.files]); input.value = ''; });
-  const panelBody = $('.upload-panel-body', dialog);
-  panelBody.addEventListener('dragover', (event) => {
-    if ([...(event.dataTransfer?.types || [])].includes('Files')) { event.preventDefault(); panelBody.classList.add('dragover'); }
-  });
-  panelBody.addEventListener('dragleave', () => panelBody.classList.remove('dragover'));
-  panelBody.addEventListener('drop', (event) => {
-    if (![...(event.dataTransfer?.types || [])].includes('Files')) return;
-    event.preventDefault(); event.stopPropagation(); panelBody.classList.remove('dragover'); addUploadFiles([...event.dataTransfer.files]);
-  });
-  const metadataContainer = el('div', 'metadata-editor'); $('.upload-options-fields', dialog).append(metadataContainer);
-  state.uploadMetadataEditor = mountEditor({ api, el, features: state.features }, metadataContainer);
-  state.uploadMetadataEditor.ready.then(() => { if (generation === state.uploadGeneration) { state.uploadMetadataLoading = false; refreshUploadStatus(); } }).catch((error) => { if (generation === state.uploadGeneration) { state.uploadMetadataLoading = false; state.uploadMetadataFailed = true; errorArea($('#upload-form', dialog), error); refreshUploadStatus(); } });
-  $('#upload-form', dialog).addEventListener('submit', submitUpload);
-  mountRemoteUpload(dialog);
-  mountUploadChallenge(dialog, generation);
-  $('#upload-resume-cancel', dialog).addEventListener('click', cancelCurrentResume);
-  addUploadFiles(initialFiles); document.body.classList.add('upload-open'); showDialog(dialog);
-  if (state.uploadAlbumsLoading) {
-    try {
-      const { items } = await api('/api/albums?scope=mine');
-      if (!dialog.open || state.uploadGeneration !== generation || (state.user?.id ?? null) !== actor || !$('#upload-album', dialog)) return;
-      const select = $('#upload-album', dialog);
-      for (const album of items) { const option = el('option', '', `${album.title} · ${albumPrivacyLabel(album)}`); option.value = album.id; select.append(option); }
-      $('#upload-album-field', dialog).hidden = false;
-      if (targetAlbum) {
-        if (!items.some((album) => album.id === targetAlbum)) throw new Error('当前相册不可用于上传，请关闭后重试。');
-        select.value = targetAlbum;
-        $('#upload-options', dialog).open = true;
-      }
-    } catch (error) {
-      if (dialog.open && state.uploadGeneration === generation && (state.user?.id ?? null) === actor) {
-        state.uploadAlbumFailed = true;
-        errorArea($('#upload-form', dialog), new Error(`未能读取相册，请关闭上传面板后重试：${error.message}`));
-      }
-    } finally {
-      if (state.uploadGeneration === generation) { state.uploadAlbumsLoading = false; refreshUploadStatus(); }
-    }
-  }
-}
-
-function renderUploadFiles() {
-  const list = $('#upload-list'); if (!list) return;
-  if (state.chunkResume && !state.uploadFiles.includes(state.chunkResume.file)) state.chunkResume = null;
-  for (const [file, url] of state.previewUrls) {
-    if (!state.uploadFiles.includes(file)) { URL.revokeObjectURL(url); state.previewUrls.delete(file); }
-  }
-  list.replaceChildren();
-  state.uploadFiles.forEach((file, index) => {
-    const item = el('li', 'upload-queue-item');
-    const preview = el('div', 'preview'); preview.append(el('span', 'upload-file-index', String(index + 1).padStart(2, '0')));
-    if (uploadFileKind(file) === 'video') { const placeholder = el('span', 'upload-video-preview'); placeholder.append(svgIcon('play'), el('span', '', '视频')); placeholder.setAttribute('aria-label', file.name + ' · 视频'); preview.append(placeholder); }
-    else { const photo = el('img', 'upload-file-preview'); if (!state.previewUrls.has(file)) state.previewUrls.set(file, URL.createObjectURL(file)); photo.src = state.previewUrls.get(file); photo.alt = file.name; photo.decoding = 'async'; preview.append(photo); }
-    const info = el('div', 'info'); info.append(el('strong', 'upload-file-name', file.name), el('span', 'muted', (uploadFileKind(file) === 'video' ? '视频 · ' : '') + bytes(file.size)));
-    $('.upload-file-name', info).title = file.name;
-    const remove = makeButton('移除', 'ghost small remove', () => {
-      const restoreFocus = document.activeElement === remove; state.uploadFiles.splice(index, 1); renderUploadFiles();
-      if (restoreFocus) { const remaining = $$('#upload-list .remove'); (remaining[Math.min(index, remaining.length - 1)] || $('#upload-choose'))?.focus({ preventScroll: true }); }
-    }); remove.setAttribute('aria-label', `移除文件：${file.name}`); remove.disabled = state.uploadBusy;
-    item.append(preview, info, remove); list.append(item);
-  });
-  refreshUploadStatus();
-}
-
-function xhrUpload(formData, onProgress) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest(); xhr.open('POST', '/api/images');
-    xhr.setRequestHeader('X-CSRF-Token', state.csrf); xhr.setRequestHeader('Accept', 'application/json'); xhr.responseType = 'json';
-    xhr.upload.addEventListener('progress', (event) => { if (event.lengthComputable) onProgress(Math.round(event.loaded * 100 / event.total)); });
-    xhr.addEventListener('load', () => {
-      const data = xhr.response;
-      if (xhr.status >= 200 && xhr.status < 300 && data) { invalidateViewCache(); resolve(data); }
-      else { if (xhr.status === 451) requestAccessConsent(); reject(new ApiError(data?.error?.message || `上传失败（${xhr.status}）`, xhr.status)); }
-    });
-    xhr.addEventListener('error', () => reject(new Error('上传连接中断，请重试。')));
-    xhr.send(formData);
-  });
-}
-
-function mountRemoteUpload(dialog) {
-  if (!state.features.remote_uploads) return;
-  const details = el('details', 'upload-url-section'); details.id = 'upload-url-section';
-  const summary = el('summary', '', '从网址上传'); details.append(summary);
-  const form = el('form', 'upload-url-form'); form.id = 'upload-url-form';
-  const field = el('div', 'field'); const label = el('label', '', '图片网址'); label.htmlFor = 'upload-url-input';
-  const input = el('input'); input.id = 'upload-url-input'; input.name = 'url'; input.type = 'url'; input.required = true; input.maxLength = 2048; input.autocomplete = 'url'; input.placeholder = 'https://example.com/image.jpg'; field.append(label, input);
-  const hint = el('p', 'muted form-hint', '仅支持可公开访问的 HTTP 或 HTTPS 图片地址。标题、相册和可见范围沿用上方的本批上传选项。');
-  const error = el('div', 'error-box'); error.dataset.error = ''; error.hidden = true; error.setAttribute('role', 'alert');
-  const status = el('p', 'muted form-hint'); status.id = 'upload-url-status'; status.setAttribute('role', 'status');
-  const submit = el('button', 'button primary', '上传网址图片'); submit.id = 'upload-url-submit'; submit.type = 'submit';
-  form.append(field, hint, error, status, submit); details.append(form); $('#upload-results', dialog).before(details);
-  dialog.classList.add('has-remote-upload');
-  details.addEventListener('toggle', () => { refreshUploadStatus(); });
-  form.addEventListener('submit', submitRemoteUpload);
-}
-
-async function submitRemoteUpload(event) {
-  event.preventDefault();
-  const form = event.currentTarget; const dialog = $('#upload-dialog'); const fileForm = $('#upload-form', dialog);
-  if (state.uploadBusy || state.uploadAlbumsLoading || state.uploadAlbumFailed || state.uploadMetadataLoading || state.uploadMetadataFailed || !canUpload()) return;
-  if (!form.reportValidity() || !fileForm.reportValidity()) return;
-  $('[data-error]', form).hidden = true;
-  const actor = state.user?.id ?? null; const generation = state.uploadGeneration;
-  let payload;
-  try {
-    const url = new URL(form.elements.url.value.trim());
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('请填写 HTTP 或 HTTPS 图片网址。');
-    payload = Object.fromEntries(new FormData(fileForm)); delete payload.tags; delete payload.category_id;
-    Object.assign(payload, state.uploadMetadataEditor?.read() || {}, uploadMediaValues(fileForm), { url: url.href });
-    if (!payload.album_id) delete payload.album_id;
-  } catch (error) { errorArea(form, error); return; }
-  const controls = $$('input,select,textarea,button', dialog).map((node) => [node, node.disabled]);
-  state.uploadBusy = true; state.uploadSource = 'url';
-  for (const [node] of controls) node.disabled = true;
-  $('#upload-url-status', form).textContent = '正在获取图片并生成预览…';
-  refreshUploadStatus();
-  try {
-    const captchaToken = await requestUploadCaptchaToken(); if (captchaToken) payload.captcha_token = captchaToken;
-    if (!dialog.open || generation !== state.uploadGeneration || (state.user?.id ?? null) !== actor) return;
-    const result = await api('/api/images/from-url', { method: 'POST', body: payload });
-    if (!dialog.open || generation !== state.uploadGeneration || (state.user?.id ?? null) !== actor) return;
-    state.uploadResults = result.items || [];
-    Object.entries(result.delete_tokens || {}).forEach(([id, token]) => state.deleteTokens.set(id, token));
-    renderUploadResults(result); state.uploadRefreshPending = true; form.reset();
-    $('#upload-url-status', form).textContent = '网址图片已上传，下方可取得分享与嵌入代码。';
-    notify('网址图片上传完成');
-  } catch (error) {
-    if (form.isConnected && generation === state.uploadGeneration) { errorArea(form, error); $('#upload-url-status', form).textContent = '网址图片未上传，请检查地址后重试。'; }
-  } finally {
-    state.uploadChallenge?.reset(); state.uploadBusy = false; state.uploadSource = null;
-    for (const [node, disabled] of controls) if (node.isConnected) node.disabled = disabled;
-    refreshUploadStatus();
-  }
-}
-
-async function submitUpload(event) {
-  event.preventDefault(); const form = event.currentTarget;
-  if (state.uploadBusy || state.uploadAlbumsLoading || state.uploadAlbumFailed || state.uploadMetadataLoading || state.uploadMetadataFailed) return;
-  $('[data-error]', form).hidden = true;
-  if (!state.uploadFiles.length) { errorArea(form, new Error('请先选择至少一个文件。')); return; }
-  if (state.uploadFiles.length > state.limits.max_batch) { errorArea(form, new Error(`每批最多上传 ${state.limits.max_batch} 个文件。`)); return; }
-  const oversized = state.uploadFiles.find((file) => file.size > state.limits.max_upload_bytes);
-  if (oversized) { errorArea(form, new Error(`“${oversized.name}”超过单张大小上限。`)); return; }
-  const data = new FormData(form); state.uploadFiles.forEach((file) => data.append('files[]', file));
-  for (const [key, value] of Object.entries(uploadMediaValues(form))) data.set(key, String(value));
-  if (!data.get('album_id')) data.delete('album_id');
-  data.delete('tags'); data.delete('category_id');
-  try { const metadata = state.uploadMetadataEditor?.read() || {}; if (metadata.tags?.length) metadata.tags.forEach((tag) => data.append('tags[]', tag)); if (metadata.category_id) data.set('category_id', metadata.category_id); } catch (error) { errorArea(form, error); return; }
-  state.uploadBusy = true; state.uploadSource = 'files';
-  $$('input,select,textarea,button,summary', form).forEach((node) => { if ('disabled' in node) node.disabled = true; });
-  const progress = $('#upload-progress', form); $('.progress-fill', progress).style.width = '0%'; progress.hidden = false; progress.setAttribute('aria-valuenow', '0'); progress.setAttribute('aria-valuetext', '正在传输文件'); progress.classList.remove('is-processing'); $('#upload-status', form).textContent = '正在上传 0%';
-  refreshUploadStatus();
-  try {
-    let announced = 0;
-    const onProgress = (value) => {
-      const percent = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
-      $('.progress-fill', progress).style.width = `${percent}%`; progress.classList.toggle('is-processing', percent === 100);
-      if (percent < 100) { progress.setAttribute('aria-valuenow', String(percent)); progress.setAttribute('aria-valuetext', `已传输 ${percent}%`); }
-      else { progress.removeAttribute('aria-valuenow'); progress.setAttribute('aria-valuetext', '文件已传输，正在生成预览'); }
-      const step = percent === 100 ? 100 : Math.floor(percent / 10) * 10;
-      if (step !== announced) { announced = step; $('#upload-status', form).textContent = step < 100 ? `正在上传 ${step}%` : '传输完成，正在生成预览…'; }
-    };
-    const file = state.uploadFiles[0];
-    const chunked = state.uploadFiles.length === 1 && canResumeUpload(state, file);
-    if (!chunked) { const captchaToken = await requestUploadCaptchaToken(); if (captchaToken) data.set('captcha_token', captchaToken); }
-    const result = chunked ? await resumableUpload(chunkContext(file), file, data, onProgress) : await xhrUpload(data, onProgress);
-    progress.setAttribute('aria-valuenow', '100'); progress.setAttribute('aria-valuetext', '上传完成'); progress.classList.remove('is-processing');
-    state.uploadResults = result.items || [];
-    Object.entries(result.delete_tokens || {}).forEach(([id, token]) => state.deleteTokens.set(id, token));
-    state.uploadFiles = []; renderUploadFiles(); renderUploadResults(result);
-    state.uploadRefreshPending = true;
-    $('#upload-status', form).textContent = `已完成 ${state.uploadResults.length} 个文件上传`;
-    notify('上传完成');
-  } catch (error) {
-    progress.classList.remove('is-processing'); progress.setAttribute('aria-valuetext', '上传已暂停或未完成，请查看提示');
-    errorArea(form, error); $('#upload-status', form).textContent = state.chunkResume ? '上传暂停，分片进度已保留。再次点击上传可继续。' : '上传未完成，请检查后重试。';
-  } finally {
-    state.uploadChallenge?.reset(); state.uploadBusy = false;
-    $$('input,select,textarea,button', form).forEach((node) => { node.disabled = false; });
-    refreshUploadStatus();
-  }
-}
-
-function mountUploadChallenge(dialog, generation, force = false) {
-  const version = state.routeVersion;
-  if (!force && state.uploadChallengeGeneration === generation && state.uploadChallengeVersion === version && state.uploadChallengeReady) return state.uploadChallengeReady;
-  const attempt = state.uploadChallengeAttempt = (state.uploadChallengeAttempt || 0) + 1;
-  state.uploadChallenge?.destroy(); state.uploadChallenge = null; state.uploadChallengeError = null; state.uploadChallengeVersion = version; state.uploadChallengeGeneration = generation;
-  const slot = $('#upload-challenge', dialog); slot.replaceChildren();
-  const active = () => state.uploadGeneration === generation && state.uploadChallengeVersion === version && state.routeVersion === version && state.uploadChallengeAttempt === attempt && slot.isConnected;
-  state.uploadChallengeReady = mountChallenge(uiContext(), slot, 'upload').then(value => {
-    if (!active()) { value.destroy(); return null; } state.uploadChallenge = value;
-    if (force) { slot.tabIndex = -1; slot.focus({ preventScroll: true }); } return value;
-  }).catch(error => {
-    if (!active()) return null;
-    state.uploadChallengeError = error; if (dialog.open) errorArea($('#upload-form', dialog), error);
-    const retry = makeButton('重新加载安全验证', 'secondary small', () => {
-      if (state.uploadBusy || !active()) return; retry.disabled = true;
-      const errorBox = $('[data-error]', dialog); if (errorBox?.textContent === error.message) errorBox.hidden = true;
-      mountUploadChallenge(dialog, generation, true);
-    }); slot.append(retry); return null;
-  });
-  return state.uploadChallengeReady;
-}
-async function requestUploadCaptchaToken() {
-  const challenge = await state.uploadChallengeReady;
-  if (state.uploadChallengeError) throw state.uploadChallengeError;
-  return challenge ? await challenge.token() : '';
-}
-function chunkContext(file) {
-  return { state, api, requestCaptchaToken: requestUploadCaptchaToken, onResumeChanged: (record) => { state.chunkResume = record ? { ...record, file } : null; refreshUploadStatus(); }, onStatus: (message) => { const status = $('#upload-status'); if (status) status.textContent = message; } };
-}
-async function cancelCurrentResume() {
-  const record = state.chunkResume; const form = $('#upload-form'); if (!record || state.uploadBusy || record.user_id !== state.user?.id) return;
-  const controls = $$('input,select,textarea,button', $('#upload-dialog')).map((node) => [node, node.disabled]);
-  state.uploadBusy = true; for (const [node] of controls) node.disabled = true; refreshUploadStatus();
-  try { await cancelResumableUpload(chunkContext(record.file), record); notify('分片进度已取消，当前文件仍可重新上传。'); $('#upload-status', form).textContent = '可重新上传当前文件。'; }
-  catch (error) { if (form.isConnected) errorArea(form, error); }
-  finally { state.uploadBusy = false; for (const [node, disabled] of controls) if (node.isConnected) node.disabled = disabled; refreshUploadStatus(); }
-}
-
-function renderUploadResults(result) {
-  const root = $('#upload-results'); root.replaceChildren();
-  const images = result.items || [];
-  if (!images.length) return;
-  const queue = el('ul', 'upload-queue upload-results-queue');
-  for (const image of images) {
-    const item = el('li', 'upload-queue-item completed'); const preview = el('div', 'preview');
-    const pendingGuest = image.moderation_status && image.moderation_status !== 'approved' && !image.owned;
-    const photo = el('img'); if (!pendingGuest) { photo.src = image.thumb_url || (isVideoMedia(image) ? image.medium_url : image.url); photo.alt = image.title || image.filename; preview.append(photo); } else preview.append(el('span', 'muted', '等待审核'));
-    const info = el('div', 'info'); info.append(el('strong', '', image.title || image.filename), el('span', 'muted', `${isVideoMedia(image) ? '视频 · ' : ''}${image.width} × ${image.height} · ${bytes(image.size)}`));
-    const view = makeButton(isVideoMedia(image) ? '查看视频' : '查看图片', 'ghost small', () => { closeDialog($('#upload-dialog')); navigate(imageViewerPath(image)); });
-    if (image.moderation_status && image.moderation_status !== 'approved') info.append(el('p', 'muted form-hint upload-moderation-status', image.moderation_status === 'pending' ? '待审核 · 审核通过后才会公开' : '未通过审核'));
-    if (image.duplicate_reused) info.append(el('p', 'muted form-hint', '已找到相同的本人图片，复用原记录。'));
-    item.append(preview, info); if (!pendingGuest) item.append(view);
-    const token = result.delete_tokens?.[image.id];
-    if (token) {
-      const credential = el('div', 'notice upload-delete-credential');
-      credential.append(el('strong', '', '请保存一次性删除凭据'), el('code', 'secret-output', `${image.id}:${token}`), makeButton('复制删除凭据', 'secondary small', () => copyText(`${image.id}:${token}`)));
-      if (/^[a-f0-9]{48}$/.test(token)) { const deleteURL = new URL('/image/' + image.id + '/delete/' + token, location.origin).href; credential.append(makeButton('复制删除链接', 'secondary small', () => copyText(deleteURL)), el('p', 'muted form-hint', '删除链接可直接打开确认页，请勿公开分享。')); }
-      item.append(credential);
-    }
-    queue.append(item);
-  }
-  const done = el('div', 'upload-completed-heading'); done.append(el('h3', '', `上传完成 · ${images.length} 个文件`), makeButton('继续上传', 'secondary small', () => $('#upload-files').click()));
-  root.append(done, queue);
-  if (state.user && state.features.albums) {
-    const organize = el('section', 'upload-result-organize'); organize.id = 'upload-result-organize';
-    organize.append(el('span', 'upload-organize-caption', '添加到相册'));
-    const actions = el('div', 'action-row'); const ids = images.map((image) => image.id);
-    const create = makeButton('创建相册并添加', 'secondary', () => openAlbumForm(null, { imageIds: ids, onSuccess: ({ album }) => finishUploadNavigation('/album/' + album.id) })); create.id = 'upload-create-album';
-    const move = makeButton('移动到已有相册', 'secondary', () => openBulkDialog('move', { ids, onSuccess: (_, payload) => finishUploadNavigation(payload.album_id ? '/album/' + payload.album_id : profilePath(state.user.username)) })); move.id = 'upload-move-album';
-    actions.append(create, move, makeButton('查看我的图片', 'ghost', () => finishUploadNavigation(profilePath(state.user.username)))); organize.append(actions); root.append(organize);
-  }
-  const mixedMedia = images.some(isVideoMedia);
-  const codeBox = el('section', 'upload-result-codes'); const heading = el('h3', '', '嵌入代码');
-  const select = el('select'); select.id = 'upload-code-format'; select.setAttribute('aria-label', '嵌入代码格式');
-  for (const [value, label] of [['direct', mixedMedia ? '文件直链' : '图片直链'], ['viewer', mixedMedia ? '文件页面' : '图片页面'], ['markdown', 'Markdown'], ['html', 'HTML'], ['bbcode', 'BBCode']]) {
-    const option = el('option', '', label); option.value = value; select.append(option);
-  }
-  const output = el('textarea', 'code-output'); output.id = 'upload-code-output'; output.readOnly = true; output.rows = Math.min(8, images.length + 1); output.setAttribute('aria-label', '本批媒体的嵌入代码');
-  const title = (image) => (image.title || image.filename || '图片').replace(/[\[\]<>"'\r\n]/g, '');
-  const update = () => {
-    output.value = images.map((image) => {
-      if (select.value === 'viewer') return image.url_viewer;
-      if (select.value === 'markdown') return markdownCode(image);
-      if (select.value === 'html') return htmlCode(image);
-      if (select.value === 'bbcode') return bbCode(image);
-      return image.url;
-    }).join('\n');
-  };
-  const preferredFormat = preferences.getCopyFormat();
-  select.value = preferredFormat === 'url' ? 'direct' : preferredFormat;
-  select.addEventListener('change', update); update();
-  const tools = el('div', 'upload-code-tools'); tools.append(select, makeButton('复制代码', 'primary', () => copyText(output.value)));
-  codeBox.append(heading, tools, output);
-  codeBox.append(el('p', 'muted form-hint', '分享链接仍遵守图片和相册的访问权限，私密链接不会授予他人权限。'));
-  if (images.some((image) => image.moderation_status && image.moderation_status !== 'approved')) codeBox.append(el('p', 'notice', '本批包含待审核图片，审核通过前分享链接不会公开显示内容。'));
-  const organize = $('#upload-result-organize', root);
-  if (organize) root.insertBefore(codeBox, organize); else root.append(codeBox);
-}
-
-function finishUploadNavigation(path) {
-  state.uploadRefreshPending = false; closeDialog($('#upload-dialog')); navigate(path);
-}
+const canUpload = () => uploadFlow.canUpload();
+const releaseUploadPreviews = () => uploadFlow.releaseUploadPreviews();
+const bindFileDrop = (node) => uploadFlow.bindFileDrop(node);
+const renderUploadPage = () => uploadFlow.renderUploadPage();
+const openUpload = (initialFiles = []) => uploadFlow.openUpload(initialFiles);
 
 async function openBulkDialog(action, options = {}) {
   const ids = [...(options.ids || state.selected)]; if (!ids.length || !state.user) return;
@@ -1301,58 +859,59 @@ function updateAccount() {
   $('#top-upload')?.setAttribute('aria-label', t('上传图片'));
   updateNavigationState();
 }
+lightboxViewer = createLightboxViewer({
+  state,
+  preferences,
+  t,
+  el,
+  $,
+  $$,
+  api,
+  notify,
+  bytes,
+  dateText,
+  privacyName,
+  effectivePrivacy,
+  isVideoMedia,
+  safeShareTitle,
+  copyText: (...args) => copyText(...args),
+  makeButton: (...args) => makeButton(...args),
+  routeLink: (...args) => routeLink(...args),
+  siteTitle: (...args) => siteTitle(...args),
+  stopVideos,
+  coverSensitive: (...args) => coverSensitive(...args),
+  mountPreviewRecovery: (...args) => mountPreviewRecovery(...args),
+  appendMediaInformation: (...args) => appendMediaInformation(...args),
+  avatarNode: (...args) => avatarNode(...args),
+  userLabel,
+  profilePath,
+  imageViewerPath,
+  canonicalPath,
+  navigationPath: (...args) => navigationPath(...args),
+  navigate: (...args) => navigate(...args),
+  renderRoute: (...args) => renderRoute(...args),
+  handlePageError: (...args) => handlePageError(...args),
+  setGalleryContext,
+  contextPosition,
+  contextPage,
+  cloneGalleryContext,
+  prefetchViewerBoundary,
+  renderImageEdit: (...args) => renderImageEdit(...args),
+  deleteImage: (...args) => deleteImage(...args),
+  applyLanguage,
+  currentLanguage,
+  isEditingTarget,
+  onRestoreScroll: (y) => { routeRestoreScroll = y; },
+});
+
 function cloneGalleryContext(context) {
   return context ? { ...context, query: new URLSearchParams(context.query), pageMap: new Map(context.pageMap), pending: new Map(), notify: null } : null;
 }
-function listingImagePath(path) { return canonicalPath(path.split('?')[0], state.site).match(/^\/image\/([a-f0-9]{20})$/)?.[1] || null; }
-function openListingViewer(path, opener = null, { pushHistory = true } = {}) {
-  if (state.listingViewer) return showListingImage(path);
-  const id = listingImagePath(path); if (!id) return navigate(path);
-  const originPath = !pushHistory && history.state?.originPath ? history.state.originPath : location.pathname + location.search;
-  const dialog = el('dialog', 'listing-viewer'); dialog.id = 'listing-viewer'; dialog.setAttribute('aria-label', '图片预览');
-  const saved = { dialog, originPath, title: document.title, album: state.album, items: [...state.galleryItems],
-    context: state.galleryContext, scroll: scrollY, opener: opener || document.activeElement, dirty: false, generation: 0 };
-  state.listingViewer = saved; state.imageReturnPath = originPath; state.galleryContext = cloneGalleryContext(state.galleryContext);
-  state.listingObserver?.disconnect();
-  document.body.append(dialog); document.body.classList.add('listing-viewer-open');
-  dialog.addEventListener('cancel', event => { event.preventDefault(); closeListingViewer(); });
-  dialog.addEventListener('click', event => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) closeListingViewer(); } });
-  if (pushHistory) history.pushState({ listingViewer: true, originPath }, '', navigationPath(path));
-  dialog.showModal(); return showListingImage(path, { replaceHistory: false });
-}
-async function showListingImage(path, { replaceHistory = true } = {}) {
-  const saved = state.listingViewer; const id = listingImagePath(path); if (!saved || !id) return;
-  const generation = ++saved.generation;
-  state.currentImage = null;
-  state.viewerCleanup?.(); state.viewerCleanup = null; state.panoramaCleanup?.(); state.panoramaCleanup = null;
-  state.routeController?.abort(); state.routeController = new AbortController();
-  if (replaceHistory) history.replaceState({ listingViewer: true, originPath: saved.originPath }, '', navigationPath(path));
-  try { await renderImagePage(id, state.routeVersion, saved.dialog); if (state.listingViewer === saved && generation === saved.generation) applyLanguage(saved.dialog, currentLanguage()); }
-  catch (error) {
-    if (error.name !== 'AbortError' && state.listingViewer === saved && generation === saved.generation) {
-      const box = el('div', 'empty-state'); box.append(el('p', '', error.message || '图片暂时无法读取'), makeButton('返回图库', 'secondary', () => closeListingViewer())); saved.dialog.replaceChildren(box);
-    }
-  }
-}
-function restoreListingScroll(saved) {
-  saved.opener?.isConnected && saved.opener.focus?.({ preventScroll: true });
-  scrollTo({ top: saved.scroll, behavior: 'auto' });
-  requestAnimationFrame(() => { if (!state.listingViewer) scrollTo({ top: saved.scroll, behavior: 'auto' }); });
-}
-function closeListingViewer({ fromHistory = false, skipHistory = false, discard = false } = {}) {
-  const saved = state.listingViewer; if (!saved) return;
-  state.listingViewer = null; saved.generation++;
-  state.viewerCleanup?.(); state.viewerCleanup = null; state.panoramaCleanup?.(); state.panoramaCleanup = null;
-  state.routeController?.abort(); state.routeController = new AbortController(); state.viewerNavigationBusy = false;
-  stopVideos(saved.dialog);
-  saved.dialog.close(); saved.dialog.remove(); document.body.classList.remove('listing-viewer-open');
-  state.currentImage = null;
-  if (discard) { state.pendingViewerPop = null; $('#view').replaceChildren(); state.galleryItems = []; state.galleryContext = null; state.album = null; return; }
-  state.album = saved.album; state.galleryItems = saved.items; state.galleryContext = saved.dirty ? null : saved.context; document.title = saved.title;
-  if (!fromHistory && !skipHistory) { state.pendingViewerPop = saved; history.back(); }
-  else if (!skipHistory && saved.dirty) { routeRestoreScroll = saved.scroll; renderRoute().catch(handlePageError); }
-  if (!saved.dirty) { restoreListingScroll(saved); const more = $('#gallery-load-more'); if (more && !more.disabled) state.listingObserver?.observe(more); }
-}
+const listingImagePath = (path) => lightboxViewer.listingImagePath(path);
+const openListingViewer = (path, opener = null, options = {}) => lightboxViewer.openListingViewer(path, opener, options);
+const showListingImage = (path, options = {}) => lightboxViewer.showListingImage(path, options);
+const restoreListingScroll = (saved) => lightboxViewer.restoreListingScroll(saved);
+const closeListingViewer = (options = {}) => lightboxViewer.closeListingViewer(options);
 function handleBrowserHistory() {
   setMenu(false); const path = location.pathname + location.search;
   if (state.listingViewer) {
@@ -1933,157 +1492,8 @@ async function renderAlbumsPage(version, mine, profile = null) {
     details.append(title, el('span', 'image-card-meta', `${album.image_count} 张图片 · ${albumPrivacyLabel(album)}`)); const frame = el('div', 'album-cover-frame'); frame.append(link); card.append(frame, details); const photo = $('img', link); if (photo) mountPreviewRecovery(photo, frame); return card;
   });
 }
-async function renderImagePage(id, version = state.routeVersion, target = null) {
-  target ||= state.listingViewer?.dialog || null;
-  state.viewerCleanup?.(); state.viewerCleanup = null; state.panoramaCleanup?.(); state.panoramaCleanup = null;
-  const sequence = state.viewerRenderSequence = (state.viewerRenderSequence || 0) + 1;
-  const signal = state.routeController.signal;
-  const lightbox = target !== null; const view = target || $('#view'); stopVideos(view); view.replaceChildren(el('div', 'loading', '正在读取媒体…'));
-  const { image } = await api(`/api/images/${id}`, { signal }); if (signal.aborted || version !== state.routeVersion || sequence !== state.viewerRenderSequence || !view.isConnected) return;
-  state.currentImage = image; state.album = null; siteTitle(image.title || image.filename);
-  let neighbors = null, neighborParams = null;
-  if (!contextPosition(state.galleryContext, image.id)) {
-    const query = new URLSearchParams({ page: '1', sort: 'recent' }); if (image.album_id) query.set('album', image.album_id); else if (image.owned) query.set('scope', 'mine');
-    neighborParams = query; state.galleryContext = null;
-    neighbors = api('/api/images?' + query, { signal: state.routeController.signal }).catch(() => null);
-    state.galleryItems = [image]; if (!lightbox) state.imageReturnPath = image.album_id ? '/album/' + image.album_id : image.owned ? '/mine' : '/explore/recent';
-  }
-  const videoMedia = isVideoMedia(image); const page = el('article', 'viewer-page'); const viewer = el('div', 'image-viewer'); viewer.id = 'image-viewer'; const photo = el(videoMedia ? 'video' : 'img', 'media' + (videoMedia ? ' video-media' : '')); let playbackNote = null;
-  if (videoMedia) { photo.controls = true; photo.preload = 'metadata'; photo.poster = image.medium_url || image.thumb_url; photo.src = image.url; photo.setAttribute('aria-label', image.title || image.filename); photo.textContent = '浏览器不支持播放时，请下载原视频查看。'; playbackNote = el('p', 'content-width video-playback-note notice', '此浏览器暂时无法播放该视频。可以使用“下载”保存原文件后查看。'); playbackNote.hidden = true; photo.addEventListener('error', () => { if (photo.isConnected && photo.error?.code !== 1) playbackNote.hidden = false; }); }
-  else { photo.src = image.medium_url || image.thumb_url || image.url; photo.alt = image.title || image.filename; photo.decoding = 'async'; photo.fetchPriority = 'high'; }
-  photo.width = image.width; photo.height = image.height;
-  const stage = el('div', 'viewer-stage'); stage.append(photo); viewer.append(stage); coverSensitive(viewer, image);
-  const tools = createViewerToolbar(page, viewer, stage, photo, image, videoMedia, version); page.append(tools);
-  if (image.is_panorama && !videoMedia) { const actions = el('div', 'panorama-actions'); const panorama = makeButton('进入360全景', 'secondary small', async () => {
-    panorama.disabled = true; try { const { mountPanorama } = await import('./panorama-viewer.js'); if (version !== state.routeVersion || !viewer.isConnected) return;
-      state.panoramaCleanup?.(); $('.viewer-fit', page)?.click(); const result = mountPanorama(stage, image, { signal: state.routeController.signal, onModeChange: mode => { for (const button of $$('.viewer-zoom-out,.viewer-zoom-in,.viewer-fit,.viewer-play-gif', page)) button.disabled = mode === 'panorama'; } });
-      state.panoramaCleanup = typeof result === 'function' ? result : typeof result?.cleanup === 'function' ? result.cleanup : typeof result?.destroy === 'function' ? result.destroy : null;
-      if (result?.ready) { const ready = await result.ready; if (version === state.routeVersion && panorama.isConnected) panorama.textContent = ready ? '重新打开360全景' : '重试360全景'; }
-    } catch (error) { if (version === state.routeVersion && error.name !== 'AbortError') notify('此浏览器暂不能显示全景，请查看普通图片。', 'error'); } finally { if (panorama.isConnected) panorama.disabled = false; } });
-    actions.append(panorama); viewer.append(actions); }
-  let index = state.galleryItems.findIndex((item) => item.id === image.id); const navigation = el('div', 'viewer-navigation');
-  for (const [offset, text, label] of [[-1, '‹', '上一张'], [1, '›', '下一张']]) { const target = state.galleryItems[index + offset]; const button = makeButton(text, 'viewer-arrow', () => navigateImage(offset)); button.id = offset < 0 ? 'image-prev' : 'image-next'; button.disabled = index < 0 || !target; button.setAttribute('aria-label', label); navigation.append(button); }
-  const positionLabel = el('span', 'viewer-position'); positionLabel.setAttribute('role', 'status'); positionLabel.setAttribute('aria-live', 'polite'); positionLabel.hidden = true;
-  viewer.append(navigation, positionLabel); page.append(viewer); if (playbackNote) page.append(playbackNote);
-  const thumbs = el('nav', 'viewer-thumbnails'); thumbs.setAttribute('aria-label', '相册图片');
-  const updateNeighbors = () => {
-    index = state.galleryItems.findIndex(item => item.id === image.id);
-    const context = state.galleryContext; const position = contextPosition(context, image.id);
-    const positionText = position && context.total > 0 ? `${(position.page - 1) * context.pageSize + position.index + 1} / ${context.total}` : '';
-    positionLabel.hidden = !positionText; if (positionLabel.textContent !== positionText) positionLabel.textContent = positionText;
-    $('#image-prev', navigation).disabled = Boolean(state.viewerNavigationBusy) || (index <= 0 && !(position && position.page > 1));
-    $('#image-next', navigation).disabled = Boolean(state.viewerNavigationBusy) || (index < 0 || index >= state.galleryItems.length - 1) && !(position && position.page < context.pages);
-    if (context) context.notify = () => { if (version === state.routeVersion && page.isConnected) updateNeighbors(); };
-    thumbs.replaceChildren();
-    if (!image.album_id) { thumbs.hidden = true; return; }
-    const albumItems = state.galleryItems.filter(item => item.album_id === image.album_id);
-    const firstThumb = Math.max(0, Math.min(albumItems.length - 24, albumItems.findIndex(item => item.id === image.id) - 11));
-    for (const item of albumItems.slice(firstThumb, firstThumb + 24)) { const link = routeLink('', imageViewerPath(item), item.id === image.id ? 'active' : ''); const thumb = el('img'); thumb.src = item.thumb_url; thumb.alt = item.title || item.filename; thumb.loading = 'lazy'; thumb.decoding = 'async'; thumb.width = 72; thumb.height = 56; if (item.sensitive_blurred) thumb.classList.add('sensitive-thumbnail'); link.append(thumb); thumbs.append(link); }
-    thumbs.hidden = !thumbs.childElementCount;
-    requestAnimationFrame(() => { const active = $('a.active', thumbs); if (!active || !page.isConnected) return; const itemRect = active.getBoundingClientRect(), stripRect = thumbs.getBoundingClientRect(); thumbs.scrollTo({ left: thumbs.scrollLeft + itemRect.left - stripRect.left - (thumbs.clientWidth - itemRect.width) / 2, behavior: 'auto' }); });
-  }; updateNeighbors(); page.append(thumbs);
-  if (neighbors) neighbors.then(result => { if (result && version === state.routeVersion && page.isConnected && result.items.some(item => item.id === image.id)) { setGalleryContext(neighborParams, result); updateNeighbors(); prefetchViewerBoundary(image, version); } });
-  const content = el('section', 'content-width viewer-content'); const ownerRow = el('div', 'viewer-owner-row'); const owner = el('div', 'viewer-owner');
-  if (image.owner) owner.append(avatarNode(image.owner, 'account-avatar'), routeLink(userLabel(image.owner), image.owner.url || profilePath(image.owner.username)));
-  else if (image.owned) owner.append(avatarNode(state.user, 'account-avatar'), routeLink(userLabel(state.user), profilePath(state.user.username)));
-  else if (!image.user_id) owner.append(el('span', 'muted', '访客上传'));
-  const actions = el('div', 'viewer-actions'); const original = el('a', 'button secondary small', videoMedia ? '查看原视频' : '查看原图'); original.href = image.url; original.target = '_blank'; original.rel = 'noopener'; const download = el('a', 'button primary small', '下载'); download.href = image.url + '?download=1'; download.download = image.filename; actions.append(original, download, makeButton('设备分享', 'secondary small', async () => { try { const { shareMedia } = await import('./sharing-free-ui.js'); await shareMedia(image, { notify }); } catch (error) { notify(error.message, 'error'); } }));
-  if (image.owned && state.features.uploads) actions.prepend(makeButton(t('编辑'), 'secondary small', () => renderImageEdit(image)), makeButton(t('删除'), 'danger small', () => deleteImage(image))); else if (!image.user_id && state.features.uploads) actions.prepend(makeButton(t('删除'), 'danger small', () => deleteImage(image)));
-  if (image.owned && image.album_id && state.features.albums) actions.append(makeButton('设为相册封面', 'secondary small', async () => { try { await api('/api/albums/' + image.album_id, { method: 'PATCH', body: { cover_image_id: image.id } }); notify('相册封面已更新'); } catch (error) { notify(error.message, 'error'); } }));
-  ownerRow.append(owner, actions); content.append(ownerRow, el('h1', 'viewer-heading', image.title || image.filename));
-  const meta = el('div', 'viewer-meta', `${videoMedia ? '视频 · ' : ''}${image.width} × ${image.height} · ${image.extension.toUpperCase()} · ${bytes(image.size)} · ${dateText(image.created_at)} · ${privacyName[effectivePrivacy(image)]}`); content.append(meta);
-  if (image.album_title) { const row = el('p', 'viewer-album'); row.append(document.createTextNode('相册：'), routeLink(image.album_title, '/album/' + image.album_id)); content.append(row); }
-  if (image.description) content.append(el('p', 'image-description', image.description));
-  if (image.moderation_status && image.moderation_status !== 'approved') content.append(el('p', 'notice', image.moderation_status === 'pending' ? '此图片正在等待审核，尚未公开展示。' : '此图片未通过审核，仅你和内容管理员可见。'));
-  const metadata = el('div', 'content-tags'); renderMetadataLinks({ el, features: state.features, routeLink: (label, path, className) => routeLink(label, path + (image.owned ? '?scope=mine' : ''), className) }, metadata, image); content.append(metadata);
-  const privacy = effectivePrivacy(image); if (privacy !== 'public') { let message = privacy === 'private' ? (image.owned ? '此图片受私密或相册密码限制，复制链接不会授予他人访问权。' : '此图片受所在相册的访问权限约束。') : '仅链接可见，不会出现在公开图库中。'; if (privacy !== image.visibility && image.album_title) message += ` 当前受相册“${image.album_title}”的权限约束。`; content.append(el('p', 'image-privacy-note', message)); }
-  const tabs = el('nav', 'viewer-tabs'); tabs.setAttribute('aria-label', '图片信息'); const panels = el('div', 'viewer-panels');
-  const about = el('section', 'viewer-tab-panel'); about.dataset.panel = 'about'; const info = el('dl', 'viewer-info'); for (const [label, value] of [['类型', videoMedia ? '视频' : '图片'], ['文件名', image.filename], ['尺寸', `${image.width} × ${image.height}`], ['大小', bytes(image.size)], ['格式', image.mime], ['上传时间', dateText(image.created_at)], ['可见性', privacyName[privacy]]]) info.append(el('dt', '', label), el('dd', '', value)); about.append(info); appendMediaInformation(about, image);
-  if (state.features.uploads && (image.owned || ['admin', 'manager'].includes(state.user?.role)) && image.exif_mode !== 'remove' && ['image/jpeg', 'image/png', 'image/webp'].includes(image.mime) && !Object.keys(image.exif || {}).length) {
-    const capture = makeButton('读取拍摄信息', 'secondary small', async () => {
-      capture.disabled = true;
-      try { const result = await api('/api/images/' + image.id + '/capture-info', { method: 'POST', body: {} }); if (version !== state.routeVersion || !capture.isConnected) return;
-        if (Object.keys(result.image?.exif || {}).length) { notify('拍摄信息已读取'); await renderImagePage(image.id, version); }
-        else capture.replaceWith(el('p', 'muted', '此图片没有可展示的拍摄信息。'));
-      } catch (error) { if (version === state.routeVersion && capture.isConnected) notify(error.message, 'error'); }
-      finally { if (capture.isConnected) capture.disabled = false; }
-    }); about.append(capture, el('p', 'muted form-hint', '按需读取此图片的拍摄信息，不会批量下载整个图库。'));
-  }
-  const embed = el('section', 'viewer-tab-panel'); embed.dataset.panel = 'embed'; embed.hidden = true; const select = el('select', 'embed-format'); select.id = 'image-embed-format';
-  const formats = { url: [videoMedia ? '视频链接' : '图片链接', image.url], markdown: ['Markdown', markdownCode(image)], html: ['HTML', htmlCode(image)], bbcode: ['BBCode', bbCode(image)] };
-  for (const [key, [label]] of Object.entries(formats)) { const option = el('option', '', label); option.value = key; select.append(option); }
-  const preferredEmbed = preferences.getCopyFormat();
-  select.value = formats[preferredEmbed] ? preferredEmbed : 'url';
-  const code = el('textarea', 'code-output'); code.readOnly = true; code.rows = 4; code.value = formats[select.value][1]; code.setAttribute('aria-label', '嵌入代码'); select.addEventListener('change', () => { code.value = formats[select.value][1]; }); embed.append(select, code, makeButton(t('复制'), 'secondary small', () => copyText(code.value)));
-  const share = el('section', 'viewer-tab-panel'); share.dataset.panel = 'share'; share.hidden = true; const link = el('input'); link.readOnly = true; link.value = image.url_viewer; share.append(el('label', '', '页面链接'), link, makeButton('复制页面链接', 'secondary small', () => copyText(image.url_viewer)));
-  if (state.features.oembed && privacy === 'public' && (!image.moderation_status || image.moderation_status === 'approved')) { const address = new URL('/oembed', location.origin); address.searchParams.set('url', image.url_viewer); address.searchParams.set('format', 'json'); const input = el('input'); input.id = 'image-oembed-url'; input.readOnly = true; input.value = address.href; input.setAttribute('aria-label', 'oEmbed 地址'); share.append(el('label', '', 'oEmbed 地址'), input, makeButton('复制 oEmbed 地址', 'secondary small', () => copyText(address.href))); if (state.site.private) share.append(el('p', 'muted form-hint', '本站的嵌入信息需要登录后读取。')); }
-  panels.append(about, embed, share); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '图片信息');
-  for (const [key, text] of [['about', '关于'], ['embed', '嵌入代码'], ['share', '分享']]) {
-    const panel = $(`[data-panel="${key}"]`, panels); panel.id = `viewer-panel-${key}-${image.id}`; panel.setAttribute('role', 'tabpanel'); panel.tabIndex = 0;
-    const button = makeButton(text, key === 'about' ? 'active' : '', () => {
-      for (const section of $$('[data-panel]', panels)) section.hidden = section.dataset.panel !== key;
-      for (const tab of $$('[role="tab"]', tabs)) { const active = tab.dataset.tab === key; tab.classList.toggle('active', active); tab.setAttribute('aria-selected', String(active)); tab.tabIndex = active ? 0 : -1; }
-    });
-    button.id = `viewer-tab-${key}-${image.id}`; button.dataset.tab = key; button.setAttribute('role', 'tab'); button.setAttribute('aria-controls', panel.id); button.setAttribute('aria-selected', String(key === 'about')); button.tabIndex = key === 'about' ? 0 : -1; panel.setAttribute('aria-labelledby', button.id); tabs.append(button);
-  }
-  tabs.addEventListener('keydown', event => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; const items = $$('[role="tab"]', tabs), current = items.indexOf(event.target); if (current < 0) return; event.preventDefault(); event.stopPropagation(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length; items[next].focus({ preventScroll: true }); items[next].click(); });
-  content.append(tabs, panels);
-  if (lightbox) { const main = el('div', 'listing-viewer-main'); main.append(tools, viewer); if (playbackNote) main.append(playbackNote); main.append(thumbs); content.classList.add('listing-viewer-sidebar'); page.classList.add('listing-viewer-layout'); page.replaceChildren(main, content); } else page.append(content);
-  view.replaceChildren(page); prefetchViewerBoundary(image, version);
-}
-function createViewerToolbar(page, viewer, stage, photo, image, videoMedia, version) {
-  const bar = el('div', 'viewer-toolbar'); const context = el('div', 'viewer-toolbar-context');
-  const back = routeLink('‹ 返回图库', state.imageReturnPath || '/explore/recent', 'viewer-return');
-  context.append(back, el('span', 'viewer-toolbar-title', image.title || image.filename));
-  const actions = el('div', 'viewer-zoom-actions'); let zoom = 1;
-  const label = el('span', 'viewer-zoom-label', '—'); label.setAttribute('aria-live', 'polite');
-  const apply = () => {
-    if (version !== state.routeVersion || !stage.isConnected || videoMedia) return;
-    const ratio = Math.max(.05, image.width / Math.max(1, image.height));
-    const fitHeight = viewer.clientHeight > 0 ? viewer.clientHeight - 24 : innerHeight - 180;
-    const fitWidth = Math.min(image.width, Math.max(120, viewer.clientWidth - (matchMedia('(max-width: 767px)').matches ? 24 : 64)), Math.max(120, fitHeight) * ratio);
-    photo.style.width = `${Math.round(fitWidth * zoom)}px`; photo.style.height = 'auto';
-    photo.style.maxWidth = zoom > 1 ? 'none' : '100%'; photo.style.maxHeight = 'none';
-    stage.classList.toggle('zoomed', zoom > 1); label.textContent = `${Math.max(1, Math.round(fitWidth * zoom / Math.max(1, image.width) * 100))}%`;
-  };
-  if (!videoMedia) {
-    const out = makeButton('−', 'ghost small viewer-zoom-out', () => { zoom = Math.max(.5, zoom - .25); apply(); }); out.setAttribute('aria-label', '缩小图片');
-    const fit = makeButton('适应窗口', 'ghost small viewer-fit', () => { zoom = 1; stage.scrollTo(0, 0); apply(); });
-    const plus = makeButton('+', 'ghost small viewer-zoom-in', () => { zoom = Math.min(4, zoom + .25); apply(); }); plus.setAttribute('aria-label', '放大图片');
-    actions.append(out, label, plus, fit);
-    photo.addEventListener('dblclick', () => { zoom = zoom === 1 ? 2 : 1; apply(); });
-    viewer.classList.add('viewer-loading');
-    photo.addEventListener('load', () => { viewer.classList.remove('viewer-loading'); apply(); }, { once: true });
-    photo.addEventListener('error', () => { viewer.classList.remove('viewer-loading'); }, { once: true });
-    if (!image.is_panorama) mountPreviewRecovery(photo, viewer);
-    if (image.mime === 'image/gif' && image.medium_url && image.medium_url !== image.url) {
-      const play = makeButton('播放动图', 'ghost small viewer-play-gif', () => { photo.src = image.url; play.remove(); }); actions.append(play);
-    }
-    requestAnimationFrame(apply); window.addEventListener('resize', apply, { passive: true });
-    state.viewerCleanup = () => window.removeEventListener('resize', apply);
-  }
-  const fullscreen = makeButton('全屏', 'ghost small viewer-fullscreen', async () => { try { if (document.fullscreenElement) await document.exitFullscreen(); else await page.requestFullscreen(); } catch { notify('此浏览器暂不支持全屏，请使用查看原图。'); } });
-  if (!state.listingViewer && typeof page.requestFullscreen === 'function') actions.append(fullscreen);
-  if (state.listingViewer) { const close = makeButton('×', 'listing-viewer-close', () => closeListingViewer()); close.setAttribute('aria-label', '关闭图片预览'); actions.append(close); }
-  bar.append(context, actions); return bar;
-}
-async function navigateImage(offset) {
-  if ($('#image-dialog')?.open || !state.currentImage || state.viewerNavigationBusy) return;
-  const current = state.currentImage, version = state.routeVersion, context = state.galleryContext;
-  state.viewerNavigationBusy = true; context?.notify?.();
-  try {
-    let index = state.galleryItems.findIndex(item => item.id === current.id); let target = state.galleryItems[index + offset];
-    if (!target) {
-      const position = contextPosition(context, current.id);
-      if (!position) return;
-      await contextPage(context, position.page + offset, state.routeController.signal);
-      if (version !== state.routeVersion || context !== state.galleryContext) return;
-      index = state.galleryItems.findIndex(item => item.id === current.id); target = state.galleryItems[index + offset];
-    }
-    if (version === state.routeVersion && target) await navigate(imageViewerPath(target), { replace: true });
-  } catch (error) { if (error.name !== 'AbortError' && version === state.routeVersion) notify('下一页图片暂时无法读取，请重试。', 'error'); }
-  finally { state.viewerNavigationBusy = false; state.galleryContext?.notify?.(); }
-}
+const renderImagePage = (id, version = state.routeVersion, target = null) => lightboxViewer.renderImagePage(id, version, target);
+const navigateImage = (offset) => lightboxViewer.navigateImage(offset);
 async function renderImageEdit(image) {
   const dialog = $('#image-dialog'); dialogFrame(dialog, '编辑图片', '<form id="image-edit-form"><div class="field"><label for="image-edit-title">标题</label><input id="image-edit-title" name="title" required maxlength="200"></div><div class="field"><label for="image-edit-description">描述</label><textarea id="image-edit-description" name="description" maxlength="5000"></textarea></div><div class="field"><label for="image-edit-visibility">可见范围</label><select id="image-edit-visibility" name="visibility"><option value="public">公开</option><option value="unlisted">仅链接可见</option><option value="private">私密</option></select></div><div class="field" id="image-edit-album-field" hidden><label for="image-edit-album">相册</label><select id="image-edit-album" name="album_id"><option value="">不属于相册</option></select><small class="muted">移出受限相册后保留访问限制，可再单独调整。</small></div><div id="image-edit-metadata" class="metadata-editor"></div><div data-error class="error-box" hidden></div><button type="submit" class="button primary">保存修改</button></form>');
   $('h2', dialog).id = 'image-title';
@@ -2158,6 +1568,8 @@ function wireShell() {
       const select = $('#gallery-copy-format');
       if (select && select.value !== event.value) select.value = event.value;
       for (const card of $$('.image-card')) card._syncCopyLabel?.();
+      lightboxViewer.syncQuickCopyUI();
+      uploadFlow.syncCopyFormatUI();
       return;
     }
     if (event.key === 'gridMode') {
@@ -2188,16 +1600,9 @@ function wireShell() {
   });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { if (closeAccountMenu(true)) { event.preventDefault(); return; } const menuOpen = shellNav.isDrawerOpen(); if (menuOpen) { setMenu(false, true); event.preventDefault(); return; } const exploreOpen = $('#explore-menu') && !$('#explore-menu').hidden; setExploreOpen(false, exploreOpen); }
     if (event.key === ' ' && state.selectionMode && !state.listingViewer && event.target instanceof Element && event.target.closest('.image-card-link')) { const checkbox = $('input[data-image-id]', event.target.closest('.image-card')); if (checkbox) { event.preventDefault(); checkbox.click(); return; } }
-    if (!canonicalHere().startsWith('/image/') || !state.currentImage || $$('dialog[open]').some(dialog => dialog.id !== 'listing-viewer') || event.ctrlKey || event.metaKey || event.altKey || isEditingTarget(event.target) || event.target instanceof HTMLMediaElement || event.target instanceof HTMLCanvasElement) return;
-    if (event.key === 'Escape' && state.listingViewer) return;
-    if (event.key === 'Escape' && !document.fullscreenElement) { event.preventDefault(); navigate(state.imageReturnPath || '/explore/recent'); return; }
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); navigateImage(event.key === 'ArrowLeft' ? -1 : 1); }
+    if (lightboxViewer.handleKeyDown(event)) return;
   });
-  document.addEventListener('paste', (event) => { if (!canUpload() || state.uploadBusy || isEditingTarget(event.target) || $$('dialog[open]').some((dialog) => dialog.id !== 'upload-dialog')) return;
-    const files = [...(event.clipboardData?.items || [])].filter((item) => item.kind === 'file' && item.type.startsWith('image/')).map((item) => item.getAsFile()).filter(Boolean); if (!files.length) return; event.preventDefault(); openUpload(files).catch((error) => notify(error.message, 'error'));
-  });
-  document.addEventListener('dragover', (event) => { if (canUpload() && [...(event.dataTransfer?.types || [])].includes('Files')) event.preventDefault(); });
-  document.addEventListener('drop', (event) => { if (!canUpload() || state.uploadBusy || $$('dialog[open]').some((dialog) => dialog.id !== 'upload-dialog') || ![...(event.dataTransfer?.types || [])].includes('Files')) return; event.preventDefault(); openUpload([...event.dataTransfer.files]).catch((error) => notify(error.message, 'error')); });
+  uploadFlow.bindGlobalEvents();
   window.addEventListener('popstate', handleBrowserHistory);
   document.addEventListener('visibilitychange', refreshVisibleSession); window.addEventListener('pagehide', () => { releaseUploadPreviews(); state.siteDisplay?.destroy(); state.uploadChallenge?.destroy(); state.languageCleanup?.remove(); });
   let resize; window.addEventListener('resize', () => { clearTimeout(resize); resize = setTimeout(() => { syncColumnControl(); const grid = $('#listing-grid'); if (grid && $('.image-card', grid) && (grid.dataset.view === 'square' || grid.classList.contains('album-grid'))) arrangeGrid(grid); }, 100); });

@@ -125,9 +125,12 @@ export function createShellNav({
     }
 
     const pageSiblings = ['#top-bar', '#site-banner-top', '#view', '#site-banner-bottom', '#cookie-notice', '#site-footer'];
+    const drawerInert = !rail && drawerOpen;
     for (const selector of pageSiblings) {
       const node = $(selector);
-      if (node) node.inert = !rail && drawerOpen;
+      if (!node) continue;
+      if (drawerInert) node.inert = true;
+      else if (selector !== '#view' || node.getAttribute('aria-busy') !== 'true') node.inert = false;
     }
 
     if (toggle) {
