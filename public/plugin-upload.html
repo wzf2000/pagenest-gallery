@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>上传图片并插入</title>
+  <link rel="stylesheet" href="/assets/plugin-upload.css">
+  <script id="plugin-config" type="application/json">{{PLUGIN_CONFIG}}</script>
+  <script type="module" src="/assets/plugin-upload.js"></script>
+</head>
+<body>
+  <main>
+    <header><span class="mark" aria-hidden="true">↑</span><div><h1>上传图片并插入</h1><p id="plugin-origin">正在验证网站连接…</p></div></header>
+    <p class="notice">图片将上传至图床，并把您选择的图片链接返回当前网站。请确认来源后再上传。</p>
+    <form id="plugin-form">
+      <label class="file-label" for="plugin-files">选择图片</label>
+      <input type="file" id="plugin-files" name="files[]" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple required disabled>
+      <p id="plugin-selection" class="muted">尚未选择图片</p>
+      <label for="plugin-visibility">可见范围</label>
+      <select id="plugin-visibility" name="visibility" disabled><option value="public">公开</option><option value="unlisted">仅链接可见</option><option value="private">私密</option></select>
+      <p class="muted">私密图片仍需图床权限，插入其他网站后访客可能无法查看。</p>
+      <div id="plugin-challenge" class="plugin-challenge"></div>
+      <button id="plugin-submit" type="submit" disabled>上传并返回链接</button>
+    </form>
+    <p id="plugin-status" role="status" aria-live="polite"></p>
+    <div id="plugin-results" hidden></div>
+    <p class="muted"><a href="/upload" target="_blank" rel="noopener">在图床单独上传</a> · <a href="/login" target="_blank" rel="noopener">登录图床</a></p>
+  </main>
+</body>
+</html>

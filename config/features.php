@@ -1,0 +1,28 @@
+<?php
+declare(strict_types=1);
+
+// Disable a module here or via APP_FEATURES='{"guest_uploads":false}'.
+return [
+    'oembed' => true,
+    'accounts' => true,
+    'uploads' => true,
+    'remote_uploads' => true,
+    'video_uploads' => true,
+    'chunked_uploads' => true,
+    'guest_uploads' => true,
+    'albums' => true,
+    'search' => true,
+    'api_keys' => true,
+    'api_v1' => true,
+    'github_login' => true,
+    'two_factor' => true,
+    'profile_media' => true,
+    'tags' => true,
+    'categories' => true,
+    'management' => true,
+    'moderation' => true,
+    'watermarks' => true,
+    'upload_limits' => true,
+    'ip_bans' => true,
+    'custom_pages' => true,
+];

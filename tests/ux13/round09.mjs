@@ -1,0 +1,7 @@
+import {checkRound} from './ux13-check-lib.mjs';
+await checkRound(9,async({page,go,api,csrf,fixture,note,assert})=>{
+ for(const width of [360,390]){await page.setViewportSize({width,height:844});await go('/user/'+fixture.username,'.image-card[data-id]');const y=await page.locator('.image-card[data-id]').first().evaluate(n=>n.getBoundingClientRect().top);const avatar=await page.locator('#profile-header .profile-avatar').boundingBox();note('Compact '+width+' profile shows photographs earlier',y<520&&avatar.width===64);note('Full profile biography is retained',await page.locator('.profile-bio').innerText().then(t=>t.includes('日常')));}
+ const album=(await api('/api/albums/'+fixture.primary_album_id)).album;const title='旅行摄影与日常光影'.repeat(12)+'UnbrokenLongAlbumTitleExample';await api('/api/albums/'+album.id,{method:'PATCH',headers:{'X-CSRF-Token':csrf},data:{title}});
+ try{await go('/album/'+album.id,'.image-card[data-id]');note('Long album title remains available in the listing title tooltip',(await page.locator('.listing-title').getAttribute('title')).includes(title));note('Long titles do not cause horizontal overflow',await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await go('/user/'+fixture.username+'/albums','.album-card');note('Album titles use a consistent two-line presentation',await page.locator('.album-card-title').first().evaluate(n=>getComputedStyle(n).webkitLineClamp==='2'));}
+ finally{await api('/api/albums/'+album.id,{method:'PATCH',headers:{'X-CSRF-Token':csrf},data:{title:album.title}});}
+});

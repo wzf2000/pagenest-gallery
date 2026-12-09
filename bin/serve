@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+APP_PORT="${APP_PORT:-18762}"
+case "$APP_PORT" in ''|*[!0-9]*) echo 'APP_PORT must be numeric' >&2; exit 1;; esac
+if [ "$APP_PORT" -lt 1024 ] || [ "$APP_PORT" -gt 65535 ]; then
+    echo 'APP_PORT must be between 1024 and 65535' >&2
+    exit 1
+fi
+export APP_BASE_URL="${APP_BASE_URL:-http://127.0.0.1:$APP_PORT}"
+exec python3 bin/serve-native.py

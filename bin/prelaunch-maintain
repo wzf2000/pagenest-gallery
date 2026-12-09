@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Plan maintenance read-only by default; --execute runs bounded private cleanup."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+H = runpy.run_path(str(Path(__file__).with_name('prelaunch-lib.py')))
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main() -> int:
+    parser = H['ArgumentParser'](description=__doc__)
+    parser.add_argument('--config', required=True)
+    parser.add_argument('--execute', action='store_true')
+    parser.add_argument('--limit', type=int, default=100)
+    parser.add_argument('--expire-media', action='store_true', help='Explicitly delete expired media through the persistent cleanup queue')
+    parser.add_argument('--deliver-mail', action='store_true', help='Explicitly deliver the configured bounded encrypted mail outbox')
+    args = parser.parse_args()
+    try:
+        if not 1 <= args.limit <= 300:
+            raise H['UnsafeOperation']()
+        env, _ = H['preset'](args.config)
+        with H['database'](Path(env['APP_VAR_DIR'])) as db:
+            queued = db.execute('SELECT COUNT(*) FROM storage_cleanup').fetchone()[0]
+            expired = db.execute("SELECT COUNT(*) FROM upload_jobs WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now')").fetchone()[0]
+            expired_media = db.execute("SELECT COUNT(*) FROM images WHERE expires_at IS NOT NULL AND expires_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now')").fetchone()[0]
+            mail_ready = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_mail_outbox'").fetchone() is not None
+            pending_mail = db.execute('SELECT COUNT(*) FROM account_mail_outbox').fetchone()[0] if mail_ready else 0
+        if not args.execute:
+            H['json_report']({'ok': True, 'mode': 'dry-run', 'read_only': True,
+                              'pending_storage_cleanup': queued, 'expired_upload_jobs': expired,
+                              'limit_per_worker': args.limit, 'cloud_requests_performed': False,
+                              'expired_media': expired_media, 'pending_mail': pending_mail,
+                              'media_expiry_selected': args.expire_media, 'mail_delivery_selected': args.deliver_mail,
+                              'messages_sent': 0, 'media_deleted': 0})
+            return 0
+        # A common App instance supplies the same protected profile registry.
+        # Its CLI-created session is destroyed in finally, not left on every
+        # maintenance tick. Exceptions and provider details never reach stdout.
+        program = r'''
+require $argv[1].'/src/bootstrap.php';
+try {
+ $app=new Gallery\App();
+ $storage=(new Gallery\Storage\StorageManager($app))->runCleanup((int)$argv[2]);
+ $uploads=(new Gallery\ChunkUploads($app))->cleanup(true,(int)$argv[2]);
+ $expiry=$argv[3]==='1'?(new Gallery\MediaExpiry($app))->run(true,(int)$argv[2],min(300,(int)$argv[2]*3)):['ok'=>true,'skipped'=>true];
+ $mail=$argv[4]==='1'&&!empty($app->config['mail'])?(new Gallery\MailQueue($app->db,$app->config))->deliver(min(100,(int)$argv[2])):['ok'=>true,'skipped'=>true,'configured'=>!empty($app->config['mail'])];
+ echo json_encode(['ok'=>$storage['failed']===0&&$uploads['failed']===0&&$expiry['ok']&&$mail['ok'],'mode'=>'execute','storage'=>$storage,'uploads'=>$uploads,'media_expiry'=>$expiry,'mail'=>$mail]);
+} catch(Throwable $error) { echo json_encode(['ok'=>false,'error'=>'Bounded maintenance failed.']); }
+finally { if(session_status()===PHP_SESSION_ACTIVE)session_destroy(); }
+'''
+        result = subprocess.run(['php', '-d', 'display_errors=0', '-r', program, str(ROOT), str(args.limit), '1' if args.expire_media else '0', '1' if args.deliver_mail else '0'],
+                                env=env, capture_output=True, text=True, timeout=240)
+        data = json.loads(result.stdout)
+        if result.returncode or not isinstance(data, dict) or not isinstance(data.get('ok'), bool):
+            raise H['UnsafeOperation']()
+        H['json_report'](data)
+        return 0 if data['ok'] else 1
+    except Exception:
+        H['json_report']({'ok': False, 'error': 'Maintenance failed; inspect private configuration and bounded cleanup state.'})
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

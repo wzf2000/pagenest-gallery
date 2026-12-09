@@ -1,0 +1,6 @@
+import {checkRound} from './ux13-check-lib.mjs';
+await checkRound(6,async({page,go,fixture,note,assert})=>{
+ await go('/album/'+fixture.primary_album_id,'.image-card[data-id]');await page.locator('#selection-toggle').click();const card=page.locator('.image-card[data-id]').first();await card.locator('.image-card-link').click();note('Whole-card click selects without opening preview',await card.locator('input[data-image-id]').isChecked()&&await page.locator('#listing-viewer').count()===0);
+ await card.locator('.image-card-link').focus();await page.keyboard.press('Space');note('Space toggles the focused card',!await card.locator('input[data-image-id]').isChecked());await page.keyboard.press('Enter');note('Enter selects using the same interaction',await card.locator('input[data-image-id]').isChecked());
+ await page.setViewportSize({width:390,height:844});await page.evaluate(()=>scrollTo(0,1100));const rect=await page.locator('#bulk-toolbar').boundingBox();note('Mobile actions remain reachable after scrolling',rect.y>=0&&rect.y+rect.height<=844);await page.getByRole('button',{name:'退出选择',exact:true}).click();note('Exit clears selection and hides floating actions',await page.locator('#bulk-toolbar').isHidden()&&await page.locator('.image-card.selected').count()===0);
+});

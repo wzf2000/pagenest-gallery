@@ -1,0 +1,10 @@
+{
+  "host": "smtp.example.com",
+  "port": 465,
+  "encryption": "tls",
+  "username": "sender@example.com",
+  "password": "REPLACE_WITH_SMTP_PASSWORD",
+  "from_address": "sender@example.com",
+  "from_name": "Gallery",
+  "timeout": 10
+}

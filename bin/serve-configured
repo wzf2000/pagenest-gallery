@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Launch the loopback prototype with a protected, path-only integration preset."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import ipaddress
+from pathlib import Path
+import re
+import stat
+import sys
+import urllib.parse
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ALLOWED = {
+    'APP_GITHUB_AUTH_FILE', 'APP_STORAGE_AUTH_FILE', 'APP_MAIL_AUTH_FILE', 'APP_CAPTCHA_AUTH_FILE', 'APP_REQUIRE_EMAIL_CONFIRMATION', 'APP_UPLOAD_PLUGIN_ORIGINS', 'APP_VAR_DIR',
+    'APP_BASE_URL', 'APP_PORT', 'APP_STORAGE_PROFILE', 'APP_STORAGE_DRIVER',
+    'APP_MAX_UPLOAD_BYTES', 'APP_MAX_JSON_BYTES', 'APP_MAX_PIXELS', 'APP_MAX_BATCH',
+    'APP_SITE_PRIVATE', 'APP_HOME_MODE',
+    'APP_MEDIA_DELIVERY', 'APP_MEDIA_URL_TTL', 'APP_MEDIA_ORIGINS', 'APP_FEATURES',
+}
+
+
+class InvalidPreset(Exception):
+    pass
+
+
+def feature_overrides(raw):
+    if raw in (None, ''):
+        return {}
+    try:
+        value = json.loads(raw)
+    except Exception:
+        raise InvalidPreset()
+    known = set(re.findall(r"^\s*'([a-z_]+)'\s*=>\s*(?:true|false)", (ROOT / 'config/features.php').read_text(), re.M))
+    if not isinstance(value, dict) or any(k not in known or not isinstance(v, bool) for k, v in value.items()):
+        raise InvalidPreset()
+    return value
+
+
+def media_origins(raw):
+    """Match Config.php while keeping browser origins outside storage identity."""
+    if raw in (None, ''):
+        return {}
+    if not isinstance(raw, str) or len(raw.encode('utf-8')) > 65536:
+        raise InvalidPreset()
+    try:
+        value = json.loads(raw)
+    except Exception:
+        raise InvalidPreset() from None
+    if not isinstance(value, dict):
+        raise InvalidPreset()
+    result = {}
+    for profile, url in value.items():
+        if (not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', profile) or not isinstance(url, str)
+                or len(url) > 2048
+                or any(ord(c) <= 32 or ord(c) == 127 for c in url) or '\\' in url):
+            raise InvalidPreset()
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            host = parsed.hostname
+            if (parsed.scheme.lower() != 'https' or not host or parsed.username is not None
+                    or parsed.password is not None or '?' in url or '#' in url
+                    or parsed.path not in ('', '/') or parsed.port not in (None, 443)
+                    or len(host) > 253 or '.' not in host or host.endswith('.localhost')
+                    or re.search(r'(?:^|\.)(?:[0-9]+|0x[0-9a-f]+)$', host)
+                    or not all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label)
+                               for label in host.split('.'))):
+                raise InvalidPreset()
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                pass
+            else:
+                raise InvalidPreset()
+        except (ValueError, TypeError):
+            raise InvalidPreset() from None
+        result[profile] = 'https://' + host
+    return result
+
+
+def upload_limits(environment: dict) -> dict:
+    """Match UploadLimits.php without loading credentials or touching runtime data."""
+    def integer(name, default, minimum, maximum):
+        value = environment.get(name)
+        if value in (None, ''):
+            return default
+        if not isinstance(value, str) or not re.fullmatch(r'[1-9][0-9]{0,9}', value):
+            raise InvalidPreset()
+        number = int(value)
+        if not minimum <= number <= maximum:
+            raise InvalidPreset()
+        return number
+    maximum = 256 * 1024 * 1024
+    upload = integer('APP_MAX_UPLOAD_BYTES', 10 * 1024 * 1024, 1, maximum)
+    encoded = ((upload + 2) // 3) * 4
+    default_json = encoded + 2 * 1024 * 1024 if environment.get('APP_MAX_UPLOAD_BYTES') not in (None, '') else 14 * 1024 * 1024
+    return {'max_upload_bytes': upload,
+            'max_json_bytes': integer('APP_MAX_JSON_BYTES', default_json, encoded + 65536, ((maximum + 2) // 3) * 4 + 2 * 1024 * 1024),
+            'max_pixels': integer('APP_MAX_PIXELS', 40000000, 1, 100000000),
+            'max_batch': integer('APP_MAX_BATCH', 10, 1, 50)}
+
+
+def runtime_settings(environment: dict) -> None:
+    upload_limits(environment)
+    media_origins(environment.get('APP_MEDIA_ORIGINS'))
+    if environment.get('APP_MEDIA_DELIVERY') not in (None, '', 'proxy', 'oss-redirect'):
+        raise InvalidPreset()
+    ttl = environment.get('APP_MEDIA_URL_TTL')
+    if ttl not in (None, '') and (not re.fullmatch(r'[1-9][0-9]{0,2}', ttl) or not 30 <= int(ttl) <= 300):
+        raise InvalidPreset()
+    if environment.get('APP_REQUIRE_EMAIL_CONFIRMATION') not in (None, '', '0', '1'):
+        raise InvalidPreset()
+    if environment.get('APP_SITE_PRIVATE') not in (None, '', '0', '1'):
+        raise InvalidPreset()
+    if environment.get('APP_HOME_MODE') not in (None, '', 'landing', 'split', 'gallery', 'upload'):
+        raise InvalidPreset()
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, 'Invalid launcher arguments. Use --help for usage.\n')
+
+
+def absolute_path(value: str) -> Path:
+    if not value or not value.startswith('/') or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise InvalidPreset()
+    path = Path(value)
+    if '..' in path.parts or '.' in value.split('/'):
+        raise InvalidPreset()
+    cursor = Path('/')
+    for part in path.parts[1:]:
+        cursor /= part
+        if cursor.is_symlink():
+            raise InvalidPreset()
+    # Public document-root files are never suitable for private presets or data.
+    if path == ROOT / 'public' or ROOT / 'public' in path.parents:
+        raise InvalidPreset()
+    return path
+
+
+def protected_file(value: str, maximum: int, read: bool = False) -> bytes | None:
+    path = absolute_path(value)
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
+            or not info.st_mode & stat.S_IRUSR or not 1 <= info.st_size <= maximum
+            or (os.geteuid() != 0 and info.st_uid != os.geteuid())):
+        raise InvalidPreset()
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    try:
+        opened = os.fstat(descriptor)
+        if (opened.st_ino != info.st_ino or opened.st_dev != info.st_dev
+                or opened.st_mode & 0o077 or not stat.S_ISREG(opened.st_mode)):
+            raise InvalidPreset()
+        if not read:
+            return None
+        with os.fdopen(descriptor, 'rb', closefd=False) as stream:
+            data = stream.read(maximum + 1)
+        if len(data) > maximum:
+            raise InvalidPreset()
+        return data
+    finally:
+        os.close(descriptor)
+
+
+def origin(value: str) -> urllib.parse.SplitResult:
+    if not value or any(ord(c) <= 32 or ord(c) == 127 for c in value) or '?' in value or '#' in value:
+        raise InvalidPreset()
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        if (parsed.scheme not in {'http', 'https'} or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.path or parsed.query or parsed.fragment):
+            raise InvalidPreset()
+        parsed.port  # Reject invalid port syntax, too.
+        return parsed
+    except ValueError as error:
+        raise InvalidPreset() from error
+
+
+def environment(preset: dict[str, str]) -> tuple[dict[str, str], dict[str, bool]]:
+    if not isinstance(preset, dict) or set(preset) - ALLOWED:
+        raise InvalidPreset()
+    if any(not isinstance(value, str) or any(ord(c) < 32 or ord(c) == 127 for c in value)
+           for value in preset.values()):
+        raise InvalidPreset()
+    # The preset is only a source of defaults. Existing process environment,
+    # including separately injected credentials, keeps its usual precedence.
+    result = dict(os.environ)
+    for name, value in preset.items():
+        result.setdefault(name, value)
+    if any(any(ord(c) < 32 or ord(c) == 127 for c in result[name])
+           for name in ALLOWED if name in result):
+        raise InvalidPreset()
+    port = result.get('APP_PORT') or '18762'
+    if not re.fullmatch(r'[0-9]{1,5}', port) or not 1024 <= int(port) <= 65535:
+        raise InvalidPreset()
+    result['APP_PORT'] = port
+    base = result.get('APP_BASE_URL') or 'http://127.0.0.1:' + port
+    parsed = origin(base)
+    # APP_PORT=... alone should also update a loopback preset's generated links.
+    # An explicitly supplied APP_BASE_URL or non-loopback origin is left intact.
+    if ('APP_PORT' in os.environ and 'APP_BASE_URL' not in os.environ
+            and parsed.hostname in {'127.0.0.1', 'localhost', '::1'}):
+        host = '[' + parsed.hostname + ']' if ':' in parsed.hostname else parsed.hostname
+        base = f'{parsed.scheme}://{host}:{port}'
+    result['APP_BASE_URL'] = base
+    if result.get('APP_VAR_DIR'):
+        absolute_path(result['APP_VAR_DIR'])
+    profile = result.get('APP_STORAGE_PROFILE')
+    if profile and not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', profile):
+        raise InvalidPreset()
+    driver = result.get('APP_STORAGE_DRIVER')
+    if driver and driver not in {'local', 'oss', 's3'}:
+        raise InvalidPreset()
+    readable = {}
+    for name, maximum in [('APP_GITHUB_AUTH_FILE', 16384), ('APP_STORAGE_AUTH_FILE', 65536), ('APP_MAIL_AUTH_FILE', 65536), ('APP_CAPTCHA_AUTH_FILE', 16384)]:
+        value = result.get(name)
+        readable[name] = bool(value)
+        if value:
+            # Inspect the referenced file's permissions/inode, not its contents.
+            protected_file(value, maximum)
+    feature_overrides(result.get('APP_FEATURES'))
+    runtime_settings(result)
+    remote = driver in {'oss', 's3'} or (not driver and readable['APP_STORAGE_AUTH_FILE'])
+    if remote and not (readable['APP_STORAGE_AUTH_FILE']
+                       or (result.get('APP_STORAGE_ACCESS_KEY_ID') and result.get('APP_STORAGE_ACCESS_KEY_SECRET'))
+                       or result.get('APP_STORAGE_PROFILES')):
+        raise InvalidPreset()
+    return result, {
+        'ok': True, 'preset_file_secure': True,
+        'github_file_readable': readable['APP_GITHUB_AUTH_FILE'],
+        'storage_file_readable': readable['APP_STORAGE_AUTH_FILE'],
+        'mail_file_readable': readable['APP_MAIL_AUTH_FILE'],
+        'captcha_file_readable': readable['APP_CAPTCHA_AUTH_FILE'],
+        'remote_storage_selected': bool(remote), 'loopback_listener_only': True,
+        'custom_media_origins_configured': bool(media_origins(result.get('APP_MEDIA_ORIGINS'))),
+        'credential_contents_or_network_verified': False,
+    }
+
+
+def main() -> int:
+    parser = Parser(description=__doc__)
+    parser.add_argument('--config', help='Absolute path to a protected JSON preset; defaults to ../private/development.json')
+    parser.add_argument('--check', action='store_true', help='Check preset and referenced-file permissions only; do not start PHP or contact providers')
+    options = parser.parse_args()
+    try:
+        path = options.config or str(ROOT.parent / 'private/development.json')
+        raw = protected_file(path, 65536, read=True)
+        preset = json.loads(raw.decode('utf-8'))
+        env, report = environment(preset)
+        if options.check:
+            print(json.dumps(report))
+            return 0
+        os.chdir(ROOT)
+        os.execve(str(ROOT / 'bin/serve'), [str(ROOT / 'bin/serve')], env)
+    except Exception:
+        # Do not include paths, config values, provider responses or exceptions.
+        print('Integrated launch configuration is unavailable, unsafe or invalid.', file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

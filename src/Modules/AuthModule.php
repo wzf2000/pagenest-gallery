@@ -1,0 +1,342 @@
+<?php
+declare(strict_types=1);
+
+namespace Gallery\Modules;
+
+use Gallery\App;
+use Gallery\AuthSession;
+use Gallery\HttpError;
+use Gallery\AccountRecovery;
+use PDOException;
+
+final class AuthModule
+{
+    // A public, deliberately unused password hash keeps unknown-user login work comparable.
+    private const DUMMY_PASSWORD_HASH = '$argon2id$v=19$m=65536,t=4,p=1$NU8zTUHSK89UubaMdP3BYw$YZJjZQjjCKTTEY0wMnxpZRPzbpsCr2dYAp+99P+xEps';
+
+    public function __construct(private readonly App $app)
+    {
+    }
+
+    public function handle(string $method, string $path): bool
+    {
+        if ((new AccountRecovery($this->app))->handle($method, $path)) return true;
+        if ($method === 'GET' && $path === '/api/session') {
+            $this->app->json([
+                'user' => $this->app->features['accounts'] ? $this->publicUser($this->app->user) : null,
+                'csrf' => $_SESSION['csrf'],
+                'two_factor_pending' => $this->app->user === null && is_array($_SESSION['pending_2fa'] ?? null) && ($_SESSION['pending_2fa']['expires_at'] ?? 0) >= time(),
+            ]);
+        }
+        if ($path === '/api/account/password/set') {
+            AuthSession::browser($this->app);
+            if ($method !== 'POST') throw new HttpError(405, '设置密码需要 POST 请求');
+            $this->app->authorizeMutation();
+            $this->setPassword();
+        }
+        if (str_starts_with($path, '/api/auth/')) {
+            $this->app->requireFeature('accounts');
+            if (!in_array($path, ['/api/auth/register', '/api/auth/login', '/api/auth/logout', '/api/auth/password'], true)) {
+                throw new HttpError(404, '未找到该账号接口');
+            }
+            if ($method !== 'POST') {
+                throw new HttpError(405, '该接口需要 POST 请求');
+            }
+            // Account authentication operates on browser sessions; bearer tokens never replace one.
+            if ($this->app->apiAuthenticated) {
+                throw new HttpError(400, '账号登录接口需要浏览器会话，请勿附带 API 密钥');
+            }
+            $this->app->authorizeMutation(true);
+            match ($path) {
+                '/api/auth/register' => $this->register(),
+                '/api/auth/login' => $this->login(),
+                '/api/auth/logout' => $this->logout(),
+                '/api/auth/password' => $this->changePassword(),
+            };
+        }
+        if ($path === '/api/keys' || preg_match('#^/api/keys/([a-f0-9]{20})$#D', $path, $matches)) {
+            $this->app->requireFeature('accounts');
+            $this->app->requireFeature('api_keys');
+            $user = $this->app->requireUser();
+            if ($path === '/api/keys' && $method === 'GET') {
+                $query = $this->app->db->prepare('SELECT id, name, created_at FROM api_keys WHERE user_id = ? ORDER BY created_at DESC, id');
+                $query->execute([$user['id']]);
+                $this->app->json(['items' => $query->fetchAll()]);
+            }
+            if ($path === '/api/keys' && $method === 'POST') {
+                $this->app->authorizeMutation();
+                $this->createKey($user['id']);
+            }
+            if ($path !== '/api/keys' && $method === 'DELETE') {
+                $this->app->authorizeMutation();
+                $query = $this->app->db->prepare('DELETE FROM api_keys WHERE id = ? AND user_id = ?');
+                $query->execute([$matches[1], $user['id']]);
+                if ($query->rowCount() !== 1) {
+                    throw new HttpError(404, '未找到该 API 密钥');
+                }
+                $this->app->json(['ok' => true]);
+            }
+            throw new HttpError(405, '该接口不支持此请求方法');
+        }
+        return false;
+    }
+
+    private function register(): never
+    {
+        if ($this->app->user !== null) throw new HttpError(409, '请先退出当前账号，再注册新账号');
+        $this->consumeRateLimit('register-ip', $this->clientAddress(), 10, 3600);
+        $input = $this->app->input();
+        $username = $this->stringField($input, 'username');
+        $email = strtolower($this->stringField($input, 'email'));
+        $password = $this->stringField($input, 'password', false);
+        if (!preg_match('/^[A-Za-z0-9_-]{3,32}$/D', $username)) {
+            throw new HttpError(422, '用户名需为 3–32 位字母、数字、下划线或短横线');
+        }
+        if (strlen($email) > 254 || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+            throw new HttpError(422, '请填写有效的邮箱地址');
+        }
+        (new \Gallery\NetworkPolicy($this->app))->consume('register', 1, $username);
+        $passwordHash = $this->hashPassword($password);
+        $user = [
+            'id' => $this->app->id(),
+            'username' => $username,
+            'display_name' => '',
+            'created_at' => $this->app->now(),
+        ];
+        $recovery = new AccountRecovery($this->app);
+        $confirm = AccountRecovery::confirmationRequired($this->app);
+        if ($confirm) $recovery->requireConfigured();
+        $this->app->db->exec('BEGIN IMMEDIATE');
+        try {
+            $query = $this->app->db->prepare('SELECT 1 FROM username_aliases WHERE username=?'); $query->execute([$username]);
+            if ($query->fetchColumn()) throw new HttpError(409, '用户名或邮箱已被使用');
+            $query = $this->app->db->prepare('INSERT INTO users (id, username, email, password_hash, created_at, email_verified) VALUES (?, ?, ?, ?, ?, ?)');
+            $query->execute([$user['id'], $username, $email, $passwordHash, $user['created_at'], $confirm ? 0 : 1]);
+            $this->app->db->exec('COMMIT');
+        } catch (PDOException $error) {
+            $this->app->db->exec('ROLLBACK');
+            if (($error->errorInfo[1] ?? null) === 19) throw new HttpError(409, '用户名或邮箱已被使用');
+            throw $error;
+        } catch (\Throwable $error) { $this->app->db->exec('ROLLBACK'); throw $error; }
+        if ($confirm) {
+            $recovery->queueRegistration($user + ['email'=>$email,'session_version'=>0]);
+            $this->app->json(['verification_required'=>true,'user'=>null,'csrf'=>$_SESSION['csrf'],'next'=>'/account/email-pending'],201);
+        }
+        $this->establishSession($user);
+        $this->app->json(['user' => $user, 'csrf' => $_SESSION['csrf']], 201);
+    }
+
+    private function login(): never
+    {
+        $input = $this->app->input();
+        $username = $this->stringField($input, 'username');
+        $password = $this->stringField($input, 'password', false);
+        $this->consumeRateLimit('login-ip', $this->clientAddress(), 50, 900);
+        $this->consumeRateLimit('login-user-ip', strtolower($username) . "\0" . $this->clientAddress(), 10, 900);
+        if (strlen($username) > 254 || strlen($password) > 1024 || $password === '') {
+            throw new HttpError(401, '用户名或密码错误');
+        }
+        $query = $this->app->db->prepare('SELECT * FROM users WHERE username = ? OR email = ?');
+        $query->execute([$username, strtolower($username)]);
+        $row = $query->fetch();
+        $query->closeCursor();
+        // Public login aliases resolve to one internal identity before quota use.
+        // Unknown names retain the separate name namespace and dummy-password work.
+        (new \Gallery\NetworkPolicy($this->app))->consume('login', 1, $username, $row['id'] ?? null);
+        $valid = password_verify($password, $row['password_hash'] ?? self::DUMMY_PASSWORD_HASH);
+        if (!$row || !$valid || !(bool) $row['password_enabled']) {
+            throw new HttpError(401, '用户名或密码错误');
+        }
+        $algorithm = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_DEFAULT;
+        if (password_needs_rehash($row['password_hash'], $algorithm)) {
+            $update = $this->app->db->prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?');
+            $update->execute([password_hash($password, $algorithm), $row['id'], $row['password_hash']]);
+        }
+        if (($row['status'] ?? 'active') !== 'active') throw new HttpError(403, '该账号当前不可登录');
+        if (!(bool)$row['email_verified']) throw new HttpError(403, '请先确认注册邮箱，再登录');
+        // Preserve the version read with the verified password across 2FA, too.
+        $this->app->json(AuthSession::beginLogin($this->app, $row, (int) $row['session_version'], AuthSession::safeNext($input['next'] ?? '/')));
+    }
+
+    private function changePassword(): never
+    {
+        $user = $this->app->requireUser();
+        $input = $this->app->input();
+        $current = $this->stringField($input, 'current_password', false);
+        $password = $this->stringField($input, 'password', false);
+        $revokeKeys = array_key_exists('revoke_keys', $input) ? $input['revoke_keys'] : false;
+        if (!is_bool($revokeKeys)) {
+            throw new HttpError(422, '请正确选择是否撤销 API 密钥');
+        }
+        // Validate before hashing so malformed requests do not consume expensive work.
+        $this->validatePassword($password);
+        $identity = $user['id'] . "\0" . $this->clientAddress();
+        $this->consumeRateLimit('password-user-ip', $identity, 10, 900);
+        $query = $this->app->db->prepare('SELECT * FROM users WHERE id = ?');
+        $query->execute([$user['id']]);
+        $row = $query->fetch();
+        if (!$row || $row['status'] !== 'active' || !(bool)$row['email_verified'] || (int)$row['session_version'] !== (int)($_SESSION['session_version'] ?? 0)) {
+            throw new HttpError(401, '账号状态已变化，请重新登录');
+        }
+        if (!(bool) $row['password_enabled']) throw new HttpError(409, '请先重新验证 GitHub 身份，再设置本站密码');
+        if (strlen($current) > 1024 || !$row || !password_verify($current, $row['password_hash'])) {
+            throw new HttpError(401, '当前密码错误');
+        }
+        $passwordHash = $this->hashPassword($password);
+        $version = (int) $row['session_version'] + 1;
+        $this->app->db->beginTransaction();
+        try {
+            $update = $this->app->db->prepare('UPDATE users SET password_hash = ?, session_version = ? WHERE id = ? AND password_hash = ? AND session_version = ?');
+            $update->execute([$passwordHash, $version, $row['id'], $row['password_hash'], $row['session_version']]);
+            if ($update->rowCount() !== 1) {
+                throw new HttpError(409, '密码已发生变化，请重新登录后再试');
+            }
+            if ($revokeKeys) {
+                $query = $this->app->db->prepare('DELETE FROM api_keys WHERE user_id = ?');
+                $query->execute([$row['id']]);
+            }
+            $this->app->db->prepare('DELETE FROM account_tokens WHERE user_id=?')->execute([$row['id']]);
+            $query = $this->app->db->prepare('DELETE FROM rate_limits WHERE bucket = ?');
+            $query->execute(['password-user-ip:' . hash('sha256', $identity)]);
+            $this->app->db->commit();
+        } catch (\Throwable $error) {
+            if ($this->app->db->inTransaction()) {
+                $this->app->db->rollBack();
+            }
+            throw $error;
+        }
+        $public = $this->publicUser($row);
+        $this->establishSession($public, $version);
+        $this->app->json(['user' => $public, 'csrf' => $_SESSION['csrf'], 'revoked_keys' => $revokeKeys]);
+    }
+
+    private function validatePassword(string $password): void
+    {
+        if (!mb_check_encoding($password, 'UTF-8') || mb_strlen($password, 'UTF-8') < 12 || strlen($password) > 1024) {
+            throw new HttpError(422, '密码至少需要 12 个字符，且不超过 1024 字节');
+        }
+        $algorithm = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_DEFAULT;
+        if ($algorithm === PASSWORD_BCRYPT && strlen($password) > 72) {
+            throw new HttpError(422, '当前服务器的密码算法仅支持不超过 72 字节的密码');
+        }
+    }
+
+    private function hashPassword(string $password): string
+    {
+        $this->validatePassword($password);
+        return password_hash($password, defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_DEFAULT);
+    }
+
+    private function logout(): never
+    {
+        $_SESSION = [];
+        if (!session_regenerate_id(true)) {
+            throw new \RuntimeException('Unable to rotate browser session.');
+        }
+        $_SESSION['csrf'] = bin2hex(random_bytes(32));
+        $this->app->user = null;
+        $this->app->json(['ok' => true, 'csrf' => $_SESSION['csrf']]);
+    }
+
+    private function establishSession(array $user, int $version = 0): void
+    {
+        AuthSession::establish($this->app, $user, $version);
+    }
+
+    private function setPassword(): never
+    {
+        $user = $this->app->requireUser();
+        $input = $this->app->input();
+        $password = $this->stringField($input, 'password', false);
+        $this->validatePassword($password);
+        if (($_SESSION['github_reauthenticated_user'] ?? null) !== $user['id']
+            || (int) ($_SESSION['github_reauthenticated_at'] ?? 0) < time() - 600) {
+            throw new HttpError(403, '请先通过 GitHub 重新验证身份，再设置本站密码');
+        }
+        $query = $this->app->db->prepare('SELECT * FROM users WHERE id=?'); $query->execute([$user['id']]); $row = $query->fetch();
+        if (!$row || $row['status'] !== 'active' || !(bool)$row['email_verified'] || (int)$row['session_version'] !== (int)($_SESSION['session_version'] ?? 0)) {
+            throw new HttpError(401, '账号状态已变化，请重新登录');
+        }
+        if ((bool) $row['password_enabled']) throw new HttpError(409, '本站密码已设置，请使用修改密码入口');
+        $version = (int) $row['session_version'] + 1;
+        $query = $this->app->db->prepare('UPDATE users SET password_hash=?,password_enabled=1,session_version=? WHERE id=? AND password_enabled=0 AND session_version=?');
+        $query->execute([$this->hashPassword($password), $version, $user['id'], $row['session_version']]);
+        if ($query->rowCount() !== 1) throw new HttpError(409, '账号已变化，请重新验证身份');
+        $this->app->db->prepare('DELETE FROM account_tokens WHERE user_id=?')->execute([$row['id']]);
+        $this->establishSession($row, $version);
+        $this->app->json(['user' => $this->publicUser($row), 'csrf' => $_SESSION['csrf'], 'has_password' => true]);
+    }
+
+    private function createKey(string $userId): never
+    {
+        $input = $this->app->input();
+        $name = array_key_exists('name', $input) ? $this->stringField($input, 'name') : '默认密钥';
+        if ($name === '' || !mb_check_encoding($name, 'UTF-8') || mb_strlen($name, 'UTF-8') > 80 || preg_match('/[\x00-\x1F\x7F]/', $name)) {
+            throw new HttpError(422, '密钥名称需要 1–80 个字符');
+        }
+        $key = 'gw_' . rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        $id = $this->app->id();
+        $this->app->db->exec('BEGIN IMMEDIATE');
+        try {
+            $query = $this->app->db->prepare('SELECT COUNT(*) FROM api_keys WHERE user_id = ?');
+            $query->execute([$userId]); $count=(int)$query->fetchColumn(); $query->closeCursor();
+            if ($count >= 50) throw new HttpError(409, '每个账号最多可保留50个API密钥，请先撤销不再使用的密钥');
+            $sql = "INSERT INTO api_keys(id,user_id,token_hash,name,created_at) SELECT ?,u.id,?,?,? FROM users u WHERE u.id=? AND u.status='active' AND u.email_verified=1";
+            $params = [$id,hash('sha256',$key),$name,$this->app->now(),$userId];
+            if ($this->app->apiAuthenticated) {
+                $authorization=$_SERVER['HTTP_AUTHORIZATION']??'';
+                if (!preg_match('/^Bearer ([A-Za-z0-9_-]{20,200})$/D',$authorization,$matches)) throw new HttpError(401,'API凭据已失效');
+                $sql .= ' AND EXISTS(SELECT 1 FROM api_keys source WHERE source.user_id=u.id AND source.token_hash=?)';
+                $params[] = hash('sha256',$matches[1]);
+            } else {
+                $sql .= ' AND u.session_version=?'; $params[]=(int)($_SESSION['session_version']??0);
+            }
+            $query=$this->app->db->prepare($sql);$query->execute($params);
+            if ($query->rowCount()!==1) throw new HttpError(401,'账号凭据已失效，请重新登录');
+            $this->app->db->exec('COMMIT');
+        } catch (\Throwable $error) { $this->app->db->exec('ROLLBACK'); throw $error; }
+        $this->app->json(['id' => $id, 'name' => $name, 'key' => $key], 201);
+    }
+
+    private function publicUser(?array $user): ?array
+    {
+        if ($user === null) {
+            return null;
+        }
+        return AuthSession::publicUser($user);
+    }
+
+    private function stringField(array $input, string $name, bool $trim = true): string
+    {
+        $value = $input[$name] ?? null;
+        if (!is_string($value)) {
+            throw new HttpError(422, '请正确填写 ' . $name);
+        }
+        return $trim ? trim($value) : $value;
+    }
+
+    private function clientAddress(): string
+    {
+        return $this->app->clientAddress();
+    }
+
+    private function consumeRateLimit(string $name, string $identity, int $maximum, int $window): void
+    {
+        $now = time();
+        $bucket = $name . ':' . hash('sha256', $identity);
+        $query = $this->app->db->prepare(<<<'SQL'
+INSERT INTO rate_limits (bucket, attempts, window_start) VALUES (?, 1, ?)
+ON CONFLICT(bucket) DO UPDATE SET
+ attempts = CASE WHEN rate_limits.window_start <= ? THEN 1 ELSE rate_limits.attempts + 1 END,
+ window_start = CASE WHEN rate_limits.window_start <= ? THEN excluded.window_start ELSE rate_limits.window_start END
+SQL);
+        $query->execute([$bucket, $now, $now - $window, $now - $window]);
+        $query = $this->app->db->prepare('SELECT attempts, window_start FROM rate_limits WHERE bucket = ?');
+        $query->execute([$bucket]);
+        $limit = $query->fetch();
+        if ((int) $limit['attempts'] > $maximum) {
+            header('Retry-After: ' . max(1, (int) $limit['window_start'] + $window - $now));
+            throw new HttpError(429, '尝试次数过多，请稍后重试');
+        }
+    }
+}

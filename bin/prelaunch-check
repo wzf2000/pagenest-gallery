@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Read-only isolated prelaunch readiness and optional loopback HTTP checks."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+import urllib.parse
+import urllib.request
+
+HELPERS = runpy.run_path(str(Path(__file__).with_name('prelaunch-lib.py')))
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, newurl):
+        return None
+
+
+def read_json(response):
+    if response.status != 200 or response.headers.get_content_type() != 'application/json':
+        raise HELPERS['UnsafeOperation']()
+    payload = response.read(65537)
+    if len(payload) > 65536:
+        raise HELPERS['UnsafeOperation']()
+    return json.loads(payload)
+
+
+def main() -> int:
+    parser = HELPERS['ArgumentParser'](description=__doc__)
+    parser.add_argument('--config', required=True, help='Protected path-only preset used by serve-configured')
+    parser.add_argument('--http', action='store_true', help='Also GET health/site on the configured literal loopback origin')
+    parser.add_argument('--require-remote', action='store_true', help='Require every image row to refer to remote storage; object checks are separate')
+    parser.add_argument('--expect-users', type=int)
+    parser.add_argument('--expect-images', type=int)
+    args = parser.parse_args()
+    try:
+        env, readiness = HELPERS['preset'](args.config)
+        with HELPERS['database'](Path(env['APP_VAR_DIR'])) as db:
+            integrity = db.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
+            foreign_keys = len(db.execute('PRAGMA foreign_key_check').fetchall())
+            schema = db.execute('PRAGMA user_version').fetchone()[0]
+            users = db.execute('SELECT COUNT(*) FROM users').fetchone()[0]
+            images, local = db.execute("SELECT COUNT(*),COALESCE(SUM(storage_profile='local'),0) FROM images").fetchone()
+            private = db.execute("SELECT value FROM site_settings WHERE name='migration.require_private_site'").fetchone()
+            private = private is not None and private[0] == 'true'
+            pending_cleanup = db.execute('SELECT COUNT(*) FROM storage_cleanup').fetchone()[0]
+            expired_jobs = db.execute("SELECT COUNT(*) FROM upload_jobs WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now')").fetchone()[0]
+        report = {'ok': integrity and foreign_keys == 0 and private,
+                  'read_only': True, 'runtime_initialized': False,
+                  'sqlite_coordination_sidecars_may_be_created': True,
+                  'database_integrity': integrity, 'foreign_key_errors': foreign_keys,
+                  'schema': schema, 'users': users, 'images': images,
+                  'local_image_rows': local, 'remote_image_rows': images - local,
+                  'private_gate_persisted': private, 'pending_storage_cleanup': pending_cleanup,
+                  'expired_upload_jobs': expired_jobs, 'credential_files_ready': readiness['github_file_readable'] and readiness['storage_file_readable'],
+                  'cloud_objects_verified': False, 'http_checked': False,
+                  'production_or_system_configuration_changed': False}
+        if args.expect_users is not None and users != args.expect_users:
+            report['ok'] = False
+        if args.expect_images is not None and images != args.expect_images:
+            report['ok'] = False
+        if args.require_remote and local != 0:
+            report['ok'] = False
+        if args.http:
+            origin = urllib.parse.urlsplit(env['APP_BASE_URL'])
+            if origin.hostname not in ('127.0.0.1', '::1') or origin.scheme != 'http':
+                raise HELPERS['UnsafeOperation']()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+            with opener.open(env['APP_BASE_URL'] + '/api/health', timeout=5) as response:
+                health = read_json(response)
+            with opener.open(env['APP_BASE_URL'] + '/api/site', timeout=5) as response:
+                site = read_json(response)
+            report['http_checked'] = True
+            report['http_health_ok'] = health.get('ok') is True and health.get('database') == 'sqlite'
+            report['http_private_site'] = site.get('site', {}).get('private') is True
+            report['ok'] = report['ok'] and report['http_health_ok'] and report['http_private_site']
+        HELPERS['json_report'](report)
+        return 0 if report['ok'] else 1
+    except Exception:
+        HELPERS['json_report']({'ok': False, 'error': 'Prelaunch check failed; inspect protected configuration and independent runtime.', 'read_only': True})
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

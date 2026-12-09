@@ -1,0 +1,27 @@
+[Unit]
+Description=PageNest Gallery Loopback Nginx Gateway
+After=gallery-fpm.service
+Requires=gallery-fpm.service
+
+[Service]
+Type=simple
+User=gallery
+Group=gallery
+RuntimeDirectory=gallery-nginx
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStartPre=/usr/bin/install -d -m 0700 /run/gallery-nginx/body /run/gallery-nginx/fastcgi
+ExecStart=/usr/sbin/nginx -e stderr -p /run/gallery-nginx/ -c /etc/gallery/nginx.conf
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=180
+KillSignal=SIGQUIT
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/gallery-nginx
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

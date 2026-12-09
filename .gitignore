@@ -1,0 +1,10 @@
+/var/
+/ops/
+/config/local.php
+/config/assets-manifest.json
+/public/assets/releases/
+/node_modules/
+*.log
+.DS_Store
+__pycache__/
+*.pyc

@@ -1,0 +1,202 @@
+# API & Implementation Contract
+
+WordPress site asset protocol v1 is defined in [SITE-ASSETS-CONTRACT.md](SITE-ASSETS-CONTRACT.md). Ordinary gallery credentials and routes remain separate.
+
+Current version: 0.5.0. Existing routes remain compatible; new response fields are additive.
+
+Standalone PHP 8.2 implementation in namespace `Gallery` using SQLite (`schema 7`). Public document root is `public/`; database and original/derived media live outside `public/` under `APP_VAR_DIR` (default `var/`).
+
+`src/bootstrap.php` autoloads `Gallery\\*` from `src/`. `App` owns PDO `$db`, array `$config`, array `$features`, nullable array `$user`, bool `$apiAuthenticated`. Modules implement constructor `(App $app)` and `handle(string $method, string $path): bool`. A handled response terminates using `$app->json(array $body, int $status=200): never`. Return false for unmatched route. Throw `HttpError($status, $message)` for client errors.
+
+Shared App methods: `input(): array` parses JSON or form body, `requireFeature(string): void`, `requireUser(): array`, `authorizeMutation(bool $allowGuest=false): void` (requires logged in actor unless guest allowed; session CSRF or valid bearer token), `resolveApiKey(?string $explicit=null): void`, `id(): string`, `now(): string`, `baseUrl(): string`, `imageVisible(array $row, bool $discovery=false): bool`, `albumVisible(array $row, bool $discovery=false): bool`, `imageView(array $row): array`.
+
+CSRF: GET `/api/session` returns `{user: null|{id,username,display_name,created_at}, csrf: string}`. All browser writes send `X-CSRF-Token`. Bearer API keys bypass CSRF and resolve `$app->user` for supported API operations; auth and account-profile operations require browser sessions and reject Bearer credentials. Legacy `/api/1/upload` accepts multipart or strict Base64 `source`, and JSON/txt/redirect response formats. Remote URLs use the bounded public-web fetcher through both `/api/images/from-url` and the compatibility `/api/1/upload` adapter. New guest compatibility is an explicit subset, not all original actions.
+
+The default private-site setting redirects anonymous content pages to `/login` and returns 401 for anonymous library/image/album/user/account APIs. Auth pages, session/site/features endpoints remain reachable. This page gate does not globally privatize `/media`: known public/unlisted media URLs still follow the item-and-parent ACL, and private media require ownership.
+
+Tables (all IDs TEXT random 20 hex characters):
+
+* users(id, username UNIQUE NOCASE, email UNIQUE NOCASE, password_hash, created_at, display_name DEFAULT '', bio DEFAULT '', website DEFAULT '', session_version DEFAULT 0)
+* api_keys(id, user_id FK, token_hash UNIQUE, name, created_at)
+* albums(id, user_id FK, title, description, visibility, created_at, updated_at)
+* images(id, user_id nullable FK, album_id nullable FK, title, description, filename, mime, extension, width INTEGER, height INTEGER, size INTEGER, sha256, visibility, original_path, thumb_path, medium_path, delete_hash nullable, created_at, updated_at)
+* rate_limits(bucket TEXT PRIMARY KEY, attempts INTEGER, window_start INTEGER)
+
+Visibility: `public`, `unlisted`, `private`. Gallery/search lists only public images and public parent albums, plus owner-only items when `scope=mine` or the `user` filter selects the current owner. Other users' profile listings remain public discovery. Detail/media permit unlisted with random URL and private only to owner; parent album always imposes its own access. Anonymous uploads may be public or unlisted; private requires account. Album ownership is mandatory for assignment. Nonempty album deletion returns 409. Moving an image retains stricter inherited privacy unless visibility is explicitly changed through the supported edit/bulk endpoint.
+
+Modules/features: `accounts`, `uploads`, `guest_uploads`, `albums`, `search`, `api_v1`, `api_keys`; feature switches in `config/features.php` can only disable routes/behavior, never remove ACL checks.
+
+Routes and response bodies:
+
+* GET /api/health -> `{ok:true,version:...}`
+* GET /api/features -> `{features:{...},limits:{max_upload_bytes,max_pixels,max_batch},stage:"prototype"}`
+* GET /api/session -> above
+* POST /api/auth/register `{username,email,password}` -> `{user,csrf}` 201, creates session
+* POST /api/auth/login `{username,password}` -> `{user,csrf}`; `username` accepts a username or email
+* POST /api/auth/logout -> `{ok:true,csrf}`
+* POST /api/auth/password `{current_password,password,revoke_keys?:boolean}` -> `{user,csrf,revoked_keys:boolean}`; browser/CSRF only, requires current password, expires other browser sessions and keeps the current browser signed in. Default `revoke_keys:false` preserves API keys.
+* GET /api/account/profile -> `{profile:{username,email,display_name,bio,website,created_at}}`; current browser account only
+* PATCH /api/account/profile `{display_name?,bio?,website?}` -> `{profile,user}`; browser/CSRF only. At least one allowed field; username/email changes and unknown fields rejected. Display name ≤80, bio ≤1000, website ≤2048 Unicode characters; website empty or HTTP(S) URL without credentials.
+* GET /api/users/:username -> `{user:{id,username,display_name,bio,website,created_at,url,owned,images,albums}}`; counts reflect viewer visibility, albums null when disabled; never includes email, password hash or session version
+* GET /api/keys -> `{items:[{id,name,created_at}]}` (never token/hash)
+* POST /api/keys `{name}` -> `{id,name,key}` 201 (key shown once)
+* DELETE /api/keys/:id -> `{ok:true}`
+* GET /api/images?q=&page=1&album=&scope=mine&user=&sort=recent -> `{items:[image],page,total,pages}`; `user` selects an existing username, `scope` and `user` are mutually exclusive; sort is recent/oldest/name/largest
+* POST /api/images multipart `files[]` images or enabled MP4/MOV/WebM video, title?, description?, visibility?, album_id? -> `{items:[image],delete_tokens:{id:token}}` 201. Keep batch bounded. May upload `source` as one file for compatibility. UI shows guest deletion tokens once.
+* GET /api/images/:id -> `{image}`
+* PATCH /api/images/:id `{title,description,visibility,album_id}` owner only -> `{image}`
+* DELETE /api/images/:id owner or valid guest `delete_token` + browser CSRF -> `{ok:true}`
+* GET /media/:id/original|thumb|medium -> authenticated file streaming, image content type, no execution. Public files may cache publicly only when item AND album are public. Private or unlisted use private/no-store.
+* POST /api/1/upload -> Classic v1 upload response `{status_code:200,success:{message:"image uploaded",code:200},image:{id,title,filename,name,mime,extension,width,height,size,url,url_viewer,display_url,image:{filename,name,mime,extension,url},thumb:{...},medium:{...},delete_url},status_txt:"OK"}`. Errors include status_code,error:{message,code},status_txt.
+* GET /api/albums -> `{items:[album]}` supports scope=mine or user=username; public discovery excludes unlisted/private, detail owner/unlisted policy.
+* POST /api/albums `{title,description,visibility,image_ids?}` -> `{album}` 201; optional image_ids is 1–100 unique owned image IDs, creating and assigning within one transaction; a bad/missing/non-owned ID rejects the entire operation. Assignment also requires uploads enabled.
+* GET /api/albums/:id -> `{album}` (images fetched via /api/images?album=...)
+* PATCH /api/albums/:id `{title,description,visibility}` -> `{album}`
+* DELETE /api/albums/:id -> `{ok:true}` if empty, otherwise 409
+
+image JSON fields: id, user_id, album_id, title, description, filename, mime, extension, width, height, size, visibility, created_at, updated_at, url, url_viewer (`/image/:id`), thumb_url, medium_url, owned bool, effective_visibility, album_visibility, album_title, owner (`null` or `{username,display_name,url}`). Never return storage paths, delete_hash, sha256, email or password hash in media/profile-discovery responses. Album JSON has id,user_id,title,description,visibility,created_at,updated_at,owned,image_count,cover_url,cover_image_id.
+
+Errors: `{error:{message:string},status_code:int}`. Web frontend is vanilla module JS under `public/assets/`, CSS and `public/shell.html`. Tests use HTTP with a separate temporary runtime directory and synthetic images. SQLite schema 7 is an additive migration of the independent prototype only; see [MIGRATION.md](MIGRATION.md).
+
+
+## Version 0.5 additions
+
+Existing sessions and response fields remain supported. Safe session users may additionally include `role`, `avatar_url`, `cover_url`. `POST /api/auth/login` now returns either the established `{user,csrf,next}` or `{two_factor_required:true,user:null,csrf,next:"/account/two-factor"}`. The latter grants no authenticated access. GitHub login uses the same second-factor gate; turning off enrollment never bypasses an existing factor.
+
+### Identity and profile
+
+| Route | Contract |
+| --- | --- |
+| GET `/api/auth/providers` | `{github:{enabled,configured}}`, no credentials |
+| POST `/api/auth/github/start` | Browser + CSRF; `{mode:"login"|"link"|"reauth",next?}` -> `{url}` at fixed GitHub authorization host with state/PKCE |
+| GET `/auth/github/callback` | One-use state-bound browser callback, exchanges code at fixed GitHub hosts and redirects to safe local route; no access token persisted/returned |
+| GET `/api/account/connections` | Browser account -> `{github:{enabled,configured,connected,login,created_at},has_password}` |
+| DELETE `/api/account/connections/github` | Browser + CSRF + `{current_password}`; refuses removal of sole login method |
+| POST `/api/account/password/set` | Browser + CSRF + `{password}` after recent GitHub reauthentication, only when no local password exists |
+| GET `/api/account/two-factor` | Browser account -> `{enabled,available,recovery_codes_remaining}` |
+| POST `/api/account/two-factor/setup` | Browser + CSRF + `{current_password}` -> one-time `{secret,otpauth_uri}` setup data |
+| POST `/api/account/two-factor/enable` | Browser + CSRF + `{code}` -> `{enabled,recovery_codes,user,csrf}`; eight one-use recovery codes shown here only |
+| POST `/api/account/two-factor/disable` | Browser + CSRF + `{current_password,code}`; requires current factor/recovery code |
+| POST `/api/auth/two-factor` | Pending-login browser + CSRF + `{code}`; validates TOTP/recovery, completes session and safe next |
+| POST `/api/account/media` | Browser + CSRF multipart `{kind:avatar|cover,file}` -> `{profile,user}`; re-encoded PNG |
+| DELETE `/api/account/media` | Browser + CSRF JSON `{kind:avatar|cover}` -> `{profile,user}` |
+| GET/HEAD `/profile-media/:userId/avatar|cover` | Private-site browser gate, no arbitrary filesystem paths; profile-media feature required |
+
+GitHub registration requires a verified email and never merges an existing account by matching email. Account secrets and storage paths are excluded from public user/profile/media JSON. TOTP secret ciphertext uses the stable private application key; recovery codes are hashed. A disabled account cannot complete password, GitHub or pending second-factor login.
+
+### Organization
+
+`POST /api/images` and owner `PATCH /api/images/:id` additionally accept `tags` (array of up to20 names, each1–50 characters) and nullable `category_id`. Upload multipart uses array fields; JSON edit uses arrays. Images may return `tags:[{id,name}]`, `category:null|{id,name}` and `moderation_status` when applicable. `GET /api/images` adds `tag=<id>` and `category=<id>` filters; both retain item/ancestor/moderation privacy. Disabled metadata modules reject corresponding mutations/filters and omit disabled response fields.
+
+GET `/api/tags` and `/api/categories` -> `{items:[{id,name,description,created_at,image_count,url}]}`; `q` is a name-prefix query and `scope=mine` gives owner-visible counts. GET corresponding `/:id` returns `{tag}` or `{category}`. POST collection `{name,description?}`, PATCH `/:id` `{name?,description?}` and DELETE `/:id` require administrator and CSRF. Names normalize for uniqueness; public tags include only discoverable image, album or user associations; private/blocked relations do not contribute. Admin `include_empty=1` includes unattached tags without changing counts.
+
+Albums add nullable `parent_id`, password set/remove through `password` (8–256 characters or `null`), and explicit nullable `cover_image_id`. Parents must share ownership; cycles and depth above8 fail. `GET /api/albums?parent=` lists roots and `?parent=<id>` children, in addition to existing scope/user selection. Owner updates moving out of protected ancestry retain stricter privacy.
+
+GET `/api/albums/:id` may return a minimal `{album:{id,title,locked:true,owned:false,unlock_album_id}}` for an otherwise accessible locked album. POST `/api/albums/:id/unlock` browser + CSRF + `{password}` grants a session proof tied to the album's access version; wrong password attempts are bounded. Authenticated ownership bypasses its own password; private-site entry still requires login. Normal album JSON additionally includes `parent_id`, `parent`, `breadcrumbs`, `children`, `password_protected`, `locked:false` and effective visibility. Covers, counts, children and thumbnails always apply ancestry ACL; password-protected descendants are excluded from public discovery.
+
+### Management and policy
+
+`management` must be enabled; ordinary users receive403. Content managers may GET `/api/manage/overview`, GET `/api/manage/images?status=all|approved|pending|rejected&q=&page=1`, and POST `/api/manage/images/moderate` `{ids:[1..100 unique ids],action:"approve"|"reject"}`. Batch moderation is atomic and also requires the moderation feature. Manager media access is explicit staff access, not public discovery.
+
+Administrator-only operations:
+
+| Route | Contract |
+| --- | --- |
+| GET `/api/manage/users?q=&page=1` | Paginated account metadata including role/status/email, never password/identity secrets |
+| PATCH `/api/manage/users/:id` | `{role?:user|manager|admin,status?:active|disabled}`; retains last active admin, changes invalidate old sessions |
+| GET/PATCH `/api/manage/settings` | `{settings}`; editable fields `moderate_uploads:bool`, `uploads_per_minute:0..100000`, `watermark_enabled:bool`, `deduplicate_uploads:bool`, effective `allowed_mimes` and byte/pixel/batch restrictions within server ceilings, and `site:{name?,home_title?,home_description?,home_cta?,home_mode?,footer_text?}`; only approved text/display fields, no API-supplied watermark paths, scripts or credentials |
+| GET/POST `/api/manage/pages`, PATCH/DELETE `/api/manage/pages/:id` | Page fields `slug`, `title`, `body`, `status:draft|published`, `format:plain|markdown`; bounded safe renderer |
+| GET/POST `/api/manage/ip-bans`, DELETE `/api/manage/ip-bans/:ip` | Single validated IPv4/IPv6 plus reason/optional expiry, prevents banning current admin source |
+
+GET `/api/pages/:slug` -> `{page:{slug,title,body,format,rendered_html,updated_at}}` only for published pages with the module and site gate satisfied. HTML `/page/:slug` preserves plain text or safely renders the Markdown subset; raw authored HTML never executes. New uploads follow configured pending policy, account/IP batch rate limits and derivative watermark; original bytes are unchanged. Pending/rejected media stay hidden from other users across listing/detail/media; owner/staff can inspect.
+
+### Media formats, video and byte intervals
+
+GET `/api/features` adds `limits.supported_image_mimes`, the intersection of actual GD decoder capabilities and administrator-effective format restrictions, plus `limits.allowed_mimes` for all effective upload formats. This host supports JPEG/PNG/GIF/WebP/BMP; AVIF is not advertised here. `video_uploads` is effectively disabled if fixed `/usr/bin/ffmpeg`, `/usr/bin/ffprobe` or `proc_open` is unavailable. File multipart `/api/images` and file source `/api/1/upload` accept enabled MP4/MOV/WebM; Base64 and `/api/images/from-url` remain image-only.
+
+Videos are bounded to10 MiB,40 million display pixels and24 hours. FFprobe/FFmpeg commands run without a shell, closed stdin, protocol/demuxer restrictions, process/output bounds and external MOV/MP4 reference rejection. They preserve original bytes/MIME, derive first-frame PNG posters(max1280) and thumbnails(max320), and retain standard owner/ancestor/moderation/storage/deletion semantics. Display rotation/aspect ratio is respected. No transcoding or all-codec browser playback is claimed. The same `/image/:id` route renders controls/poster and HTML video embed text, with original-download fallback; oEmbed now supports safe video responses as well as photos, subject to its stricter public embedding policy.
+
+GET `/media/:id/original|thumb|medium` supports one `Range: bytes=N-M`, `bytes=N-` or `bytes=-N`. Valid intervals return206 with exact Content-Range/Length; malformed, unsatisfiable or multiple intervals return416, empty body and `Content-Range: bytes */size`. HEAD ignores Range, and unconfirmed If-Range returns the full200 representation. ACL runs first. Object-backed GET currently materializes the bounded full object before slicing, then removes temporary data; this is not provider-side ranged fetch optimization.
+
+### Account-owned resumable files
+
+All `/api/uploads` routes require accounts, uploads, `chunked_uploads`, current ownership, and browser CSRF or a valid owner Bearer key. Guests use ordinary multipart.
+
+| Route | Contract |
+| --- | --- |
+| POST `/api/uploads` | `{filename,size,sha256,fields?:{title?,description?,visibility?,album_id?,tags?,category_id?}}` -> `{upload}`201; size1–10 MiB and complete lower-case SHA256 |
+| GET `/api/uploads/:id` | `{upload:{id,filename,sha256,size,chunk_size:1048576,chunk_count,received:[1-based indexes],expires_at,state:pending|complete}}` |
+| PUT `/api/uploads/:id/chunks/:index` | `application/octet-stream` exact expected bytes (1 MiB except last); out-of-order allowed, identical retry idempotent, conflicting bytes reject |
+| POST `/api/uploads/:id/complete` | Assembles and checks full-file hash, then normal upload pipeline; `{items,delete_tokens}`201 once, repeated completion200 with same image |
+| DELETE `/api/uploads/:id` | Cancels pending jobs/parts only; completed jobs return409 and keep the job/image recovery association |
+
+Jobs expire in24 hours; maximum3 unexpired pending jobs/account and30 starts/IP/hour. Owner isolation covers every route, including API-key callers. Image insertion and marking job complete share one transaction, avoiding duplicate media after a lost completion response. If its result media was deleted, retry returns410. Bounded CLI `bin/uploads-cleanup.php` defaults dry-run and removes only expired controlled parts/jobs, never completed media.
+
+The UI uses chunks for exactly one file >=4 MiB when authenticated and Web Crypto is available; other cases retain multipart. Local resume records contain account/job IDs and digests, not credentials/file bytes. Refresh requires reselecting the same file. Changed metadata cancels/restarts only a pending job. If completion already committed (including a cancel/complete race), recover the same image idempotently and PATCH the current fields; keep recovery proof if updating fails. Missing/expired saved jobs (404/410) clear the stale local record, stop this automatic retry and tell the user to inspect their gallery before another explicit upload. This avoids silently leaving a published old copy while creating a private duplicate. Backend5 focused groups and the schema1→4 preservation/idempotence/future-version regression pass; the separate focused chunk-browser group also passes3 cases: skip received chunks after reload/reselection; restart a still-pending job when public metadata becomes private; and recover a committed result whose response was lost, PATCH private/title/tags on the same image without another image/job and refuse all guest variants.
+
+### Public-web image upload
+
+POST `/api/images/from-url` JSON `{url,title?,description?,visibility?,album_id?,tags?,category_id?}` -> `{items:[image],delete_tokens:{id:token}}` with201, same shape as file upload. Requires `remote_uploads` and `uploads`; browser CSRF or valid Bearer applies, anonymous access also requires guest uploads and the site gate. Metadata and target ownership validate before network work. It uses the existing validation/derivative/metadata/quota/moderation/watermark/storage pipeline. A failed fetch consumes the separate10-attempt/IP/minute network-work quota; successful image insertion also applies the normal image quota once.
+
+Only canonical public HTTP80/HTTPS443 URLs without credentials/fragments are accepted. All DNS answers at every hop must be public; private, loopback, carrier-grade NAT, mapped or special-use addresses fail. Connections pin an exact vetted IP and verify the actual peer, ignore proxy configuration, and keep TLS verification. Up to3 manually checked redirects,15 seconds across DNS and requests, and10 MiB cumulative response bodies. Runtime needs cURL, `proc_open` and executable `PHP_BINDIR/php` for bounded DNS resolution; missing support returns503 rather than using unbounded resolution. Unknown fields, invalid destinations, excessive redirects or invalid images reject with cleanup. The upload panel preserves its local file queue and options on remote errors. The legacyv1 URL adapter reuses this exact bounded destination/fetch policy.
+
+### Sharing and storage
+
+GET `/oembed?url=<same-origin-viewer-URL>&format=json&maxwidth=&maxheight=` -> photo oEmbed JSON (`type`, `version`, `url`, preview dimensions, thumbnail/provider/optional author). Only approved public/unlisted content with no private/password ancestry is embeddable; private-site login gate still applies. No external oEmbed URL fetch; `format=xml` and safe video HTML are supported. Dimensions are actual existing medium/thumb variants within the requested1–8192 bounds; too-small bounds return422.
+
+GET `/api/sharex-config` requires browser login and accounts/API keys/v1 features, downloads a `.sxcu` JSON uploader with literal `API_KEY` placeholder. It neither creates nor discloses a key. Standard `/api/1/upload` remains the upload protocol.
+
+Media URLs remain `/media/:id/:variant` regardless of storage backend. Each image stores `storage_profile` and a location fingerprint internally; those provider credentials and object paths do not appear in image JSON. Reads authorize before a remote request. New active storage does not rewrite prior rows. Persistent cleanup/journals cover failed uploads, process exits and deletion retries; server-side configuration and CLI are documented in [INTEGRATIONS.md](INTEGRATIONS.md).
+
+Schema3 adds user role/status/password-enabled and profile paths; GitHub identities; encrypted TOTP/recovery hashes; nested/password/cover album state; tag/category relations; moderation state; storage profile/fingerprint/cleanup; settings/pages/IP rules. Prior images default to approved/local, prior accounts to active ordinary users.
+
+## Legacy Path Aliases
+
+The optional `legacy_aliases` table maps registered historical image, album, user, and media URLs under the same ACL rules (302 redirect for viewer pages; internal `/media` dispatch with HEAD/Range for media paths without exposing storage directly). Native API/page routes take precedence, and ambiguous or invalid paths are rejected.
+
+## Schema7 / Free and shared workflow additions
+
+Routes below are additive. Browser account and administrator mutations require a browser session plus CSRF; a Bearer key never replaces fresh account proof or administrator browser authorization. Tokens, encrypted queued bodies, storage keys/locations, password hashes and private file paths are not returned.
+
+| Route | Current contract |
+| --- | --- |
+| GET `/api/auth/mail-status` | Safe provider configured/registration-confirmation status |
+| POST `/api/auth/password-forgot`, `/api/auth/email-resend` | `{email}`; uniform known/unknown-account message, bounded rate; queues encrypted mail only |
+| POST `/api/auth/password-reset` | `{token,password}`; one-use expiring proof, revoke sessions/keys, preserve TOTP; no automatic login |
+| POST `/api/auth/email-confirm` | `{token}`; activates new registration or confirms the pending replacement address |
+| POST `/api/account/username` | `{username,current_password?}` with current password or recent supported provider proof; reserves old name and profile redirect |
+| POST/DELETE `/api/account/email` | Request `{email,current_password?}` or cancel pending change; address changes only after confirmation |
+| GET/PATCH `/api/account/media-preferences` | Sensitive display, EXIF and strict `profile_private` preference; existing image/album permissions do not change |
+| POST `/api/images/:id/capture-info` | Explicit allowed owner/staff read of safe capture metadata; no arbitrary path/URL |
+| GET `/api/search` | `type=images|albums|users`, defined operators, scope/sort/page; ACL precedes counts and pagination |
+| GET/PATCH `/api/albums/:id/tags`, `/api/account/tags` | Owned entity tag associations; public discovery hides private relationships |
+| GET `/api/tags/popular`, `/api/tags/suggest` | ACL-filtered discovery and bounded prefix suggestions |
+| GET `/api/manage/storage`; GET/POST `/api/manage/maintenance` | Configuration-only storage diagnostics and explicit derived-stat snapshot repair; no cloud mutation or credential response |
+| GET/POST/DELETE `/api/manage/brand-assets`; PATCH `/api/manage/watermark` | Controlled raster uploads and visual watermark settings; no API-supplied server path |
+| GET/HEAD `/brand-assets/logo|favicon` | System brand PNG only; watermark preview stays private |
+| POST `/api/manage/pages/preview`; GET `/api/manage/pages/:id` | Admin safe plain/Markdown preview and editor reads; existing CRUD includes `format` |
+| GET/POST/DELETE `/api/consent`; GET/PATCH `/api/manage/consent` | Default-off, server-signed versioned acknowledgement; does not grant content identity |
+| GET/HEAD `/media/:id/frame` | Registered typed auxiliary frame, shared item ACL and expiry before bytes |
+
+Ordinary, URL and resumable upload metadata additionally accepts `sensitive`, `expires_at` or `expires_in` (mutually exclusive), `exif_mode=preserve|remove`, `is_panorama`, and `deduplicate`. Deduplication is opt-in and owner-scoped; conflicting choices return409 without rewriting an older image. File-byte processing choices cannot be changed on an already completed resumable result by silently reuploading. Existing privacy/metadata PATCH remains available for mutable fields.
+
+The compatibility v1 adds common `image`/name/privacy/nsfw/expiration mappings and bounded URL sources. `/json` exposes only upload/list/delete main workflows. Guest proof groups are hashed and cannot claim account-owned items; deletion capability is returned only at creation, never in general listings. GET/HEAD `/image/:id/delete/:proof` displays confirmation only; POST requires CSRF and the exact capability. `/upload-plugin` supports only configured exact parent origins plus source/channel matching; it never returns delete secrets.
+
+Image JSON adds safe EXIF and capture-policy fields, `sensitive`, `sensitive_blurred`, `expires_at`, `is_panorama` and `duplicate_reused`. Existing optional captions and identity data remain subject to content/profile ACL. Raw GPS/EXIF data and provider metadata are not dumped into JSON.
+
+Published pages include `format` and server-owned `rendered_html`. Raw HTML input stays inert; the renderer implements a bounded Markdown subset and the UI reconstructs permitted elements/links. Plain pages preserve their text bytes.
+
+## Optional Pro configuration
+
+| Route | Role and scope |
+| --- | --- |
+| GET/PATCH `/api/manage/abuse` | Browser admin; bounded literal words/action policy, fixed-provider CAPTCHA readiness, no secret values |
+| GET/PATCH `/api/manage/network` | Browser admin; trusted proxy CIDRs, allow/deny/expiry and atomic time-window quotas |
+| GET/PATCH `/api/manage/presentation-routes` | Browser admin; validated viewer prefixes/slug and core-language policy |
+| GET/POST `/api/language` | Bounded language selection; browser CSRF on change |
+| GET/PATCH `/api/manage/presentation` | Browser admin; safe banners, Cookie text, controlled analytics settings |
+| GET/POST/DELETE `/api/cookie-consent` | Explicit versioned necessary/analytics choice, signed HttpOnly proof and withdrawal |
+
+Public `site.presentation` carries safe routes/language metadata; `site.display` carries safe rendered banners, Cookie choice and public analytics options. Fixed official CAPTCHA providers may add only required CSP sources when configured. Analytics only extends validated `connect-src`, never executes third-party scripts, defaults off and waits for explicit signed consent. The age-consent gate uses451 for protected APIs/media and does not supersede401/private ACL. Necessary auth/recovery/configuration repair endpoints remain reachable.
+
+This contract does not cover arbitrary raw HTML/CommonMark, full EXIF writeback, full-site translation/SEO, or live third-party CAPTCHA/analytics service testing.

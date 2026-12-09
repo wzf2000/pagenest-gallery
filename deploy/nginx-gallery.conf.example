@@ -1,0 +1,54 @@
+# Dedicated loopback backend template. Outer Nginx terminates TLS and sets proxy_cache off.
+daemon off;
+pid /run/gallery-nginx/nginx.pid;
+error_log stderr warn;
+worker_processes 2;
+events { worker_connections 512; }
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log off;
+    server_tokens off;
+    sendfile on;
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+    client_body_temp_path /run/gallery-nginx/body 1 2;
+    fastcgi_temp_path /run/gallery-nginx/fastcgi 1 2;
+    server {
+        listen 127.0.0.1:18771;
+        server_name gallery.example.com;
+        root /srv/pagenest-gallery/current/public;
+        client_max_body_size 512m;
+        location ~ /\. { return 404; }
+        location ~ "^/assets/releases/[a-f0-9]{64}/[A-Za-z0-9_./-]+\.(css|js|json|svg|png|jpe?g|webp|gif|woff2?)$" {
+            try_files $uri =404;
+            etag on;
+            add_header X-Content-Type-Options nosniff always;
+            add_header Cache-Control "public, max-age=31536000, immutable";
+        }
+        location ~ ^/assets/[A-Za-z0-9_./-]+\.(css|js|json|svg|png|jpe?g|webp|gif|woff2?)$ {
+            try_files $uri =404;
+            etag on;
+            add_header X-Content-Type-Options nosniff always;
+            add_header Cache-Control "public, no-cache, must-revalidate";
+        }
+        location = /index.php {
+            include fastcgi_params;
+            # Use $realpath_root so symlink switches resolve atomically with PHP OPcache.
+            fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
+            fastcgi_param HTTP_PROXY "";
+            fastcgi_pass unix:/run/gallery-fpm/php.sock;
+            fastcgi_read_timeout 180s;
+            fastcgi_intercept_errors off;
+            fastcgi_buffering off;
+        }
+        location ~ \.php(?:/|$) { return 404; }
+        location / {
+            rewrite ^ /index.php last;
+        }
+    }
+}

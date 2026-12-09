@@ -1,0 +1,337 @@
+// Independently implemented management views. All dynamic content uses DOM text.
+const statusNames = { approved: '已通过', pending: '待审核', rejected: '已拒绝' };
+const roleNames = { user: '用户', manager: '内容管理员', admin: '管理员' };
+
+function ui(ctx) {
+  const el = ctx.el;
+  const button = (label, action, kind = 'secondary small') => ctx.makeButton(label, kind, action);
+  const field = (label, name, value = '', { type = 'text', multiline = false, required = false, maximum } = {}) => {
+    const wrap = el('div', 'field'); const id = 'manage-' + name;
+    const title = el('label', '', label); title.htmlFor = id;
+    const input = el(multiline ? 'textarea' : 'input'); input.id = id; input.name = name;
+    if (!multiline) input.type = type; else input.rows = 9;
+    input.value = value ?? ''; input.required = required;
+    if (maximum) input.maxLength = maximum;
+    wrap.append(title, input); return { wrap, input };
+  };
+  const select = (values, value, name) => {
+    const input = el('select'); if (name) input.name = name;
+    for (const [key, label] of values) { const option = el('option', '', label); option.value = key; input.append(option); }
+    input.value = value; return input;
+  };
+  const error = (root, caught) => {
+    let box = root.querySelector('[data-manage-error]');
+    if (!box) { box = el('div', 'error-box'); box.dataset.manageError = ''; root.prepend(box); }
+    box.hidden = false; box.textContent = caught?.message || String(caught);
+  };
+  const clearError = (root) => { const box = root.querySelector('[data-manage-error]'); if (box) box.hidden = true; };
+  const submit = (form, action) => {
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault(); if (form.dataset.busy === '1') return;
+      form.dataset.busy = '1'; clearError(form);
+      const controls = [...form.querySelectorAll('button')]; controls.forEach((item) => { item.disabled = true; });
+      try { await action(new FormData(form)); }
+      catch (caught) { if (form.isConnected) error(form, caught); }
+      finally { delete form.dataset.busy; controls.forEach((item) => { item.disabled = false; }); }
+    });
+  };
+  const save = (text = '保存修改') => { const control = el('button', 'button primary', text); control.type = 'submit'; return control; };
+  const table = (headings) => {
+    const wrapper = el('div', 'management-table-wrap manage-table-wrap'); const node = el('table', 'management-table manage-table');
+    const head = el('thead'); const row = el('tr'); headings.forEach((text) => row.append(el('th', '', text)));
+    head.append(row); const body = el('tbody'); node.append(head, body); wrapper.append(node); return { wrapper, body };
+  };
+  const cell = (content) => { const node = el('td'); node.append(content instanceof Node ? content : document.createTextNode(String(content ?? ''))); return node; };
+  return { el, button, field, select, error, clearError, submit, save, table, cell };
+}
+
+function paging(ctx, u, container, result, reload) {
+  if (result.pages <= 1) return;
+  const nav = u.el('nav', 'listing-pager'); nav.setAttribute('aria-label', '管理列表分页');
+  const previous = u.button('上一页', () => reload(Number(result.page) - 1)); previous.disabled = result.page <= 1;
+  const next = u.button('下一页', () => reload(Number(result.page) + 1)); next.disabled = result.page >= result.pages;
+  nav.append(previous, u.el('span', 'muted', `${result.page} / ${result.pages}`), next); container.append(nav);
+}
+
+function frame(ctx, view, mode) {
+  const u = ui(ctx); const admin = ctx.state.user?.role === 'admin'; const features = ctx.state.features;
+  const bar = u.el('div', 'top-sub-bar'); const header = u.el('div', 'content-width listing-header management-header');
+  const heading = u.el('h1', '', '管理'); const tabs = u.el('nav', 'listing-tabs management-tabs manage-tabs'); tabs.setAttribute('aria-label', '站点管理');
+  const modes = [['overview', '概览'], ['images', '图片']];
+  if (admin) {
+    modes.push(['users', '用户'], ['settings', '设置']);
+    if (features.categories) modes.push(['categories', '分类']);
+    if (features.tags) modes.push(['tags', '标签']);
+    if (features.custom_pages) modes.push(['pages', '页面']);
+    if (features.ip_bans) modes.push(['ip-bans', 'IP 封禁']);
+  }
+  for (const [key, label] of modes) {
+    const path = '/manage/' + key; const link = ctx.routeLink(label, path, mode === key ? 'active' : '');
+    if (mode === key) link.setAttribute('aria-current', 'page'); tabs.append(link);
+  }
+  header.append(heading, tabs); bar.append(header);
+  const content = u.el('section', 'content-width management-content settings-content'); content.id = 'management-content';
+  view.replaceChildren(bar, content); return { u, content, admin };
+}
+
+export async function mountManagement(ctx, view, route = location.pathname) {
+  const features = ctx.state.features; const actor = ctx.state.user?.id;
+  const match = String(route).split('?')[0].replace(/\/$/, '').match(/^\/manage(?:\/([a-z-]+))?$/);
+  const mode = match?.[1] || 'overview';
+  if (!features.management || !['admin', 'manager'].includes(ctx.state.user?.role)) {
+    view.replaceChildren(ctx.el('div', 'content-width empty-state', '当前账号没有管理权限。')); return;
+  }
+  const { u, content, admin } = frame(ctx, view, mode);
+  const active = () => content.isConnected && ctx.state.user?.id === actor;
+  if (!admin && !['overview', 'images'].includes(mode)) { content.append(u.el('div', 'error-box', '该页面需要管理员权限。')); return; }
+  const request = (path, options = {}) => ctx.api(path, { signal: ctx.state.routeController?.signal, ...options });
+  const safely = async (action) => { try { await action(); } catch (caught) { if (active() && caught.name !== 'AbortError') u.error(content, caught); } };
+
+  async function overview() {
+    const result = await request('/api/manage/overview'); if (!active()) return;
+    content.replaceChildren(u.el('h2', '', '站点概览'));
+    const list = u.el('dl', 'management-totals');
+    for (const [key, label] of [['users', '用户'], ['images', '图片'], ['albums', '相册'], ['pending', '待审核图片']]) {
+      if (result.totals?.[key] === null || result.totals?.[key] === undefined) continue;
+      list.append(u.el('dt', '', label), u.el('dd', '', Number(result.totals?.[key] || 0)));
+    }
+    const size = Number(result.totals?.bytes || 0); list.append(u.el('dt', '', '原图体积'), u.el('dd', '', `${(size / 1048576).toFixed(2)} MiB`));
+    content.append(list, u.el('p', 'muted form-hint', '原图体积是数据库记录的原文件字节数，不包含缩略图与中图。'));
+    if (features.moderation) content.append(ctx.routeLink('查看待审核图片', '/manage/images?status=pending', 'button secondary'));
+  }
+
+  let imageRequestVersion = 0;
+  async function images(page = 1, status = new URLSearchParams(location.search).get('status') || 'all', query = '') {
+    if (!['all', 'pending', 'approved', 'rejected'].includes(status)) status = 'all';
+    const intent = ++imageRequestVersion; content.setAttribute('aria-busy', 'true');
+    content.querySelectorAll('.management-table input, .management-actions button').forEach(control => { control.disabled = true; }); let result;
+    try { result = await request(`/api/manage/images?page=${page}&status=${status}&q=${encodeURIComponent(query)}`); }
+    catch (caught) {
+      if (!active() || intent !== imageRequestVersion) return; content.removeAttribute('aria-busy');
+      if (caught?.name === 'AbortError') return;
+      const failure = u.el('div', 'error-box', caught?.message || '审核列表暂时无法读取。'); failure.setAttribute('role', 'alert');
+      const scope = u.el('p', 'muted form-hint', `审核状态：${statusNames[status] || '全部状态'}${query ? ' · 关键词：' + query : ''}`);
+      const retry = u.button('重新读取审核列表', () => { if (active()) safely(() => images(page, status, query)); });
+      content.replaceChildren(u.el('h2', '', '审核列表暂时无法读取'), scope, failure, retry); return;
+    }
+    if (!active() || intent !== imageRequestVersion) return;
+    if (Number(result.total) > 0 && Number(result.page) > Number(result.pages)) return images(Math.max(1, Number(result.pages)), status, query);
+    content.removeAttribute('aria-busy'); const currentList = () => active() && intent === imageRequestVersion;
+    content.replaceChildren(u.el('h2', '', `图片 (${result.total})`));
+    const filters = u.el('form', 'management-filters'); filters.id = 'management-image-filter';
+    const statusInput = u.select([['all', '全部状态'], ['pending', '待审核'], ['approved', '已通过'], ['rejected', '已拒绝']], status, 'status'); statusInput.setAttribute('aria-label', '审核状态');
+    if (!features.moderation) statusInput.hidden = true;
+    const search = u.el('input'); search.type = 'search'; search.name = 'q'; search.value = query; search.placeholder = '搜索图片标题或文件名'; search.setAttribute('aria-label', '搜索管理图片');
+    filters.append(statusInput, search, u.save('筛选')); u.submit(filters, (data) => images(1, String(data.get('status')), String(data.get('q')).trim())); content.append(filters);
+    if (!result.items.length) { content.append(u.el('p', 'empty-state', '没有符合条件的图片。')); return; }
+    const selected = new Set(), choices = []; const table = u.table(['选择', '预览', '标题', '上传者', '状态', '可见范围']);
+    const all = u.el('input'); all.type = 'checkbox'; all.id = 'management-select-page'; all.setAttribute('aria-label', '选择本页全部图片');
+    all.addEventListener('change', () => { selected.clear(); if (all.checked) result.items.forEach(image => selected.add(image.id)); updateActions(); });
+    if (features.moderation) table.wrapper.querySelector('th').replaceChildren(all);
+    const privacy = { public: '公开', unlisted: '仅链接', private: '私密' };
+    for (const image of result.items) {
+      const row = u.el('tr'); const choose = u.el('input'); choose.type = 'checkbox'; choose.setAttribute('aria-label', '选择 ' + (image.title || image.filename));
+      choose.addEventListener('change', () => { if (choose.checked) selected.add(image.id); else selected.delete(image.id); updateActions(); }); choices.push({ input: choose, row, id: image.id });
+      const title = u.el('div'); title.append(u.el('strong', '', image.title || image.filename));
+      if (image.url_viewer) { const link = ctx.routeLink('查看', new URL(image.url_viewer, location.origin).pathname, 'muted'); title.append(document.createTextNode(' '), link); }
+      const preview = ctx.routeLink('', '/image/' + image.id, 'moderation-preview'); preview.setAttribute('aria-label', '查看图片：' + (image.title || image.filename));
+      let source = null; try { const url = new URL(image.thumb_url, location.origin); if (url.origin === location.origin && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/media/' + image.id + '/thumb') source = url.pathname; } catch {}
+      if (source) { const photo = u.el('img'); photo.src = source; photo.alt = image.title || image.filename; photo.loading = 'lazy'; photo.decoding = 'async'; photo.width = 96; photo.height = 64; photo.addEventListener('error', () => preview.replaceChildren(u.el('span', '', '查看图片')), { once: true }); preview.append(photo); }
+      else preview.append(u.el('span', '', '查看图片'));
+      row.append(u.cell(choose), u.cell(preview), u.cell(title), u.cell(image.owner?.display_name || image.owner?.username || image.username || '访客'), u.cell(statusNames[image.moderation_status] || '已通过'), u.cell(privacy[image.effective_visibility || image.visibility] || '—')); table.body.append(row);
+    }
+    content.append(table.wrapper);
+    let count, approve, reject, clear, moderating = false;
+    const updateActions = () => {
+      const text = `已选 ${selected.size} 张`; if (count && count.textContent !== text) count.textContent = text;
+      all.checked = selected.size === result.items.length; all.indeterminate = selected.size > 0 && !all.checked; all.disabled = moderating;
+      choices.forEach(choice => { choice.input.checked = selected.has(choice.id); choice.input.disabled = moderating; choice.row.classList.toggle('is-selected', choice.input.checked); });
+      for (const control of [approve, reject]) if (control) control.disabled = moderating || !selected.size;
+      if (clear) clear.disabled = moderating;
+    };
+    if (features.moderation) {
+      const actions = u.el('div', 'action-row management-actions manage-actions'); count = u.el('span', 'muted'); count.id = 'management-selection-count'; count.setAttribute('role', 'status');
+      const moderate = async (action) => {
+        if (!selected.size || moderating || !currentList()) return;
+        moderating = true; updateActions();
+        try {
+          const result = await request('/api/manage/images/moderate', { method: 'POST', body: { ids: [...selected], action } });
+          if (!currentList()) return; ctx.notify(`${result.count} 张图片已${action === 'approve' ? '通过' : '拒绝'}`); await images(page, status, query);
+        } catch (caught) { if (currentList() && caught?.name !== 'AbortError') u.error(content, caught); }
+        finally { moderating = false; if (currentList()) updateActions(); }
+      };
+      approve = u.button('批准所选', () => moderate('approve'), 'primary small'); approve.id = 'management-approve';
+      reject = u.button('拒绝所选', () => moderate('reject'), 'danger small'); reject.id = 'management-reject';
+      clear = u.button('清空选择', () => { selected.clear(); updateActions(); }); clear.id = 'management-clear-selection';
+      actions.append(count, approve, reject, clear); content.append(actions); updateActions();
+    }
+    paging(ctx, u, content, result, (next) => safely(() => images(next, status, query)));
+  }
+
+  async function users(page = 1, query = '') {
+    const result = await request(`/api/manage/users?page=${page}&q=${encodeURIComponent(query)}`); if (!active()) return;
+    content.replaceChildren(u.el('h2', '', `用户 (${result.total})`));
+    const filters = u.el('form', 'management-filters'); const search = u.el('input'); search.type = 'search'; search.name = 'q'; search.value = query; search.placeholder = '用户名或邮箱'; search.setAttribute('aria-label', '搜索用户');
+    filters.append(search, u.save('搜索')); u.submit(filters, (data) => users(1, String(data.get('q')).trim())); content.append(filters);
+    const table = u.table(['用户', '邮箱', '角色', '状态', '操作']);
+    for (const user of result.items) {
+      const row = u.el('tr'); const role = u.select(Object.entries(roleNames), user.role, 'role'); role.setAttribute('aria-label', user.username + '的角色');
+      const status = u.select([['active', '正常'], ['disabled', '已停用']], user.status, 'status'); status.setAttribute('aria-label', user.username + '的状态');
+      const self = user.id === actor; if (self) { role.disabled = true; status.disabled = true; }
+      const update = u.button('保存', async () => {
+        update.disabled = true;
+        await safely(async () => { await request('/api/manage/users/' + user.id, { method: 'PATCH', body: { role: role.value, status: status.value } }); if (active()) ctx.notify('用户权限已更新'); });
+        if (active()) update.disabled = false;
+      }); update.disabled = self;
+      row.append(u.cell(ctx.routeLink(user.display_name || user.username, '/user/' + encodeURIComponent(user.username))), u.cell(user.email), u.cell(role), u.cell(status), u.cell(self ? '当前账号' : update)); table.body.append(row);
+    }
+    content.append(table.wrapper); paging(ctx, u, content, result, (next) => safely(() => users(next, query)));
+  }
+
+  async function settings() {
+    const result = await request('/api/manage/settings'); if (!active()) return;
+    const values = result.settings || {}; content.replaceChildren(u.el('h2', '', '上传策略'));
+    const form = u.el('form', 'account-settings-form'); form.id = 'management-settings-form';
+    const toggles = [];
+    for (const [feature, key, label] of [['moderation', 'moderate_uploads', '新上传图片需要审核'], ['watermarks', 'watermark_enabled', '为新上传图片的缩略图和中图应用水印（原图保持原样）']]) {
+      if (!features[feature]) continue;
+      const wrap = u.el('label', 'settings-checkbox'); const input = u.el('input'); input.type = 'checkbox'; input.name = key; input.checked = Boolean(values[key]);
+      if (key === 'watermark_enabled' && !values.watermark_available) input.disabled = true;
+      wrap.append(input, document.createTextNode(label)); form.append(wrap); toggles.push([key, input]);
+    }
+    let limit;
+    if (features.upload_limits) {
+      limit = u.field('每个来源每分钟最多上传图片数（0 表示不限制）', 'uploads_per_minute', values.uploads_per_minute || 0, { type: 'number' });
+      limit.input.min = '0'; limit.input.max = '100000'; limit.input.step = '1'; form.append(limit.wrap);
+    }
+    if (features.watermarks) form.append(u.el('p', 'muted form-hint', '水印图片、位置和透明度由服务器配置；启用前需要配置有效的水印图片。'));
+    if (!toggles.length && !limit) content.append(u.el('p', 'muted', '当前可选上传策略模块均已关闭。'));
+    else {
+      form.append(u.save()); u.submit(form, async () => {
+        const body = Object.fromEntries(toggles.filter(([, input]) => !input.disabled).map(([key, input]) => [key, input.checked])); if (limit) body.uploads_per_minute = Number(limit.input.value);
+        if (!Object.keys(body).length) return;
+        await request('/api/manage/settings', { method: 'PATCH', body }); if (active()) ctx.notify('上传策略已保存');
+      }); content.append(form);
+    }
+    content.append(u.el('h2', '', '首页与文字品牌'));
+    const site = values.site || result.site || ctx.state.site || {};
+    const siteForm = u.el('form', 'account-settings-form'); siteForm.id = 'management-site-form';
+    for (const [key, label, maximum, required, multiline] of [
+      ['name', '站点名称', 120, true, false], ['home_title', '首页标题', 200, true, false],
+      ['home_description', '首页说明', 2000, false, true], ['home_cta', '首页按钮文字', 80, true, false],
+    ]) siteForm.append(u.field(label, 'site-' + key, site[key] || '', { maximum, required, multiline }).wrap);
+    const modeField = u.el('div', 'field'); const modeLabel = u.el('label', '', '首页模式'); modeLabel.htmlFor = 'manage-site-home_mode';
+    const mode = u.select([['landing', '欢迎页'], ['split', '欢迎页与图片墙'], ['gallery', '图片墙'], ['upload', '上传页']], site.home_mode || 'landing', 'site-home_mode'); mode.id = 'manage-site-home_mode';
+    modeField.append(modeLabel, mode); siteForm.append(modeField, u.field('页脚文字', 'site-footer_text', site.footer_text ?? 'Gallery', { maximum: 500 }).wrap);
+    siteForm.append(u.save('保存首页与品牌')); u.submit(siteForm, async (data) => {
+      const siteValues = Object.fromEntries([...data].map(([key, value]) => [key.slice(5), value]));
+      const changed = await request('/api/manage/settings', { method: 'PATCH', body: { site: siteValues } });
+      if (!active()) return;
+      const saved = changed.settings?.site || changed.site;
+      if (saved && ctx.onSiteUpdate) ctx.onSiteUpdate({ ...ctx.state.site, ...saved });
+      else if (ctx.refreshSite) await ctx.refreshSite();
+      ctx.notify('首页与品牌已保存');
+    }); content.append(siteForm);
+  }
+
+  async function metadata(type) {
+    if (!features[type]) { content.append(u.el('p', 'muted', '该功能已关闭。')); return; }
+    const label = type === 'tags' ? '标签' : '分类';
+    const result = await request('/api/' + type + (type === 'tags' ? '?include_empty=1' : '')); if (!active()) return;
+    content.replaceChildren(u.el('h2', '', label + '管理'));
+    const editor = u.el('div', 'management-page-editor'); editor.id = 'management-metadata-editor';
+    const create = u.button('创建' + label, () => editMetadata(null)); create.id = 'management-create-' + type;
+    content.append(create, editor);
+    const table = u.table(['名称', '描述', '公开图片数', '操作']);
+    for (const item of result.items) {
+      const row = u.el('tr'); const actions = u.el('div', 'action-row manage-actions');
+      actions.append(u.button('编辑', () => editMetadata(item)), u.button('删除', async () => {
+        if (!confirm('确定删除此' + label + '？图片本身会保留。')) return;
+        await safely(async () => {
+          await request('/api/' + type + '/' + item.id, { method: 'DELETE' });
+          if (active()) { ctx.notify(label + '已删除'); await metadata(type); }
+        });
+      }, 'danger small'));
+      const link = type === 'tags' && !item.image_count ? u.el('span', '', item.name) : ctx.routeLink(item.name, '/' + (type === 'tags' ? 'tag' : 'category') + '/' + item.id);
+      row.append(u.cell(link), u.cell(item.description), u.cell(item.image_count), u.cell(actions)); table.body.append(row);
+    }
+    content.append(table.wrapper);
+    if (!result.items.length) content.append(u.el('p', 'muted', '还没有' + label + '。'));
+    function editMetadata(item) {
+      editor.replaceChildren(u.el('h3', '', (item ? '编辑' : '创建') + label));
+      const form = u.el('form', 'account-settings-form'); form.id = 'management-metadata-form'; form.dataset.type = type;
+      const name = u.field('名称', 'metadata-name', item?.name || '', { required: true, maximum: 50 });
+      const description = u.field('描述', 'metadata-description', item?.description || '', { multiline: true, maximum: 1000 });
+      const actions = u.el('div', 'form-actions'); actions.append(u.save(item ? '保存' + label : '创建' + label), u.button('取消', () => editor.replaceChildren()));
+      form.append(name.wrap, description.wrap, actions); editor.append(form); name.input.focus();
+      u.submit(form, async (data) => {
+        await request('/api/' + type + (item ? '/' + item.id : ''), { method: item ? 'PATCH' : 'POST', body: { name: String(data.get('metadata-name')), description: String(data.get('metadata-description')) } });
+        if (active()) { ctx.notify(label + '已保存'); await metadata(type); }
+      });
+    }
+  }
+
+  async function pages() {
+    if (!features.custom_pages) { content.append(u.el('p', 'muted', '自定义页面功能已关闭。')); return; }
+    const result = await request('/api/manage/pages'); if (!active()) return;
+    content.replaceChildren(u.el('h2', '', '自定义页面'));
+    const editor = u.el('div', 'management-page-editor');
+    content.append(u.button('创建页面', () => editPage(null)), editor);
+    const table = u.table(['页面', '路径', '状态', '操作']);
+    for (const page of result.items) {
+      const row = u.el('tr'); const actions = u.el('div', 'action-row');
+      actions.append(u.button('编辑', () => editPage(page)), u.button('删除', async () => {
+        if (!confirm('确定删除此页面？')) return;
+        await safely(async () => { await request('/api/manage/pages/' + page.id, { method: 'DELETE' }); if (active()) { ctx.notify('页面已删除'); await pages(); } });
+      }, 'danger small'));
+      row.append(u.cell(page.title), u.cell(page.status === 'published' ? ctx.routeLink('/page/' + page.slug, '/page/' + page.slug) : '/page/' + page.slug), u.cell(page.status === 'published' ? '已发布' : '草稿'), u.cell(actions)); table.body.append(row);
+    }
+    content.append(table.wrapper);
+    function editPage(page) {
+      editor.replaceChildren(u.el('h3', '', page ? '编辑页面' : '创建页面'));
+      const form = u.el('form', 'account-settings-form'); form.id = 'management-page-form';
+      const title = u.field('标题', 'title', page?.title || '', { required: true, maximum: 200 });
+      const slug = u.field('网址标识', 'slug', page?.slug || '', { required: true, maximum: 80 }); slug.input.pattern = '[a-z0-9]+(?:-[a-z0-9]+)*';
+      const body = u.field('正文（纯文本）', 'body', page?.body || '', { multiline: true, required: true, maximum: 30000 });
+      const status = u.select([['draft', '草稿'], ['published', '已发布']], page?.status || 'draft', 'status'); status.setAttribute('aria-label', '页面状态');
+      const actions = u.el('div', 'form-actions'); actions.append(u.save(page ? '保存页面' : '创建页面'), u.button('取消', () => editor.replaceChildren()));
+      form.append(title.wrap, slug.wrap, body.wrap, status, u.el('p', 'muted form-hint', '正文按纯文本展示，不执行 HTML 或脚本。'), actions); editor.append(form);
+      u.submit(form, async (data) => { await request('/api/manage/pages' + (page ? '/' + page.id : ''), { method: page ? 'PATCH' : 'POST', body: Object.fromEntries(data) }); if (active()) { ctx.notify('页面已保存'); await pages(); } }); title.input.focus();
+    }
+  }
+
+  async function bans() {
+    if (!features.ip_bans) { content.append(u.el('p', 'muted', 'IP 封禁功能已关闭。')); return; }
+    const result = await request('/api/manage/ip-bans'); if (!active()) return;
+    content.replaceChildren(u.el('h2', '', 'IP 封禁'));
+    const form = u.el('form', 'account-settings-form'); form.id = 'management-ban-form';
+    const ip = u.field('IP 地址', 'ip', '', { required: true, maximum: 45 });
+    const reason = u.field('原因', 'reason', '', { maximum: 500 });
+    const expires = u.field('到期时间（留空为长期封禁）', 'expires_at', '', { type: 'datetime-local' });
+    form.append(ip.wrap, reason.wrap, expires.wrap, u.save('添加封禁'));
+    u.submit(form, async (data) => { const date = String(data.get('expires_at') || ''); await request('/api/manage/ip-bans', { method: 'POST', body: { ip: String(data.get('ip')).trim(), reason: String(data.get('reason')).trim(), expires_at: date ? new Date(date).toISOString() : null } }); if (active()) { ctx.notify('封禁已保存'); await bans(); } }); content.append(form);
+    const table = u.table(['IP', '原因', '到期时间', '操作']);
+    for (const ban of result.items) {
+      const row = u.el('tr'); const remove = u.button('解除封禁', async () => safely(async () => { await request('/api/manage/ip-bans/' + encodeURIComponent(ban.ip), { method: 'DELETE' }); if (active()) { ctx.notify('封禁已解除'); await bans(); } }));
+      row.append(u.cell(ban.ip), u.cell(ban.reason), u.cell(ban.expires_at ? new Date(ban.expires_at).toLocaleString() : '长期'), u.cell(remove)); table.body.append(row);
+    }
+    content.append(table.wrapper);
+  }
+
+  const render = { overview, images, users, settings, categories: () => metadata('categories'), tags: () => metadata('tags'), pages, 'ip-bans': bans }[mode];
+  if (!render) { content.append(u.el('div', 'error-box', '没有找到该管理页面。')); return; }
+  content.append(u.el('div', 'loading', '正在读取…')); await safely(render);
+}
+
+export async function mountPublicPage(ctx, view, slug) {
+  const version = ctx.state.routeVersion;
+  const { page } = await ctx.api('/api/pages/' + encodeURIComponent(slug), { signal: ctx.state.routeController?.signal });
+  if (version !== ctx.state.routeVersion) return;
+  const content = ctx.el('article', 'content-width settings-content public-page');
+  content.append(ctx.el('h1', '', page.title));
+  for (const paragraph of String(page.body || '').split(/\n\s*\n/)) {
+    const node = ctx.el('p', 'public-page-paragraph', paragraph); content.append(node);
+  }
+  view.replaceChildren(content);
+  document.title = page.title + (ctx.state.site?.name ? ' - ' + ctx.state.site.name : '');
+}

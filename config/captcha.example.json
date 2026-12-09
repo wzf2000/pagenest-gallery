@@ -1,0 +1,7 @@
+{
+  "provider": "turnstile",
+  "site_key": "replace-with-public-site-key",
+  "secret": "replace-with-private-secret",
+  "timeout": 8,
+  "minimum_score": 0.5
+}
