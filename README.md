@@ -25,10 +25,10 @@ A standalone, zero-dependency image hosting and media gallery built with **PHP 8
 
 ## Why PageNest Gallery?
 
-- **Zero Composer, Zero Frontend Bundler**: Pure PHP 8.2 backend and native ES modules frontend with deterministic content-hashed static asset releases (`bin/build-assets.php`).
+- **Zero Composer, Zero Frontend Bundler**: Pure PHP 8.2 backend and modular native ES modules frontend (`public/assets/styles/*` & `public/assets/ui/*`) with deterministic content-hashed static asset releases (`bin/build-assets.php`).
+- **Editorial UX v2 Workbench**: Warm Paper & Forest Pine Light / Slate-Pine Dark themes with zero-flash switching, adaptive dual-mode shell (collapsible `200px` workspace sidebar + automatic zero-sidebar Showcase mode), zero-CLS Justified Image Wall, 1-click hover copy, `⌘K` Command Palette, dual-pane Lightbox with `340px` Split Inspector, global drag/paste uploads, and grouped 2-column Settings & Admin.
 - **Private-by-Default Security**: `public/` is the sole web document root; SQLite databases, sessions, encryption keys, and credentials live outside `public/`. Every media read checks image and ancestor album ACLs before issuing short-lived method-bound signed URLs (`60s` default) or proxying.
-- **Fast Photo-First Experience**: Responsive 6/5/4/3/1-column square & natural walls, 24-item SQL-indexed pagination, in-place `<dialog>` lightbox with scroll/focus restoration, and 4-tier responsive WebP previews (`320 / 480 / 768 / 1024`).
-- **Production-Ready Ops**: Atomic `releases/<version>` + `current` symlink deployments, hardlinked historical static asset retention, verified GitHub Release tarballs, and isolated staging regression scripts.
+- **Production-Ready Ops**: Atomic `releases/<version>` + `current` symlink deployments, hardlinked historical static asset retention, verified GitHub Release tarballs, isolated staging regression scripts, and a portable Playwright E2E suite (`tests/ux-v2-browser.mjs`).
 
 ---
 
@@ -37,18 +37,18 @@ A standalone, zero-dependency image hosting and media gallery built with **PHP 8
 ### 1. Gallery, Viewer & Upload Experience
 | Capability | Description |
 | :--- | :--- |
-| **Photo-First Image Wall** | Square and natural aspect layouts, responsive device column preferences, 24-item pagination, jump-to-page controls, and instant search across images, albums, and users. |
-| **In-Place Lightbox & 360° Viewer** | Native `<dialog>` lightbox preserving background DOM, scroll position, and keyboard focus; built-in interactive 360° equirectangular panorama viewer with graceful fallback. |
-| **Multi-Mode Uploads** | Drag-and-drop, clipboard paste, resumable chunked uploads (`/api/uploads`), SSRF-guarded remote URL fetch (`/api/images/from-url`), embeddable upload widget (`/upload-plugin`), and classic `/api/1/upload` + ShareX config export. |
+| **Justified & Square Image Wall** | Zero-CLS DP-balanced Justified Grid and `1:1` Square Grid toggle, **1-Click Hover Copy** (`Markdown` / `URL` / `HTML` / `BBCode`), remembered preferences, 24-item pagination, and **`⌘K` / `Ctrl+K` Command Palette** for live search & quick actions. |
+| **Dual-Pane Lightbox & 360° Viewer** | Always-dark `<dialog>` stage with zoom/pan, keyboard shortcuts (`←`/`→`/`Esc`/`c`/`i`/`+`/`-`/`0`), mobile swipe, collapsible `340px` **Split Inspector** (bottom sheet on mobile), **0** extra list fetches on close, Top-Layer toasts, and interactive 360° panorama viewer. |
+| **Zero-Friction Uploads** | Full-viewport drag-and-drop overlay, global `Cmd/Ctrl+V` clipboard paste (input-safe), remembered album/visibility/EXIF defaults, completion **Batch Copy Bar**, resumable chunked uploads (`/api/uploads`), SSRF-guarded remote URL fetch, embeddable widget (`/upload-plugin`), and `/api/1/upload` + ShareX export. |
 | **Media Intelligence** | Safe EXIF allowlist reading & lossless privacy stripping (JPEG/PNG/WebP), opt-in owner deduplication, sensitive content blur/hide preferences, upload expiration, and video poster frame extraction via bounded `ffmpeg`/`ffprobe`. |
 
 ### 2. Accounts, Albums & Access Control
 | Capability | Description |
 | :--- | :--- |
-| **Private Site Gate & Link Sharing** | Full-screen private login gate with explicit read-only exceptions for `unlisted` link-visible albums (`PrivateSiteShare`), plus customizable `landing` / `split` / `gallery` / `upload` home modes. |
-| **Nested & Protected Albums** | Public, unlisted, private, and password-protected albums with nested sub-albums, custom covers, batch selection actions, and entity tags. |
+| **Editorial Gate & Showcase Albums** | Redesigned `380px` editorial Auth Gate (honoring optional `auth_background`), explicit read-only exceptions for `unlisted` shared albums (`PrivateSiteShare`) in distraction-free zero-sidebar Showcase mode, plus customizable home modes. |
+| **Nested & Protected Albums** | Public, unlisted, private, and password-protected albums with nested sub-albums, custom covers with bounded fallback framing, batch selection actions, and entity tags. |
 | **Identity & 2FA** | Local accounts with Argon2id password upgrades, optional email confirmation & encrypted mail outbox (SMTP / Brevo), GitHub OAuth, TOTP 2FA with recovery codes, and personal Bearer API keys. |
-| **Moderation & Abuse Controls** | Manual moderation queue (`user` / `manager` / `admin` roles), trusted-proxy CIDR allow/deny & time-window rate limits, optional Turnstile/hCaptcha/reCAPTCHA v3 verification, custom Markdown pages, watermarks, and versioned Cookie/age consent. |
+| **2-Column Settings & Moderation** | Grouped 2-column Account Settings & Site Administration with sticky dirty-save/revert bar, moderation queue with keyboard shortcuts (`j`/`k`/`x`/`a`/`r`), CIDR/rate-limit rules, optional Turnstile/hCaptcha/reCAPTCHA v3, Markdown pages, watermarks, and consent controls. |
 
 ### 3. Private Object Storage & Delivery
 | Capability | Description |
@@ -109,6 +109,9 @@ Run the deterministic local CI suite (PHP/Python/JS syntax checks, PHP unit test
 
 # Extended headless regression suite (same command run by GitHub Actions CI)
 ./scripts/run-ci-tests.sh --full
+
+# Portable Playwright E2E suite across all 5 UX v2 surfaces (1440 / 1024 / 390, Light & Dark)
+node tests/ux-v2-browser.mjs
 ```
 
 ---
@@ -122,7 +125,7 @@ Production deployments use immutable release tarballs from **GitHub Releases** (
 ./scripts/sync-staging.sh --full
 
 # 2. Deploy a verified GitHub Release tag
-./scripts/deploy.sh --from-release v1.0.0 --confirm-production
+./scripts/deploy.sh --from-release v2.0.0 --confirm-production
 
 # 3. Instant atomic rollback (code/assets only; never overwrites SQLite data)
 ./scripts/deploy.sh --rollback --confirm-production
