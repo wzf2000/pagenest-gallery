@@ -19,10 +19,12 @@ function controls(ctx, container) {
   };
   const clear = (section) => { const box = section.querySelector('[data-admin-free-error]'); if (box) box.hidden = true; };
   const section = (title, name, description) => {
-    const node = ctx.el('section', 'management-page-editor admin-free-section');
+    const node = ctx.el('section', 'pg-settings-card management-page-editor admin-free-section');
     node.dataset.adminFreePanel = name;
-    node.append(ctx.el('h2', '', title));
-    if (description) node.append(ctx.el('p', 'muted form-hint', description));
+    const head = ctx.el('div', 'pg-settings-card-head');
+    head.append(ctx.el('h2', '', title));
+    if (description) head.append(ctx.el('p', 'muted', description));
+    node.append(head);
     container.append(node); return node;
   };
   const button = (label, action, className = 'secondary small') => {
@@ -57,27 +59,34 @@ async function uploads(ctx, u) {
     const { settings } = await u.request('/api/manage/settings'); if (!u.active()) return;
     loading.remove(); const hard = settings?.upload_hard_limits || {};
     const form = ctx.el('form'); form.id = 'admin-free-upload-form';
+    const limitsGrid = ctx.el('div', 'form-grid'); form.append(limitsGrid);
     const fields = {
-      max_upload_bytes: integerField(ctx, form, '单文件大小上限（字节）', 'max_upload_bytes', settings.max_upload_bytes, 1, hard.max_upload_bytes),
-      max_pixels: integerField(ctx, form, '图片像素总数上限', 'max_pixels', settings.max_pixels, 1, hard.max_pixels),
-      max_batch: integerField(ctx, form, '单批上传文件数', 'max_batch', settings.max_batch, 1, hard.max_batch),
+      max_upload_bytes: integerField(ctx, limitsGrid, '单文件大小上限（字节）', 'max_upload_bytes', settings.max_upload_bytes, 1, hard.max_upload_bytes),
+      max_pixels: integerField(ctx, limitsGrid, '图片像素总数上限', 'max_pixels', settings.max_pixels, 1, hard.max_pixels),
+      max_batch: integerField(ctx, limitsGrid, '单批上传文件数', 'max_batch', settings.max_batch, 1, hard.max_batch),
     };
-    const formats = ctx.el('fieldset', 'field'); formats.append(ctx.el('legend', '', '允许的文件格式'));
+    const formats = ctx.el('fieldset', 'field admin-free-formats'); formats.append(ctx.el('legend', '', '允许的文件格式'));
     const available = hard.allowed_mimes || settings.available_mimes || settings.allowed_mimes || [];
     const choices = [];
     for (const mime of [...new Set(available)].filter((value) => typeof value === 'string')) {
       const label = ctx.el('label', 'check-option'); const input = ctx.el('input');
       input.type = 'checkbox'; input.name = 'allowed_mimes'; input.value = mime;
       input.checked = Array.isArray(settings.allowed_mimes) && settings.allowed_mimes.includes(mime);
-      label.append(input, document.createTextNode(' ' + (MIME_NAMES[mime] || mime))); formats.append(label); choices.push(input);
+      label.append(input, ctx.el('span', '', MIME_NAMES[mime] || mime)); formats.append(label); choices.push(input);
     }
     form.append(formats);
     const repeatLabel = ctx.el('label', 'check-option'); const repeat = ctx.el('input'); repeat.type = 'checkbox';
     repeat.name = 'deduplicate_uploads'; repeat.checked = settings.deduplicate_uploads === true;
-    repeatLabel.append(repeat, document.createTextNode(' 对本人重复上传的文件使用已有记录'));
+    repeatLabel.append(repeat, ctx.el('span', '', '对本人重复上传的文件使用已有记录'));
     form.append(repeatLabel, ctx.el('p', 'muted form-hint', '重复检查仅限同一账号，不修改已有图片的权限、标题或相册。'));
-    const save = ctx.el('button', 'button primary', '保存上传设置'); save.type = 'submit'; form.append(save);
-    const status = ctx.el('p', 'muted'); status.setAttribute('role', 'status'); form.append(status);
+    const status = ctx.el('p', 'muted'); status.setAttribute('role', 'status');
+    const save = ctx.el('button', 'button primary', '保存上传设置'); save.type = 'submit';
+    form.append(status, save);
+    const dirtyBar = ctx.attachDirtyBar?.(form, {
+      label: '保存上传设置',
+      cleanText: '上传设置已保存。',
+      existingSubmit: save,
+    });
     form.addEventListener('submit', async (event) => {
       event.preventDefault(); if (!u.active() || form.dataset.busy === '1') return;
       u.clear(section); status.textContent = '';
@@ -91,14 +100,14 @@ async function uploads(ctx, u) {
           }
           payload[name] = value;
         }
-        form.dataset.busy = '1';
+        form.dataset.busy = '1'; dirtyBar?.setBusy(true);
         const editable = [...form.querySelectorAll('input,button')]; editable.forEach((input) => { input.disabled = true; });
         try {
           const result = await u.request('/api/manage/settings', { method: 'PATCH', body: payload });
           if (!u.active()) return;
           for (const [name, input] of Object.entries(fields)) if (result.settings?.[name] !== undefined) input.value = String(result.settings[name]);
-          status.textContent = '上传设置已保存。'; ctx.notify?.('上传设置已保存');
-        } finally { editable.forEach((input) => { input.disabled = false; }); delete form.dataset.busy; }
+          status.textContent = '上传设置已保存。'; dirtyBar?.markClean(true); ctx.notify?.('上传设置已保存');
+        } finally { editable.forEach((input) => { input.disabled = false; }); delete form.dataset.busy; dirtyBar?.setBusy(false); dirtyBar?.refresh(); }
       } catch (caught) { u.error(section, caught); }
     });
     section.append(form);

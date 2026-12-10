@@ -8,12 +8,14 @@ export function mountProfileMedia(context, container, initialProfile = {}) {
   });
   const profile = { ...initialProfile };
   const actor = context.state?.user?.id;
-  const section = create('section', 'profile-media-settings');
+  const section = create('section', 'pg-settings-card profile-media-settings');
   section.id = 'profile-media-settings';
   section.setAttribute('aria-labelledby', 'profile-media-heading');
+  const head = create('div', 'pg-settings-card-head');
   const heading = create('h2', '', '头像与个人封面');
   heading.id = 'profile-media-heading';
-  section.append(heading, create('p', 'muted form-hint', '支持 JPEG、PNG、WebP，每张不超过 5 MiB。上传后会重新编码并移除原图元数据。'));
+  head.append(heading, create('p', 'muted', '支持 JPEG、PNG、WebP，每张不超过 5 MiB。上传后会重新编码并移除原图元数据。'));
+  section.append(head);
   const error = create('div', 'error-box');
   error.hidden = true;
   error.setAttribute('role', 'alert');

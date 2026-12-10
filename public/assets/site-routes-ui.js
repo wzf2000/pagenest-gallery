@@ -236,7 +236,28 @@ const ENGLISH = {
   "复制全部直链": "Copy all URLs",
   "复制全部 HTML": "Copy all HTML",
   "复制全部 BBCode": "Copy all BBCode",
-  "直链": "URL"
+  "直链": "URL",
+  "账户": "Account",
+  "偏好与扩展": "Preferences & tools",
+  "功能模块": "Modules",
+  "返回个人主页": "Back to profile",
+  "设置分组导航": "Settings navigation",
+  "管理个人资料、登录安全、展示偏好与开发者密钥。": "Manage profile, security, display preferences and API keys.",
+  "审核内容、管理分类与用户，并配置全站策略与外观。": "Moderate media, manage users and configure site policies.",
+  "审核内容、管理分类标签与用户状态。": "Moderate media, manage tags and review user accounts.",
+  "概览": "Overview",
+  "页面": "Pages",
+  "IP 封禁": "IP bans",
+  "有未保存的更改": "Unsaved changes",
+  "还原更改": "Revert",
+  "分享相册": "Shared album",
+  "公开相册": "Public album",
+  "受密码保护": "Password protected",
+  "受密码保护相册": "Password-protected album",
+  "创建子相册": "New sub-album",
+  "子相册": "Sub-albums",
+  "个人资料已保存": "Profile saved",
+  "展示与上传设置已保存": "Display & upload settings saved"
 };
 
 const KINDS = ['image', 'album', 'user'];
@@ -341,7 +362,7 @@ function field(ctx, form, label, name, value) {
   row.append(caption, input); form.append(row); return input;
 }
 function checkbox(ctx, form, label, name, checked) {
-  const row = ctx.el('label', 'checkbox-row'), input = ctx.el('input'), caption = ctx.el('span', '', label);
+  const row = ctx.el('label', 'checkbox-row check-option'), input = ctx.el('input'), caption = ctx.el('span', '', label);
   input.id = 'presentation-' + name; input.type = 'checkbox'; input.checked = Boolean(checked); caption.dataset.i18n = label;
   row.append(input, caption); form.append(row); return input;
 }
@@ -350,18 +371,21 @@ function active(ctx, root, version, actor) {
 }
 
 export async function renderRoutesAdmin(ctx, container, version = ctx.state.routeVersion) {
-  const actor = ctx.state.user?.id, root = ctx.el('section', 'settings-content'); root.dataset.routesAdmin = '';
+  const actor = ctx.state.user?.id, root = ctx.el('section', 'pg-settings-card settings-content'); root.dataset.routesAdmin = '';
+  const head = ctx.el('div', 'pg-settings-card-head');
   const heading = ctx.el('h2', '', '路径与语言'); heading.dataset.i18n = '路径与语言';
-  root.append(heading, ctx.el('p', 'muted', '修改图片、相册及个人主页的查看路径。原始路径和已保留的旧前缀继续可用，文件地址与访问权限不变。'));
+  head.append(heading, ctx.el('p', 'muted', '修改图片、相册及个人主页的查看路径。原始路径和已保留的旧前缀继续可用，文件地址与访问权限不变。'));
+  root.append(head);
   container.replaceChildren(root);
   let policy;
   try { policy = (await ctx.api('/api/manage/presentation-routes', { signal: ctx.state.routeController?.signal })).presentation; }
   catch (error) { if (active(ctx, root, version, actor)) root.append(ctx.el('p', 'error-box', error.message || '无法读取路径与语言设置。')); return; }
   if (!active(ctx, root, version, actor)) return;
   const form = ctx.el('form', 'account-settings-form'); form.id = 'presentation-routes-form';
+  const prefixGrid = ctx.el('div', 'form-grid'); form.append(prefixGrid);
   const prefixes = {};
   for (const [kind, label] of [['image', '图片查看路径前缀'], ['album', '相册路径前缀'], ['user', '用户路径前缀']]) {
-    const input = field(ctx, form, label, kind, policy.routes?.[kind] || kind);
+    const input = field(ctx, prefixGrid, label, kind, policy.routes?.[kind] || kind);
     input.maxLength = 32; input.pattern = '[a-z][a-z0-9-]{0,31}'; input.autocomplete = 'off'; prefixes[kind] = input;
   }
   form.append(ctx.el('p', 'muted form-hint', '前缀不包含斜杠，只能使用小写字母、数字和短横线；api、auth、media 等系统路径与其他类型的历史前缀不能占用。'));
@@ -375,20 +399,25 @@ export async function renderRoutesAdmin(ctx, container, version = ctx.state.rout
   form.append(ctx.el('p', 'muted form-hint', '界面语言覆盖核心导航、按钮、登录与管理标签；用户内容和部分服务端提示保留原文。'));
   const errorBox = ctx.el('p', 'error-box'); errorBox.hidden = true; errorBox.setAttribute('role', 'alert'); form.append(errorBox);
   const submit = ctx.el('button', 'button primary', '保存路径与语言设置'); submit.type = 'submit'; submit.dataset.i18n = '保存路径与语言设置'; form.append(submit); root.append(form);
+  const dirtyBar = ctx.attachDirtyBar?.(form, {
+    label: '保存路径与语言设置',
+    cleanText: translateLabel('设置已保存', policy.language),
+    existingSubmit: submit,
+  });
   applyLanguage(root, policy.language);
   form.addEventListener('submit', async event => {
     event.preventDefault(); if (!active(ctx, root, version, actor) || !form.reportValidity()) return;
     const values = Object.fromEntries(Object.entries(prefixes).map(([kind, input]) => [kind, input.value.trim()]));
     if (new Set(Object.values(values)).size !== 3) { errorBox.textContent = '三种路径前缀不能相同。'; errorBox.hidden = false; return; }
-    ctx.setBusy(form, true); errorBox.hidden = true;
+    ctx.setBusy(form, true); dirtyBar?.setBusy(true); errorBox.hidden = true;
     try {
       const result = await ctx.api('/api/manage/presentation-routes', { method: 'PATCH', body: { routes: { ...values, seo: seo.checked }, languages: { enabled: enabled.checked, default: language.value, automatic: automatic.checked } } });
       policy = result.presentation;
       if (ctx.state.site) ctx.state.site.presentation = policy;
       if (typeof ctx.refreshSite === 'function') await ctx.refreshSite();
-      if (active(ctx, root, version, actor)) { applyLanguage(document, policy.language); ctx.notify(translateLabel('设置已保存', policy.language)); }
+      if (active(ctx, root, version, actor)) { applyLanguage(document, policy.language); dirtyBar?.markClean(true); ctx.notify(translateLabel('设置已保存', policy.language)); }
     } catch (error) { if (active(ctx, root, version, actor)) { errorBox.textContent = error.message || '无法保存路径与语言设置。'; errorBox.hidden = false; } }
-    finally { if (form.isConnected) ctx.setBusy(form, false); }
+    finally { if (form.isConnected) { ctx.setBusy(form, false); dirtyBar?.setBusy(false); dirtyBar?.refresh(); } }
   });
 }
 

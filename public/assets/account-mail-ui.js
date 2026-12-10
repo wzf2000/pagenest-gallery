@@ -68,7 +68,9 @@ export async function renderAccountMail(ctx, container, mode, version = ctx.stat
 
 export async function mountAccountIdentity(ctx, container, profile, version = ctx.state.routeVersion) {
   const actor = ctx.state.user?.id; if (!actor) return;
-  const root = element(ctx, 'section', 'account-identity-settings'); root.append(element(ctx, 'h2', '', '登录身份'));
+  const root = element(ctx, 'section', 'pg-settings-card account-identity-settings');
+  const head = element(ctx, 'div', 'pg-settings-card-head'); head.append(element(ctx, 'h2', '', '登录身份'), element(ctx, 'p', 'muted', '修改用户名或更换绑定登录邮箱。'));
+  root.append(head);
   const rename = element(ctx, 'form', 'account-settings-form'); rename.id = 'account-username-form';
   rename.append(element(ctx, 'h3', '', '修改用户名'), element(ctx, 'p', 'muted', '旧个人主页链接将跳转至新用户名，旧名称会保留给此账号。'));
   const username = inputField(ctx, rename, '新用户名', 'username', { value: profile.username, autocomplete: 'username' }); username.maxLength = 32; username.pattern = '[A-Za-z0-9_-]{3,32}';

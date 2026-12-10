@@ -138,8 +138,10 @@ export async function mountChallenge(ctx, container, action) {
 /** Administrator-only policy editor. Provider secrets stay in server files. */
 export async function renderAbuseAdmin(ctx, container, version = ctx.state.routeVersion) {
   const actor = ctx.state.user?.id;
-  const section = make(ctx, 'section', 'management-page-editor abuse-settings'); section.dataset.abuseSettings = '';
-  section.append(make(ctx, 'h2', '', '验证码与内容防滥用'), make(ctx, 'p', 'muted', '按操作开启验证；禁用词只检查用户输入的名称、标题、描述和标签。'));
+  const section = make(ctx, 'section', 'pg-settings-card management-page-editor abuse-settings'); section.dataset.abuseSettings = '';
+  const head = make(ctx, 'div', 'pg-settings-card-head');
+  head.append(make(ctx, 'h2', '', '验证码与内容防滥用'), make(ctx, 'p', 'muted', '按操作开启验证；禁用词只检查用户输入的名称、标题、描述和标签。'));
+  section.append(head);
   container.replaceChildren(section);
   const active = () => current(ctx, section, actor, version) && ctx.state.user?.role === 'admin';
   const errors = make(ctx, 'p', 'error-box'); errors.hidden = true; errors.setAttribute('role', 'alert'); section.append(errors);
@@ -171,7 +173,12 @@ export async function renderAbuseAdmin(ctx, container, version = ctx.state.route
   words.value = Array.isArray(settings?.forbidden_words) ? settings.forbidden_words.filter(value => typeof value === 'string').join('\n') : '';
   wordsWrap.append(wordsLabel, words, make(ctx, 'small', 'muted', '按普通文本匹配，不执行正则表达式。')); form.append(wordsWrap);
   const submit = make(ctx, 'button', 'button primary', '保存防滥用设置'); submit.type = 'submit';
-  const notice = make(ctx, 'p', 'muted'); notice.setAttribute('role', 'status'); form.append(submit, notice); section.append(form);
+  const notice = make(ctx, 'p', 'muted'); notice.setAttribute('role', 'status'); form.append(notice, submit); section.append(form);
+  const dirtyBar = ctx.attachDirtyBar?.(form, {
+    label: '保存防滥用设置',
+    cleanText: '防滥用设置已保存。',
+    existingSubmit: submit,
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault(); if (!active() || submit.disabled) return;
     errors.hidden = true; notice.textContent = '';
@@ -180,13 +187,13 @@ export async function renderAbuseAdmin(ctx, container, version = ctx.state.route
       if (list.length > 100 || list.some(value => [...value].length > 64 || /[\x00-\x1f\x7f]/.test(value))) throw new Error('禁用词最多100项，每项不超过64个字符，且不能包含控制字符。');
       const selected = actions.filter(input => input.checked).map(input => input.value);
       if (enable.checked && !selected.length) throw new Error('请至少选择一种需要验证的操作。');
-      submit.disabled = true;
+      submit.disabled = true; dirtyBar?.setBusy(true);
       const response = await ctx.api('/api/manage/abuse', { method: 'PATCH', body: { captcha_enabled: enable.checked, captcha_actions: selected,
         captcha_bearer_exempt: exempt.checked, forbidden_words_enabled: wordsEnabled.checked, forbidden_words: list } });
       if (!active()) return;
       if (typeof ctx.refreshSite === 'function') await ctx.refreshSite(); else if (ctx.state.site && response.abuse) ctx.state.site.abuse = response.abuse;
-      if (!active()) return; notice.textContent = '防滥用设置已保存。'; ctx.notify?.('防滥用设置已保存。');
+      if (!active()) return; notice.textContent = '防滥用设置已保存。'; dirtyBar?.markClean(true); ctx.notify?.('防滥用设置已保存。');
     } catch (error) { if (active()) { errors.textContent = error?.message || '无法保存防滥用设置。'; errors.hidden = false; } }
-    finally { if (active()) submit.disabled = false; }
+    finally { if (active()) { submit.disabled = false; dirtyBar?.setBusy(false); dirtyBar?.refresh(); } }
   });
 }

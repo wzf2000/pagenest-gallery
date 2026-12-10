@@ -104,8 +104,10 @@ export async function renderAccessConsent(ctx, container, version = ctx.state.ro
 }
 
 export async function renderConsentAdmin(ctx, container, version = ctx.state.routeVersion) {
-  const root = node(ctx, 'section', 'settings-content'); root.dataset.consentAdmin = '';
-  root.append(node(ctx, 'h2', '', '访问年龄与同意屏'), node(ctx, 'p', 'muted', '默认关闭。每次保存都会更新说明版本，已确认的访客需要重新确认。此功能仅收集自主确认，不验证身份证或真实年龄。'));
+  const root = node(ctx, 'section', 'pg-settings-card settings-content'); root.dataset.consentAdmin = '';
+  const head = node(ctx, 'div', 'pg-settings-card-head');
+  head.append(node(ctx, 'h2', '', '访问年龄与同意屏'), node(ctx, 'p', 'muted', '默认关闭。每次保存都会更新说明版本，已确认的访客需要重新确认。此功能仅收集自主确认，不验证身份证或真实年龄。'));
+  root.append(head);
   container.replaceChildren(root);
   let consent;
   try { consent = (await ctx.api('/api/manage/consent')).consent; }
@@ -114,27 +116,33 @@ export async function renderConsentAdmin(ctx, container, version = ctx.state.rou
   if (consent.unavailable) root.append(node(ctx, 'p', 'error-box', '当前设置损坏。请完整填写四项设置后保存，以恢复访问确认。'));
   const form = node(ctx, 'form', 'account-settings-form'); form.id = 'consent-admin-form';
   const enabled = node(ctx, 'input'); enabled.type = 'checkbox'; enabled.checked = Boolean(consent.enabled); enabled.id = 'consent-admin-enabled';
-  const enabledRow = node(ctx, 'label', 'checkbox-row'); enabledRow.append(enabled, document.createTextNode(' 启用访问确认')); form.append(enabledRow);
-  function field(label, name, tag, value) {
+  const enabledRow = node(ctx, 'label', 'checkbox-row check-option'); enabledRow.append(enabled, node(ctx, 'span', '', '启用访问确认')); form.append(enabledRow);
+  const topGrid = node(ctx, 'div', 'form-grid'); form.append(topGrid);
+  function fieldIn(parent, label, name, tag, value) {
     const row = node(ctx, 'div', 'field'); const caption = node(ctx, 'label', '', label); caption.htmlFor = 'consent-admin-' + name;
     const input = node(ctx, tag); input.id = caption.htmlFor; input.name = name; input.value = value; input.required = true;
-    row.append(caption, input); form.append(row); return input;
+    row.append(caption, input); parent.append(row); return input;
   }
-  const age = field('最低年龄', 'age', 'input', consent.min_age); age.type = 'number'; age.min = '13'; age.max = '99'; age.step = '1';
-  const title = field('确认标题', 'title', 'input', consent.title); title.maxLength = 120;
-  const text = field('访问说明', 'text', 'textarea', consent.text); text.maxLength = 10000; text.rows = 8;
-  form.append(node(ctx, 'p', 'muted', '只展示纯文本。关闭同意屏不会改变私站登录、相册密码或图片权限。'));
+  const age = fieldIn(topGrid, '最低年龄', 'age', 'input', consent.min_age); age.type = 'number'; age.min = '13'; age.max = '99'; age.step = '1';
+  const title = fieldIn(topGrid, '确认标题', 'title', 'input', consent.title); title.maxLength = 120;
+  const text = fieldIn(form, '访问说明', 'text', 'textarea', consent.text); text.maxLength = 10000; text.rows = 8;
+  form.append(node(ctx, 'p', 'muted form-hint', '只展示纯文本。关闭同意屏不会改变私站登录、相册密码或图片权限。'));
   const errorBox = node(ctx, 'p', 'error-box'); errorBox.hidden = true; errorBox.setAttribute('role', 'alert'); form.append(errorBox);
   const submit = node(ctx, 'button', 'button primary', '保存访问确认设置'); submit.type = 'submit'; form.append(submit); root.append(form);
+  const dirtyBar = ctx.attachDirtyBar?.(form, {
+    label: '保存访问确认设置',
+    cleanText: '访问确认设置已保存',
+    existingSubmit: submit,
+  });
   const actor = ctx.state.user?.id;
   form.addEventListener('submit', async event => {
     event.preventDefault(); if (!active(ctx, root, version) || actor !== ctx.state.user?.id || !form.reportValidity()) return;
-    ctx.setBusy(form, true); errorBox.hidden = true;
+    ctx.setBusy(form, true); dirtyBar?.setBusy(true); errorBox.hidden = true;
     try {
       const result = await ctx.api('/api/manage/consent', { method: 'PATCH', body: { enabled: enabled.checked, min_age: Number(age.value), title: title.value, text: text.value } });
       await refresh(ctx, result.consent);
-      if (active(ctx, root, version)) ctx.notify('访问确认设置已保存，旧版本同意已失效。');
+      if (active(ctx, root, version)) { dirtyBar?.markClean(true); ctx.notify('访问确认设置已保存，旧版本同意已失效。'); }
     } catch (error) { if (active(ctx, root, version)) { errorBox.textContent = error.message || '无法保存访问确认设置。'; errorBox.hidden = false; } }
-    finally { if (form.isConnected) ctx.setBusy(form, false); }
+    finally { if (form.isConnected) { ctx.setBusy(form, false); dirtyBar?.setBusy(false); dirtyBar?.refresh(); } }
   });
 }

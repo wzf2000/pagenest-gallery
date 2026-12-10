@@ -31,10 +31,13 @@ async function editor(ctx, host) {
   const clear = () => { error.hidden = true; status.textContent = ''; };
   const textBytes = (bytes) => typeof ctx.bytes === 'function' ? ctx.bytes(bytes) : Number(bytes).toLocaleString() + ' 字节';
   const button = (text, className = 'secondary small') => { const b = ctx.el('button', 'button ' + className, text); b.type = 'button'; return b; };
+  let dirtyBar = null;
   const setBusy = (on) => {
     busy = on;
     for (const field of host.querySelectorAll('input,select,button')) field.disabled = on;
     if (!on) for (const [kind, card] of cards) { card.remove.disabled = !value?.assets?.[kind]; card.upload.disabled = !card.file.files?.length; }
+    dirtyBar?.setBusy(on);
+    if (!on) dirtyBar?.refresh();
   };
   async function mutate(path, options, message) {
     if (busy || !active()) return;
@@ -47,9 +50,13 @@ async function editor(ctx, host) {
     finally { if (active()) setBusy(false); }
   }
 
-  const grid = ctx.el('div', 'brand-assets-grid'); host.append(grid);
+  const assetsCard = ctx.el('section', 'pg-settings-card pg-settings-card-wide');
+  const assetsHead = ctx.el('div', 'pg-settings-card-head');
+  assetsHead.append(ctx.el('h2', '', '品牌素材与水印'), ctx.el('p', 'muted', '配置站点标志、浏览器图标与图片水印素材，仅支持 PNG 或 JPEG。'));
+  assetsCard.append(assetsHead);
+  const grid = ctx.el('div', 'brand-assets-grid'); assetsCard.append(grid); host.append(assetsCard);
   for (const [kind, title] of KINDS) {
-    const card = ctx.el('section', 'management-page-editor brand-asset-card'); card.dataset.brandAsset = kind; card.hidden = kind === 'watermark' && !watermarkFeature;
+    const card = ctx.el('section', 'pg-subcard brand-asset-card'); card.dataset.brandAsset = kind; card.hidden = kind === 'watermark' && !watermarkFeature;
     card.append(ctx.el('h3', '', title));
     const current = ctx.el('div', 'brand-asset-preview'); const img = ctx.el('img'); img.alt = title + '预览'; img.hidden = true; img.loading = 'lazy';
     current.append(img); card.append(current);
@@ -81,26 +88,49 @@ async function editor(ctx, host) {
     remove.addEventListener('click', () => { if (value?.assets?.[kind]) void mutate('/api/manage/brand-assets', { method: 'DELETE', body: { kind } }, title + '已移除。'); });
   }
 
-  const section = ctx.el('section', 'management-page-editor'); section.dataset.watermarkSettings = ''; section.hidden = !watermarkFeature;
-  section.append(ctx.el('h3', '', '新图片的水印效果'), ctx.el('p', 'muted form-hint', '仅作用于之后生成的缩略图和中图，原图保持原字节。历史派生图不会随设置自动重建。'));
-  const form = ctx.el('form'); form.id = 'brand-watermark-form';
-  const label = ctx.el('label', 'check-option'); const enabled = ctx.el('input'); enabled.type = 'checkbox'; enabled.name = 'enabled'; enabled.id = 'brand-watermark-enabled'; label.append(enabled, document.createTextNode(' 启用水印')); form.append(label);
+  const section = ctx.el('section', 'pg-settings-card'); section.dataset.watermarkSettings = ''; section.hidden = !watermarkFeature;
+  const wmHead = ctx.el('div', 'pg-settings-card-head');
+  wmHead.append(ctx.el('h2', '', '新图片的水印效果'), ctx.el('p', 'muted', '仅作用于之后生成的缩略图和中图，原图保持原字节。历史派生图不会随设置自动重建。'));
+  section.append(wmHead);
+  const form = ctx.el('form', 'account-settings-form'); form.id = 'brand-watermark-form';
+  const label = ctx.el('label', 'check-option'); const enabled = ctx.el('input'); enabled.type = 'checkbox'; enabled.name = 'enabled'; enabled.id = 'brand-watermark-enabled'; label.append(enabled, ctx.el('span', '', '启用水印')); form.append(label);
+  const wmGrid = ctx.el('div', 'form-grid');
   const opacityField = ctx.el('div', 'field'); const opacityLabel = ctx.el('label', '', '透明度'); const opacity = ctx.el('input'); opacity.type = 'range'; opacity.min = '0'; opacity.max = '100'; opacity.step = '1'; opacity.name = 'opacity'; opacity.id = 'brand-watermark-opacity'; opacityLabel.htmlFor = opacity.id;
-  const opacityValue = ctx.el('output'); opacityValue.htmlFor = opacity.id; opacityField.append(opacityLabel, opacity, opacityValue); form.append(opacityField);
+  const opacityValue = ctx.el('output'); opacityValue.htmlFor = opacity.id; opacityField.append(opacityLabel, opacity, opacityValue);
   const positionField = ctx.el('div', 'field'); const positionLabel = ctx.el('label', '', '位置'); const position = ctx.el('select'); position.name = 'position'; position.id = 'brand-watermark-position'; positionLabel.htmlFor = position.id;
   for (const [id, text] of POSITIONS) { const option = ctx.el('option', '', text); option.value = id; position.append(option); }
-  positionField.append(positionLabel, position); form.append(positionField);
+  positionField.append(positionLabel, position);
+  wmGrid.append(opacityField, positionField); form.append(wmGrid);
   const canvas = ctx.el('canvas', 'brand-watermark-preview'); canvas.width = 480; canvas.height = 220; canvas.setAttribute('aria-label', '水印位置和透明度示例');
-  section.append(form, canvas, ctx.el('p', 'muted form-hint', '位置与透明度预览；实际水印比例随图片尺寸变化。'));
-  const save = button('保存水印设置', 'primary'); save.type = 'submit'; form.append(save); host.append(section);
+  form.append(canvas, ctx.el('p', 'muted form-hint', '位置与透明度预览；实际水印比例随图片尺寸变化。'));
+  const save = button('保存水印设置', 'primary'); save.type = 'submit'; form.append(save);
+  section.append(form); host.append(section);
+  const applyWatermarkValues = (source) => {
+    enabled.checked = source?.watermark?.enabled === true;
+    opacity.value = String(Number.isInteger(source?.watermark?.opacity) ? source.watermark.opacity : 70);
+    position.value = POSITIONS.some(([id]) => id === source?.watermark?.position) ? source.watermark.position : 'bottom-right';
+  };
+  dirtyBar = ctx.attachDirtyBar?.(form, {
+    label: '保存水印设置',
+    cleanText: '水印设置已保存。',
+    existingSubmit: save,
+    getSnapshot: () => JSON.stringify([enabled.checked, opacity.value, position.value]),
+    onRevert: () => {
+      if (!value) return;
+      applyWatermarkValues(value);
+      draw();
+      dirtyBar?.markClean();
+    },
+  });
   const canvasContext = canvas.getContext('2d');
   function draw() {
     opacityValue.value = opacity.value + '%'; opacityValue.textContent = opacity.value + '%';
     const drawing = canvasContext; if (!drawing) return;
+    const cs = getComputedStyle(canvas);
     drawing.clearRect(0, 0, canvas.width, canvas.height);
-    drawing.fillStyle = '#e9edf2'; drawing.fillRect(0, 0, canvas.width, canvas.height);
-    drawing.fillStyle = '#dae2ed'; for (let x = 0; x < canvas.width; x += 40) drawing.fillRect(x, 0, 20, canvas.height);
-    drawing.fillStyle = '#4b5a70'; drawing.font = '16px sans-serif'; drawing.textAlign = 'center'; drawing.fillText('图片预览', canvas.width / 2, canvas.height / 2);
+    drawing.fillStyle = cs.getPropertyValue('--pg-surface-soft').trim() || '#f0ede6'; drawing.fillRect(0, 0, canvas.width, canvas.height);
+    drawing.fillStyle = cs.getPropertyValue('--pg-line').trim() || '#e2ddd3'; for (let x = 0; x < canvas.width; x += 40) drawing.fillRect(x, 0, 20, canvas.height);
+    drawing.fillStyle = cs.getPropertyValue('--pg-ink-secondary').trim() || '#575d58'; drawing.font = '16px sans-serif'; drawing.textAlign = 'center'; drawing.fillText('图片预览', canvas.width / 2, canvas.height / 2);
     if (!previewImage?.complete || !previewImage.naturalWidth) return;
     const scale = Math.min(1, 120 / previewImage.naturalWidth, 80 / previewImage.naturalHeight);
     const width = Math.max(1, previewImage.naturalWidth * scale), height = Math.max(1, previewImage.naturalHeight * scale);
@@ -133,11 +163,10 @@ async function editor(ctx, host) {
   }
   function paint(result) {
     value = result;
-    enabled.checked = value.watermark?.enabled === true;
-    opacity.value = String(Number.isInteger(value.watermark?.opacity) ? value.watermark.opacity : 70);
-    position.value = POSITIONS.some(([id]) => id === value.watermark?.position) ? value.watermark.position : 'bottom-right';
+    applyWatermarkValues(value);
     for (const [kind] of KINDS) paintAsset(kind);
     draw();
+    dirtyBar?.markClean(true);
   }
   status.textContent = '正在读取品牌素材…'; setBusy(true);
   try { const result = await request('/api/manage/brand-assets'); if (!active()) return; paint(result); status.textContent = ''; }
@@ -148,13 +177,13 @@ async function editor(ctx, host) {
 export async function mountBrandAssets(ctx, container) {
   if (ctx.state.user?.role !== 'admin' || !ctx.state.features.management) return;
   const host = ctx.el('section', 'brand-assets-management'); host.dataset.brandAssets = '';
-  host.append(ctx.el('h2', '', '品牌素材与水印')); container.append(host); await editor(ctx, host);
+  container.append(host); await editor(ctx, host);
 }
 
 export async function renderBrandAssets(ctx, root) {
   if (ctx.state.user?.role !== 'admin' || !ctx.state.features.management) {
     root.replaceChildren(ctx.el('p', 'error-box', '该页面需要管理员权限。')); return;
   }
-  const host = ctx.el('section', 'content-width management-content brand-assets-management'); host.dataset.brandAssets = '';
-  host.append(ctx.el('h1', '', '品牌素材与水印')); root.replaceChildren(host); await editor(ctx, host);
+  const host = ctx.el('div', 'brand-assets-management'); host.dataset.brandAssets = '';
+  root.replaceChildren(host); await editor(ctx, host);
 }

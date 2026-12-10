@@ -909,6 +909,13 @@ body[data-shell-mode="showcase"] #top-left-toggle {
 body[data-shell-mode="showcase"].has-interface-languages #top-left-toggle {
   display: inline-grid;
 }
+body.pg-private-guest .top-bar-menu,
+body.pg-private-guest #top-search-toggle {
+  display: none;
+}
+body.page-album-showcase #top-bar {
+  background: color-mix(in oklab, var(--pg-surface) 94%, var(--pg-bg));
+}
 
 /* Tablet (768px - 1023px) */
 @media (min-width: 768px) and (max-width: 1023px) {

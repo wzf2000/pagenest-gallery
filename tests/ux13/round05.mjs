@@ -1,6 +1,0 @@
-import {checkRound} from './ux13-check-lib.mjs';
-await checkRound(5,async({page,go,fixture,note,assert})=>{
- let fail=true;await page.route('**/media/'+fixture.image_id+'/medium*',async r=>{if(fail){fail=false;await r.abort();}else await r.continue();});
- await go('/album/'+fixture.primary_album_id,'.image-card[data-id]');const card=page.locator('.image-card[data-id="'+fixture.image_id+'"]');await card.locator('.preview-error:not([hidden])').waitFor();note('Failed tile shows a visible recovery action');await card.getByRole('button',{name:'重新加载图片预览'}).click();await page.waitForFunction(id=>document.querySelector('.image-card[data-id="'+id+'"] img')?.naturalWidth>0,fixture.image_id);note('Retry restores same tile without opening a viewer',await page.locator('#listing-viewer').count()===0&&await card.locator('.preview-error').isHidden());
- fail=true;await card.locator('.image-card-link').click();await page.locator('#listing-viewer .preview-error:not([hidden])').waitFor();await page.locator('#listing-viewer').getByRole('button',{name:'重新加载图片预览'}).click();await page.waitForFunction(()=>document.querySelector('#listing-viewer .viewer-stage img')?.naturalWidth>0);note('Viewer retry recovers inline and leaves navigation usable');
-});

@@ -21,7 +21,7 @@ async function github(ctx, mode) {
   location.assign(url.href);
 }
 function showRecovery(ctx, container, codes) {
-  const section = ctx.el('section', 'security-section recovery-codes'); section.id = 'two-factor-recovery-codes';
+  const section = ctx.el('section', 'pg-settings-card security-section recovery-codes'); section.id = 'two-factor-recovery-codes';
   section.append(ctx.el('h3', '', '保存恢复码'), ctx.el('p', 'muted', '恢复码仅显示这一次，每个只能使用一次。请保存到安全的位置。'));
   for (const code of codes) section.append(ctx.el('code', '', code));
   section.append(ctx.makeButton('复制全部恢复码', 'secondary', () => ctx.copyText(codes.join('\n')))); container.append(section);
@@ -30,7 +30,7 @@ export async function renderConnections(ctx, body, version) {
   const actor = ctx.state.user?.id; body.replaceChildren(ctx.el('div', 'loading', '正在读取关联账号…'));
   const connections = await ctx.api('/api/account/connections', { signal: ctx.state.routeController?.signal });
   if (!active(ctx, body, version, actor)) return;
-  body.replaceChildren(); const section = ctx.el('section', 'connections-card account-settings-form'); section.id = 'github-connection';
+  body.replaceChildren(); const section = ctx.el('section', 'pg-settings-card connections-card account-settings-form'); section.id = 'github-connection';
   section.append(ctx.el('h2', '', 'GitHub 登录'));
   const info = connections.github || {}; const status = ctx.el('p', 'connection-status'); status.id = 'github-connection-status';
   status.textContent = info.connected ? `已关联 GitHub：${info.login}` : !info.enabled ? 'GitHub 登录当前未启用。' : !info.configured ? 'GitHub 登录尚未配置，请联系站点管理员。' : '尚未关联 GitHub。'; section.append(status);
@@ -49,7 +49,8 @@ export async function renderConnections(ctx, body, version) {
     const password = field(ctx, form, '新密码', 'password', { type: 'password', autocomplete: 'new-password' }); password.minLength = 12;
     const confirm = field(ctx, form, '重复新密码', 'password_confirm', { type: 'password', autocomplete: 'new-password' }); confirm.minLength = 12;
     for (const input of [password, confirm]) input.addEventListener('input', () => confirm.setCustomValidity(''));
-    const error = errorBox(ctx, form); submit(ctx, form, '设置本站密码', 'local-password-set'); body.append(form);
+    const error = errorBox(ctx, form); submit(ctx, form, '设置本站密码', 'local-password-set');
+    const card = ctx.el('section', 'pg-settings-card'); card.append(form); body.append(card);
     form.addEventListener('submit', async (event) => {
       event.preventDefault(); confirm.setCustomValidity(confirm.value === password.value ? '' : '两次输入的新密码不一致');
       if (!form.reportValidity() || !active(ctx, body, version, actor)) return;
@@ -60,7 +61,8 @@ export async function renderConnections(ctx, body, version) {
     });
   } else if (info.connected) {
     const form = formFrame(ctx, 'github-disconnect-form'); form.append(ctx.el('h3', '', '取消 GitHub 关联'), ctx.el('p', 'muted', '取消后仍可使用本站密码登录。'));
-    const password = field(ctx, form, '当前本站密码', 'current_password', { type: 'password', autocomplete: 'current-password' }); const error = errorBox(ctx, form); const button = submit(ctx, form, '取消关联', 'github-disconnect'); button.className = 'button danger'; body.append(form);
+    const password = field(ctx, form, '当前本站密码', 'current_password', { type: 'password', autocomplete: 'current-password' }); const error = errorBox(ctx, form); const button = submit(ctx, form, '取消关联', 'github-disconnect'); button.className = 'button danger';
+    const card = ctx.el('section', 'pg-settings-card'); card.append(form); body.append(card);
     form.addEventListener('submit', async (event) => {
       event.preventDefault(); if (!form.reportValidity() || !active(ctx, body, version, actor)) return; error.hidden = true; ctx.setBusy(form, true);
       try { await ctx.api('/api/account/connections/github', { method: 'DELETE', body: { current_password: password.value } }); if (!active(ctx, body, version, actor)) return; ctx.notify('GitHub 关联已取消'); await renderConnections(ctx, body, version); }
@@ -73,7 +75,7 @@ export async function renderSecurity(ctx, body, version) {
   const actor = ctx.state.user?.id; body.replaceChildren(ctx.el('div', 'loading', '正在读取安全设置…'));
   const [status, connections] = await Promise.all([ctx.api('/api/account/two-factor', { signal: ctx.state.routeController?.signal }), ctx.api('/api/account/connections', { signal: ctx.state.routeController?.signal })]);
   if (!active(ctx, body, version, actor)) return;
-  body.replaceChildren(); const section = ctx.el('section', 'security-settings-form'); section.id = 'two-factor-settings'; section.dataset.enabled = String(status.enabled);
+  body.replaceChildren(); const section = ctx.el('section', 'pg-settings-card security-settings-form'); section.id = 'two-factor-settings'; section.dataset.enabled = String(status.enabled);
   section.append(ctx.el('h2', '', '验证器双重验证'));
   const message = ctx.el('p', 'security-status', status.enabled ? `已启用验证器；剩余 ${status.recovery_codes_remaining} 个恢复码。` : '尚未启用。启用后，密码和 GitHub 登录都需要再输入验证器代码。'); message.id = 'two-factor-status'; section.append(message); body.append(section);
   if (!connections.has_password) { section.append(ctx.el('p', 'notice', '请先设置本站密码，再配置验证器。'), ctx.routeLink('前往关联账号设置', '/settings/connections', 'button secondary')); return; }

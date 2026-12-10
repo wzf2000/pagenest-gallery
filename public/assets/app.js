@@ -11,6 +11,7 @@ import { createJustifiedGrid, targetRowHeightForViewport } from './ui/justified-
 import { createCommandPalette } from './ui/command-palette.js';
 import { createLightboxViewer } from './ui/lightbox-viewer.js';
 import { createUploadFlow } from './ui/upload-flow.js';
+import { renderTwoColumnShell, attachDirtySaveBar } from './ui/settings-shell.js';
 
 const requestCache = createRequestCache();
 const routeScroll = new Map();
@@ -36,7 +37,8 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const el = (tag, className = '', text = '') => {
   const node = document.createElement(tag);
   if (className) node.className = className;
-  if (text !== '') node.textContent = String(text);
+  if (text instanceof Node) node.append(text);
+  else if (text !== '' && text !== null && text !== undefined) node.textContent = String(text);
   return node;
 };
 const bytes = (value) => {
@@ -162,6 +164,7 @@ function svgIcon(name) {
     copy: ['M9 9h11v11H9z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'],
     check: ['M20 6 9 17l-5-5'],
     search: ['M21 21l-5-5', 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0'],
+    lock: ['M7 11V7a5 5 0 0 1 10 0v4', 'M5 11h14v10H5z'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [key, value] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(key, value);
@@ -760,37 +763,46 @@ async function copyText(text, { button = null, manageButtonFeedback = true, show
   return false;
 }
 
-async function openKeys() {
-  if (!state.features.api_keys) return;
-  if (!state.user) { openAuth(); return; }
-  const dialog = $('#keys-dialog');
-  dialogFrame(dialog, 'API 密钥', `<p class="muted">为不同工具分别创建密钥。密钥只展示一次，撤销后立即失效。</p>
-    <form id="key-form"><div class="field"><label for="key-name">密钥名称</label><input id="key-name" name="name" required maxlength="80" placeholder="例如：ShareX / 本地脚本"></div><div class="error-box" data-error hidden></div><div class="form-actions"><button class="button primary" type="submit">创建密钥</button></div></form>
+function mountApiKeysPanel(panel) {
+  if (!panel) return;
+  panel.innerHTML = `<p class="muted">为不同工具分别创建密钥。密钥只展示一次，撤销后立即失效。</p>
+    <form id="key-form" class="pg-inline-key-form"><div class="field"><label for="key-name">密钥名称</label><input id="key-name" name="name" required maxlength="80" placeholder="例如：ShareX / 本地脚本"></div><div class="error-box" data-error hidden></div><div class="form-actions"><button class="button primary" type="submit">创建密钥</button></div></form>
     <div id="key-secret"></div><div id="key-list" class="key-list"></div>
-    <div class="notice">${state.features.api_v1 ? '兼容上传入口：POST /api/1/upload，支持 multipart 文件或 Base64 source，使用 X-API-Key 或 key 凭据；format=json、txt 或 redirect。不支持远程 URL 来源。' : '使用 Authorization: Bearer 密钥 调用 /api/images。兼容上传 API v1 模块当前已关闭。'}</div>`);
-  $('h2', dialog).id = 'keys-title'; showDialog(dialog);
-  const form = $('#key-form');
+    <div class="notice">${state.features.api_v1 ? '兼容上传入口：POST /api/1/upload，支持 multipart 文件或 Base64 source，使用 X-API-Key 或 key 凭据；format=json、txt 或 redirect。不支持远程 URL 来源。' : '使用 Authorization: Bearer 密钥 调用 /api/images。兼容上传 API v1 模块当前已关闭。'}</div>`;
+  const form = $('#key-form', panel);
   form.addEventListener('submit', async (event) => {
     event.preventDefault(); setBusy(form, true); $('[data-error]', form).hidden = true;
     try {
       const data = await api('/api/keys', { method: 'POST', body: Object.fromEntries(new FormData(form)) });
-      const secret = $('#key-secret'); secret.replaceChildren(); const box = el('div', 'success-box'); box.append(el('strong', '', '请立即保存，此密钥不会再次展示。'), el('code', 'secret-output', data.key), makeButton('复制密钥', 'secondary small', () => copyText(data.key))); secret.append(box);
-      form.reset(); await loadKeys(); notify('密钥已创建');
+      const secret = $('#key-secret', panel); secret.replaceChildren();
+      const box = el('div', 'success-box');
+      box.append(el('strong', '', '请立即保存，此密钥不会再次展示。'), el('code', 'secret-output', data.key), makeButton('复制密钥', 'secondary small', () => copyText(data.key)));
+      secret.append(box); form.reset(); await loadKeys(panel); notify('密钥已创建');
     } catch (error) { errorArea(form, error); }
     finally { setBusy(form, false); }
-  }); await loadKeys();
+  });
+  loadKeys(panel);
 }
 
-async function loadKeys() {
-  const list = $('#key-list'); if (!list) return;
+async function openKeys() {
+  if (!state.features.api_keys) return;
+  if (!state.user) { openAuth(); return; }
+  const dialog = $('#keys-dialog');
+  dialogFrame(dialog, 'API 密钥', '<div data-keys-mount></div>');
+  $('h2', dialog).id = 'keys-title'; showDialog(dialog);
+  mountApiKeysPanel($('[data-keys-mount]', dialog));
+}
+
+async function loadKeys(scope = document) {
+  const list = $('#key-list', scope); if (!list) return;
   try {
     const { items } = await api('/api/keys'); list.replaceChildren(el('h3', '', '现有密钥'));
     if (!items.length) { list.append(el('p', 'muted', '尚未创建任何密钥。')); return; }
     items.forEach((key) => {
-      const row = el('div', 'key-item'); const copy = el('div'); copy.append(el('strong', '', key.name), el('span', 'muted', dateText(key.created_at)));
+      const row = el('div', 'key-item'); const copy = el('div', 'key-item-meta'); copy.append(el('strong', '', key.name), el('span', 'muted', dateText(key.created_at)));
       row.append(copy, makeButton('撤销', 'danger small', async () => {
         if (!confirm('确定撤销此密钥？使用此密钥的工具将无法继续上传。')) return;
-        try { await api(`/api/keys/${key.id}`, { method: 'DELETE', body: {} }); $('#key-secret').replaceChildren(); await loadKeys(); notify('密钥已撤销'); }
+        try { await api(`/api/keys/${key.id}`, { method: 'DELETE', body: {} }); $('#key-secret', scope)?.replaceChildren(); await loadKeys(scope); notify('密钥已撤销'); }
         catch (error) { notify(error.message, 'error'); }
       })); list.append(row);
     });
@@ -826,6 +838,7 @@ function pageHeading(title, description) {
 function siteTitle(title) { document.title = title ? `${title} - ${state.site.name}` : state.site.name; }
 function updateAccount() {
   preferences.setShellHint(state.user ? 'workspace' : 'showcase');
+  document.body.classList.toggle('pg-private-guest', Boolean(state.site?.private && !state.user));
   $('#site-name') && ($('#site-name').textContent = state.site.name);
   $('#sidebar-site-name') && ($('#sidebar-site-name').textContent = state.site.name);
   applyBrandImages();
@@ -1002,8 +1015,10 @@ async function renderRouteContent() {
   if (state.site.consent?.enabled === true && state.site.consent.accepted !== true && !consentExempt) {
     navigate('/consent?next=' + encodeURIComponent(safeReturnPath(path + location.search)), { replace: true }); return;
   }
+  document.body.classList.toggle('pg-private-guest', Boolean(state.site?.private && !state.user));
   document.body.classList.toggle('page-auth', Boolean(authMode || accountMailMode) || path === '/account/two-factor'); document.body.classList.toggle('page-upload', path === '/upload');
   document.body.classList.toggle('page-viewer', path.startsWith('/image/'));
+  document.body.classList.remove('page-album-showcase');
   $('#view').className = '';
   state.album = null;
   shellNav.sync();
@@ -1022,7 +1037,9 @@ async function renderRouteContent() {
   if (album) {
     if (!state.features.albums) { renderDisabled('相册功能已关闭'); return; }
     const result = await api(`/api/albums/${album[1]}`, { signal: state.routeController.signal });
-    if (version !== state.routeVersion) return; state.album = result.album; shellNav.updateActive();
+    if (version !== state.routeVersion) return; state.album = result.album;
+    document.body.classList.toggle('page-album-showcase', !result.album.owned);
+    shellNav.sync();
     if (result.album.locked) { renderAlbumUnlock(result.album, version); return; }
     await renderGallery(version, { album: result.album }); return;
   }
@@ -1049,15 +1066,28 @@ async function renderRouteContent() {
     }
     const { mountManagement } = await import('./management-ui.js'); if (version !== state.routeVersion) return;
     siteTitle('内容管理'); await mountManagement(uiContext(), $('#view'), path);
-    if (version === state.routeVersion) augmentManagementNavigation(path);
-    if (path === '/manage/settings' && state.user?.role === 'admin' && version === state.routeVersion) { const { mountAdminFree } = await import('./admin-free-ui.js'); if (version === state.routeVersion) await mountAdminFree(uiContext(), $('#view')); } return;
+    if (path === '/manage/settings' && state.user?.role === 'admin' && version === state.routeVersion) { const { mountAdminFree } = await import('./admin-free-ui.js'); if (version === state.routeVersion) await mountAdminFree(uiContext(), $('#management-content') || $('#view')); } return;
   }
   const page = path.match(/^\/page\/([A-Za-z0-9_-]+)$/); if (page) { await renderPublicPage(page[1], version); return; }
   if (path === '/explore/tags' || path === '/explore/categories') { await renderTaxonomyIndex(path.endsWith('/tags') ? 'tags' : 'categories', version); return; }
   if (path === '/explore/albums') { await renderAlbumsPage(version, false); return; }
   if (['/api-v1', '/settings/api'].includes(path)) { renderApiPage(); return; }
   if (path === '/plugin') { await renderPluginPage(version); return; }
-  if (['/modules', '/settings/modules'].includes(path)) { renderModules(); const box = el('div', 'content-width settings-content'); box.append(...$('#view').childNodes); $('#view').append(box); siteTitle('功能模块'); return; }
+  if (['/modules', '/settings/modules'].includes(path)) {
+    renderModules();
+    const nodes = [...$('#view').childNodes];
+    if (path === '/settings/modules' && state.user) {
+      const card = el('section', 'pg-settings-card pg-settings-card-wide');
+      card.append(...nodes);
+      settingsFrame('modules').append(card);
+    } else {
+      const box = el('div', 'content-width settings-content');
+      box.append(...nodes);
+      $('#view').append(box);
+    }
+    siteTitle('功能模块');
+    return;
+  }
   if (path === '/') {
     const mode = state.site.home_mode;
     if (mode === 'upload') { await renderUploadPage(); return; }
@@ -1129,16 +1159,37 @@ async function renderUserPage(username, albums, version) {
   else await renderGallery(version, { append: true, profile: user });
 }
 function settingsFrame(mode) {
-  const bar = el('div', 'top-sub-bar'); const header = el('div', 'content-width listing-header settings-header');
-  header.append(el('h1', '', '设置'));
-  const tabs = el('nav', 'listing-tabs settings-tabs'); tabs.setAttribute('aria-label', '账户设置');
-  const pages = [['profile', '个人资料', '/settings/profile'], ['password', '密码', '/settings/password'], ['media', '展示与上传', '/settings/media']];
-  if (state.features.github_login) pages.push(['connections', '关联账户', '/settings/connections']);
-  if (state.features.two_factor) pages.push(['security', '安全', '/settings/security']);
-  if (state.features.api_keys) pages.push(['api', 'API 密钥', '/settings/api']);
-  for (const [key, text, path] of pages) { const link = routeLink(text, path, mode === key ? 'active' : ''); if (mode === key) link.setAttribute('aria-current', 'page'); tabs.append(link); }
-  header.append(tabs); if (state.user) header.append(routeLink('返回个人主页', profilePath(state.user.username), 'settings-return'));
-  bar.append(header); const body = el('section', 'content-width account-settings-content'); $('#view').replaceChildren(bar, body); return body;
+  const prefItems = [
+    { id: 'media', label: '展示与上传', path: '/settings/media', icon: 'sliders' },
+  ];
+  if (state.features.github_login) prefItems.push({ id: 'connections', label: '关联账户', path: '/settings/connections', icon: 'link' });
+  if (state.features.two_factor) prefItems.push({ id: 'security', label: '安全', path: '/settings/security', icon: 'shield' });
+  if (state.features.api_keys) prefItems.push({ id: 'api', label: 'API 密钥', path: '/settings/api', icon: 'code' });
+  prefItems.push({ id: 'modules', label: '功能模块', path: '/settings/modules', icon: 'grid' });
+  const { main } = renderTwoColumnShell(uiContext(), $('#view'), {
+    kind: 'account',
+    mode,
+    title: '设置',
+    subtitle: '管理个人资料、登录安全、展示偏好与开发者密钥。',
+    groups: [
+      {
+        label: '账户',
+        items: [
+          { id: 'profile', label: '个人资料', path: '/settings/profile', icon: 'user' },
+          { id: 'password', label: '密码', path: '/settings/password', icon: 'lock' },
+        ],
+      },
+      {
+        label: '偏好与扩展',
+        items: prefItems,
+      },
+    ],
+    returnLink: state.user ? { label: '返回个人主页', path: profilePath(state.user.username) } : null,
+    contentId: 'account-settings-content',
+    navLabel: '账户设置',
+  });
+  main.classList.add('account-settings-content');
+  return main;
 }
 async function renderAccountSettings(mode, version) {
   if (!state.features.accounts) { renderDisabled('账号功能已关闭'); return; }
@@ -1147,44 +1198,71 @@ async function renderAccountSettings(mode, version) {
   if (mode === 'profile') {
     body.append(el('div', 'loading', '正在读取个人资料…'));
     const { profile } = await api('/api/account/profile', { signal: state.routeController.signal }); if (version !== state.routeVersion) return;
-    body.innerHTML = `<form id="profile-form" class="account-settings-form">
-      <div class="settings-identity"><span class="profile-avatar settings-avatar" aria-hidden="true"></span><div><strong id="settings-username"></strong><p class="muted" id="settings-email"></p><p class="muted form-hint">可在下方修改用户名和登录邮箱。</p></div></div>
-      <div class="field"><label for="profile-display-name">显示名称</label><input id="profile-display-name" name="display_name" maxlength="80" autocomplete="name" placeholder="留空则显示用户名"><span class="muted form-hint">显示在个人主页和图片作者处。</span></div>
-      <div class="field"><label for="profile-website">个人网站</label><input id="profile-website" name="website" type="url" maxlength="2048" placeholder="https://example.com" autocomplete="url"></div>
-      <div class="field"><label for="profile-bio">简介</label><textarea id="profile-bio" name="bio" rows="4" maxlength="1000" placeholder="简单介绍一下自己"></textarea></div>
-      <div class="error-box" data-error role="alert" hidden></div>
-      <div class="settings-save-bar"><button class="button primary" id="profile-save" type="submit">保存修改</button></div>
-    </form>`;
-    const form = $('#profile-form', body); $('#settings-username', form).textContent = '@' + profile.username; $('#settings-email', form).textContent = profile.email;
+    const card = el('section', 'pg-settings-card');
+    card.innerHTML = `<div class="pg-settings-card-head"><h2>公开资料与简介</h2><p class="muted">设置显示名称、个人网站与简介信息。</p></div>
+      <form id="profile-form" class="account-settings-form">
+        <div class="settings-identity"><span class="profile-avatar settings-avatar" aria-hidden="true"></span><div><strong id="settings-username"></strong><p class="muted" id="settings-email"></p><p class="muted form-hint">可在下方修改用户名和登录邮箱。</p></div></div>
+        <div class="field"><label for="profile-display-name">显示名称</label><input id="profile-display-name" name="display_name" maxlength="80" autocomplete="name" placeholder="留空则显示用户名"><span class="muted form-hint">显示在个人主页和图片作者处。</span></div>
+        <div class="field"><label for="profile-website">个人网站</label><input id="profile-website" name="website" type="url" maxlength="2048" placeholder="https://example.com" autocomplete="url"></div>
+        <div class="field"><label for="profile-bio">简介</label><textarea id="profile-bio" name="bio" rows="4" maxlength="1000" placeholder="简单介绍一下自己"></textarea></div>
+        <div class="error-box" data-error role="alert" hidden></div>
+        <button class="button primary" id="profile-save" type="submit">保存修改</button>
+      </form>`;
+    body.replaceChildren(card);
+    const form = $('#profile-form', card); $('#settings-username', form).textContent = '@' + profile.username; $('#settings-email', form).textContent = profile.email;
     $('.settings-avatar', form).replaceChildren(avatarNode(profile, 'settings-avatar-content'));
     for (const key of ['display_name', 'website', 'bio']) form.elements.namedItem(key).value = profile[key] || '';
+    const dirtyBar = attachDirtySaveBar(form, {
+      ctx: uiContext(),
+      label: '保存修改',
+      cleanText: '个人资料已保存',
+      existingSubmit: $('#profile-save', form),
+    });
     form.addEventListener('submit', async (event) => {
       event.preventDefault(); if (!form.reportValidity() || state.user?.id !== actor) return;
-      setBusy(form, true); $('[data-error]', form).hidden = true;
+      setBusy(form, true); dirtyBar?.setBusy(true); $('[data-error]', form).hidden = true;
       try {
         const payload = Object.fromEntries(new FormData(form));
         const result = await api('/api/account/profile', { method: 'PATCH', body: payload });
         if (state.user?.id !== actor) return; if (result.user) state.user = result.user; updateAccount();
-        if (form.isConnected) { $('.settings-avatar', form).replaceChildren(avatarNode(state.user, 'settings-avatar-content')); notify('个人资料已保存'); }
+        if (form.isConnected) {
+          $('.settings-avatar', form).replaceChildren(avatarNode(state.user, 'settings-avatar-content'));
+          dirtyBar?.markClean(true);
+          notify('个人资料已保存');
+        }
       } catch (error) { if (form.isConnected) errorArea(form, error); }
-      finally { if (form.isConnected) setBusy(form, false); }
+      finally {
+        if (form.isConnected) {
+          setBusy(form, false);
+          dirtyBar?.setBusy(false);
+          dirtyBar?.refresh();
+        }
+      }
     });
     mountAccountIdentity({ ...uiContext(), onIdentityUpdate: result => { if (state.user?.id !== actor || !form.isConnected) return; $('#settings-username', form).textContent = '@' + (result.profile?.username || state.user.username); $('#settings-email', form).textContent = result.profile?.email || profile.email; } }, body, profile, version).catch(error => { if (version === state.routeVersion && error.name !== 'AbortError') notify(error.message, 'error'); });
-    if (state.features.tags) { const { mountEntityTags } = await import('./search-ui.js'); if (version === state.routeVersion) await mountEntityTags(uiContext(), body, 'account', actor); }
+    if (state.features.tags) {
+      const tagsCard = el('section', 'pg-settings-card');
+      tagsCard.append(el('h2', '', '个人标签'));
+      const tagsBody = el('div'); tagsCard.append(tagsBody); body.append(tagsCard);
+      const { mountEntityTags } = await import('./search-ui.js');
+      if (version === state.routeVersion) await mountEntityTags(uiContext(), tagsBody, 'account', actor);
+    }
     if (state.features.profile_media) mountProfileMedia({ ...uiContext(), onUpdate: (result) => { if (state.user?.id !== actor) return; if (result.user) state.user = result.user; updateAccount(); $('.settings-avatar', form)?.replaceChildren(avatarNode(result.profile || state.user, 'settings-avatar-content')); } }, body, profile);
     return;
   }
-  body.innerHTML = `<form id="password-form" class="account-settings-form">
-    <p class="settings-intro muted">修改后，其他浏览器中的登录会话会退出，当前浏览器继续保持登录。</p>
-    <div class="field"><label for="current-password">当前密码</label><input id="current-password" name="current_password" type="password" autocomplete="current-password" required maxlength="1024"></div>
-    <div class="field"><label for="new-password">新密码</label><input id="new-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="1024"><span class="muted form-hint">至少 12 个字符。</span></div>
-    <div class="field"><label for="confirm-password">重复新密码</label><input id="confirm-password" name="password_confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="1024"></div>
-    <label class="settings-checkbox"><input id="password-revoke-keys" name="revoke_keys" type="checkbox">同时撤销全部 API 密钥</label>
-    <p class="muted form-hint">勾选后，使用旧密钥的上传工具需要重新配置。</p>
-    <div class="error-box" data-error role="alert" hidden></div><div class="success-box" id="password-success" role="status" hidden></div>
-    <div class="settings-save-bar"><button class="button primary" id="password-save" type="submit">修改密码</button></div>
-  </form>`;
-  const form = $('#password-form', body); const confirm = $('#confirm-password', form);
+  const card = el('section', 'pg-settings-card');
+  card.innerHTML = `<div class="pg-settings-card-head"><h2>修改密码</h2><p class="muted">修改后，其他浏览器中的登录会话会退出，当前浏览器继续保持登录。</p></div>
+    <form id="password-form" class="account-settings-form">
+      <div class="field"><label for="current-password">当前密码</label><input id="current-password" name="current_password" type="password" autocomplete="current-password" required maxlength="1024"></div>
+      <div class="field"><label for="new-password">新密码</label><input id="new-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="1024"><span class="muted form-hint">至少 12 个字符。</span></div>
+      <div class="field"><label for="confirm-password">重复新密码</label><input id="confirm-password" name="password_confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="1024"></div>
+      <label class="settings-checkbox"><input id="password-revoke-keys" name="revoke_keys" type="checkbox">同时撤销全部 API 密钥</label>
+      <p class="muted form-hint">勾选后，使用旧密钥的上传工具需要重新配置。</p>
+      <div class="error-box" data-error role="alert" hidden></div><div class="success-box" id="password-success" role="status" hidden></div>
+      <div class="settings-save-bar"><button class="button primary" id="password-save" type="submit">修改密码</button></div>
+    </form>`;
+  body.replaceChildren(card);
+  const form = $('#password-form', card); const confirm = $('#confirm-password', form);
   for (const input of [$('#new-password', form), confirm]) input.addEventListener('input', () => confirm.setCustomValidity(''));
   if (!state.features.api_keys) { $('.settings-checkbox', form).hidden = true; $('.settings-checkbox', form).nextElementSibling.hidden = true; }
   form.addEventListener('submit', async (event) => {
@@ -1219,13 +1297,17 @@ function applyGridMode(mode) {
   }
 }
 function listingBar(title, { mine = false, album = null, albums = false, search = false, profile = null } = {}) {
-  const bar = el('div', 'top-sub-bar'); const header = el('div', 'content-width listing-header');
-  const heading = el('h1', 'listing-title', title); heading.title = title; header.append(heading);
+  const showcaseAlbum = Boolean(album && !album.owned);
+  const bar = el('div', showcaseAlbum ? 'top-sub-bar is-album-showcase' : 'top-sub-bar');
+  const header = el('div', 'content-width listing-header');
+  const heading = el(album ? 'h2' : 'h1', showcaseAlbum ? 'listing-title album-showcase-count' : 'listing-title', title);
+  heading.title = title; header.append(heading);
   const tabs = el('nav', 'listing-tabs'); tabs.setAttribute('aria-label', '内容分类');
   const pictures = routeLink(t('图片'), profile ? profilePath(profile.username) : mine ? '/mine' : '/explore/recent', !albums ? 'active' : '');
   const collections = routeLink(t('相册'), profile ? profilePath(profile.username, true) : mine ? '/albums' : '/explore/albums', albums ? 'active' : '');
-  if (!album && !search) { tabs.append(pictures); if (state.features.albums) tabs.append(collections); } else tabs.append(el('span', 'active', search ? '搜索结果' : '图片'));
-  header.append(tabs);
+  if (!album && !search) { tabs.append(pictures); if (state.features.albums) tabs.append(collections); }
+  else if (!showcaseAlbum) tabs.append(el('span', 'active', search ? '搜索结果' : '图片'));
+  if (!showcaseAlbum) header.append(tabs);
   const tools = el('div', 'listing-tools'); const sort = el('select', 'sort-select'); sort.id = 'gallery-sort'; sort.setAttribute('aria-label', '排序');
   for (const [value, label] of [['recent', '最新'], ['oldest', '最早'], ['name', '名称'], ['largest', '大小']]) { const option = el('option', '', label); option.value = value; sort.append(option); }
   sort.value = state.sort; sort.addEventListener('change', () => navigate(listingURL({ sort: sort.value, page: 1 })));
@@ -1410,24 +1492,93 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   const view = $('#view'); if (!append) view.replaceChildren();
   const title = album ? album.title : taxonomy ? taxonomy.name : profile ? '图片' : mine ? state.user.username : search ? '搜索' : '最新'; siteTitle(profile ? userLabel(profile) : title);
   if (album) {
-    const heading = el('section', 'content-width album-page-header'); const actions = el('div', 'album-actions');
-    const owner = el('div', 'album-owner'); owner.append(el('span', 'account-avatar', album.owned ? state.user.username.slice(0, 1).toUpperCase() : '▧'), el('span', '', album.owned ? state.user.username : '相册'));
-    if (album.owned) { actions.append(makeButton(t('编辑'), 'secondary small', () => openAlbumForm(album)), makeButton('创建子相册', 'secondary small', () => openAlbumForm(null, { parentId: album.id }))); if (canUpload()) actions.append(makeButton(t('上传'), 'primary small', () => openUpload())); }
-    actions.append(makeButton(t('分享'), 'secondary small', () => copyText(location.href))); const first = el('div', 'album-owner-row'); first.append(owner, actions); heading.append(first, el('h1', '', album.title));
-    heading.append(el('div', 'album-details', `${album.image_count} 张图片 · ${albumPrivacyLabel(album)} · ${dateText(album.created_at)}`));
-    if (album.breadcrumbs?.length) { const breadcrumbs = el('nav', 'album-breadcrumbs'); breadcrumbs.setAttribute('aria-label', '相册路径'); for (const [index, parent] of album.breadcrumbs.entries()) { if (index) breadcrumbs.append(document.createTextNode(' / ')); breadcrumbs.append(routeLink(parent.title, '/album/' + parent.id)); } heading.prepend(breadcrumbs); }
-    if (album.description) heading.append(el('p', 'album-description', album.description));
-    if (album.password_protected) heading.append(el('p', 'muted form-hint', '此相册已设置访问密码。'));
-    if (album.children?.length) { const children = el('nav', 'album-children'); children.setAttribute('aria-label', '子相册'); children.append(el('strong', '', '子相册')); for (const child of album.children) children.append(routeLink(child.title, '/album/' + child.id, 'button secondary small')); heading.append(children); }
-    view.append(heading);
+    const showcaseAlbum = !album.owned;
+    const heading = el('section', 'album-page-header');
+    const heroInner = el('div', 'album-hero-inner' + (album.cover_url ? ' has-cover' : ''));
+    const heroCopy = el('div', 'album-hero-copy');
+    const breadcrumbParents = Array.isArray(album.breadcrumbs)
+      ? album.breadcrumbs.filter((crumb) => crumb && crumb.id !== album.id)
+      : [];
+    if (breadcrumbParents.length) {
+      const breadcrumbs = el('nav', 'album-breadcrumbs');
+      breadcrumbs.setAttribute('aria-label', '相册路径');
+      const list = el('ol', 'album-breadcrumb-list');
+      for (const parent of breadcrumbParents) {
+        const item = el('li');
+        item.append(routeLink(parent.title, '/album/' + parent.id));
+        list.append(item);
+      }
+      const current = el('li');
+      current.append(el('span', 'album-breadcrumb-current', album.title));
+      current.setAttribute('aria-current', 'page');
+      list.append(current);
+      breadcrumbs.append(list);
+      heroCopy.append(breadcrumbs);
+    }
+    const actions = el('div', 'album-actions');
+    const owner = el('div', 'album-owner');
+    if (album.owned) {
+      owner.append(avatarNode(state.user, 'account-avatar'), el('span', '', userLabel(state.user)));
+      actions.append(makeButton(t('编辑'), 'secondary small', () => openAlbumForm(album)), makeButton('创建子相册', 'secondary small', () => openAlbumForm(null, { parentId: album.id })));
+      if (canUpload()) actions.append(makeButton(t('上传'), 'primary small', () => openUpload()));
+    } else {
+      const eyebrow = el('span', 'album-showcase-eyebrow');
+      eyebrow.append(svgIcon('image'), el('span', '', album.visibility === 'unlisted' || album.effective_visibility === 'unlisted' ? '分享相册' : '公开相册'));
+      owner.append(eyebrow);
+    }
+    actions.append(makeButton(t('分享'), 'secondary small', () => copyText(location.href)));
+    const first = el('div', 'album-owner-row'); first.append(owner, actions);
+    const details = el('div', 'album-details');
+    const statPill = el('span', 'album-stat-pill');
+    statPill.append(svgIcon('image'), el('span', '', `${album.image_count} 张图片`));
+    const sep1 = el('span', 'album-meta-sep', '·'); sep1.setAttribute('aria-hidden', 'true');
+    const sep2 = el('span', 'album-meta-sep', '·'); sep2.setAttribute('aria-hidden', 'true');
+    details.append(statPill, sep1, el('span', 'album-meta-privacy', albumPrivacyLabel(album)), sep2, el('span', '', dateText(album.created_at)));
+    if (album.password_protected) {
+      const sep3 = el('span', 'album-meta-sep', '·'); sep3.setAttribute('aria-hidden', 'true');
+      details.append(sep3, el('span', 'album-meta-lock', '受密码保护'));
+    }
+    heroCopy.append(first, el('h1', '', album.title), details);
+    if (album.description) heroCopy.append(el('p', 'album-description', album.description));
+    if (album.children?.length) {
+      const children = el('nav', 'album-children'); children.setAttribute('aria-label', '子相册');
+      children.append(el('strong', '', '子相册'));
+      for (const child of album.children) {
+        const childLink = routeLink('', '/album/' + child.id, 'button secondary small');
+        childLink.append(svgIcon('folder'), document.createTextNode(child.title));
+        children.append(childLink);
+      }
+      heroCopy.append(children);
+    }
     if (state.features.tags) {
       const tags = el('div', 'entity-tags-slot');
       const mountTags = () => import('./search-ui.js').then(({ mountEntityTags }) => { if (version === state.routeVersion && tags.isConnected) return mountEntityTags(uiContext(), tags, 'album', album.id); }).catch(() => {});
       if (album.owned) {
-        const editor = el('details', 'album-tag-editor'); editor.append(el('summary', '', '编辑相册标签'), tags); heading.append(editor);
+        const editor = el('details', 'album-tag-editor'); editor.append(el('summary', '', '编辑相册标签'), tags); heroCopy.append(editor);
         let mounted = false; editor.addEventListener('toggle', () => { if (editor.open && !mounted) { mounted = true; mountTags(); } });
-      } else { heading.append(tags); mountTags(); }
+      } else if (!showcaseAlbum) {
+        heroCopy.append(tags); mountTags();
+      } else {
+        heroCopy.append(tags); mountTags();
+      }
     }
+    heroInner.append(heroCopy);
+    if (album.cover_url) {
+      const heroMedia = el('div', 'album-hero-media');
+      const coverFrame = el('div', 'album-cover-frame album-hero-cover');
+      const coverImg = el('img');
+      coverImg.src = album.cover_url;
+      coverImg.alt = album.title || '相册封面';
+      coverImg.decoding = 'async';
+      if (album.cover_width && album.cover_height) { coverImg.width = album.cover_width; coverImg.height = album.cover_height; }
+      if (album.cover_sensitive_blurred) coverImg.classList.add('sensitive-thumbnail');
+      coverFrame.append(coverImg);
+      mountPreviewRecovery(coverImg, coverFrame);
+      heroMedia.append(coverFrame);
+      heroInner.append(heroMedia);
+    }
+    heading.append(heroInner);
+    view.append(heading);
   }
   const listing = listingBar(title, { mine, album, search: search || Boolean(taxonomy), profile }); view.append(listing.bar);
   const content = el('div', 'content-width listing-content'); const grid = el('div', 'image-grid'); grid.id = 'listing-grid'; grid.dataset.view = state.listingView;
@@ -1438,7 +1589,8 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   const result = snapshot?.result || await api(`/api/images?${params}`, { signal: state.routeController.signal }); if (version !== state.routeVersion) return;
   if (!snapshot) rememberListing(snapshotKey, result);
   setGalleryContext(params, result); grid.replaceChildren(); grid.removeAttribute('aria-busy');
-  listing.title.textContent = `${title} (${result.total})`; listing.title.title = listing.title.textContent;
+  listing.title.textContent = album && !album.owned ? `共 ${result.total} 张图片` : `${title} (${result.total})`;
+  listing.title.title = `${title} (${result.total})`;
   if (!result.items.length) { const empty = emptyState(state.query ? '没有找到匹配的图片' : '这里还没有图片', state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
   fillGrid(grid, result.items);
   if (result.items.some((item) => item.owned)) {
@@ -1522,12 +1674,39 @@ async function deleteImage(image) {
   try { await api('/api/images/' + image.id, { method: 'DELETE', body: token ? { delete_token: token } : {} }); state.deleteTokens.delete(image.id); state.galleryItems = state.galleryItems.filter((item) => item.id !== image.id); navigate(state.imageReturnPath || '/mine'); notify('图片已删除'); } catch (error) { notify(error.message, 'error'); }
 }
 function renderApiPage() {
-  siteTitle('API'); const content = el('section', 'content-width settings-content'); content.append(el('h1', '', 'API v1 上传接口'), el('p', '', '通过独立密钥上传图片，获取图片链接和嵌入代码。'));
-  const endpoint = el('code', 'api-endpoint', new URL('/api/1/upload', location.origin).href); content.append(endpoint, el('p', '', state.features.video_uploads ? '使用 X-API-Key 或 Bearer 凭据，提交 multipart 图片/视频、Base64 或公开图片网址；format 支持 json、txt 和 redirect。' : '使用 X-API-Key 或 Bearer 凭据，提交 multipart source、Base64 或公开图片网址；format 支持 json、txt 和 redirect。'));
+  siteTitle('API');
+  const endpointHref = new URL('/api/1/upload', location.origin).href;
+  const endpointCopy = state.features.video_uploads
+    ? '使用 X-API-Key 或 Bearer 凭据，提交 multipart 图片/视频、Base64 或公开图片网址；format 支持 json、txt 和 redirect。'
+    : '使用 X-API-Key 或 Bearer 凭据，提交 multipart source、Base64 或公开图片网址；format 支持 json、txt 和 redirect。';
+  if (location.pathname.replace(/\/$/, '') === '/settings/api' && state.user) {
+    const main = settingsFrame('api');
+    const docCard = el('section', 'pg-settings-card');
+    docCard.append(el('div', 'pg-settings-card-head'));
+    docCard.firstChild.append(el('h2', '', 'API v1 上传接口'), el('p', 'muted', '通过独立密钥上传图片，获取图片链接和嵌入代码。'));
+    docCard.append(el('code', 'api-endpoint', endpointHref), el('p', 'muted', endpointCopy));
+    if (state.features.api_keys && state.features.api_v1) {
+      const download = el('a', 'button secondary', '下载 ShareX 配置');
+      download.id = 'sharex-config-download'; download.href = '/api/sharex-config'; download.download = 'gallery.sxcu';
+      docCard.append(download, el('p', 'muted form-hint', '导入 ShareX 配置后，将 API_KEY 替换为自己生成的 API 密钥。'));
+    }
+    main.append(docCard);
+    if (state.features.api_keys) {
+      const keysCard = el('section', 'pg-settings-card');
+      const head = el('div', 'pg-settings-card-head');
+      head.append(el('h2', '', 'API 密钥'));
+      const keysMount = el('div', 'api-settings-copy');
+      keysCard.append(head, keysMount);
+      main.append(keysCard);
+      mountApiKeysPanel(keysMount);
+    }
+    return;
+  }
+  const content = el('section', 'content-width settings-content'); content.append(el('h1', '', 'API v1 上传接口'), el('p', '', '通过独立密钥上传图片，获取图片链接和嵌入代码。'));
+  content.append(el('code', 'api-endpoint', endpointHref), el('p', '', endpointCopy));
   if (state.features.api_keys && state.user) content.append(makeButton('管理 API 密钥', 'primary', openKeys)); else if (!state.user) content.append(routeLink('登录以管理密钥', '/login?next=/settings/api', 'button primary'));
   if (state.user && state.features.api_keys && state.features.api_v1) { const download = el('a', 'button secondary', '下载 ShareX 配置'); download.id = 'sharex-config-download'; download.href = '/api/sharex-config'; download.download = 'gallery.sxcu'; content.append(download, el('p', 'muted form-hint', '导入 ShareX 配置后，将 API_KEY 替换为自己生成的 API 密钥。')); }
-  if (location.pathname.replace(/\/$/, '') === '/settings/api' && state.user) { content.className = 'api-settings-copy'; settingsFrame('api').append(content); }
-  else $('#view').replaceChildren(content);
+  $('#view').replaceChildren(content);
 }
 function bindDialogBackdrop(dialog) {
   dialog.addEventListener('click', (event) => { if (event.target !== dialog) return; const box = dialog.getBoundingClientRect(); if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) closeDialog(dialog); });
@@ -1636,26 +1815,47 @@ function applyBrandImages() {
     const target = icon || '/assets/favicon.svg'; if (favicon.getAttribute('href') !== target) favicon.setAttribute('href', target);
   }
 }
-function augmentManagementNavigation(path) {
-  if (state.user?.role !== 'admin') return;
-  const nav = $('.management-tabs'); if (!nav) return;
-  for (const [target, label] of [['/manage/branding', '品牌与水印'], ['/manage/consent', '访问确认'], ['/manage/abuse', '防滥用'], ['/manage/network', '网络访问'], ['/manage/routes', '路径与语言'], ['/manage/display', '横幅与统计']]) {
-    if (!nav.querySelector('a[href="' + target + '"]')) nav.append(routeLink(t(label), target, path === target ? 'active' : ''));
+function managementFrame(mode) {
+  const admin = state.user?.role === 'admin';
+  const contentItems = [
+    { id: 'overview', label: '概览', path: '/manage/overview', icon: 'grid' },
+    { id: 'images', label: '图片', path: '/manage/images', icon: 'image' },
+    { id: 'users', label: '用户', path: '/manage/users', icon: 'users' },
+  ];
+  if (state.features.categories) contentItems.push({ id: 'categories', label: '分类', path: '/manage/categories', icon: 'folder' });
+  if (state.features.tags) contentItems.push({ id: 'tags', label: '标签', path: '/manage/tags', icon: 'tag' });
+  if (state.features.ip_bans) contentItems.push({ id: 'ip-bans', label: 'IP 封禁', path: '/manage/ip-bans', icon: 'ban' });
+  const groups = [{ label: '内容管理', items: contentItems }];
+  if (admin) {
+    const siteItems = [
+      { id: 'settings', label: '设置', path: '/manage/settings', icon: 'sliders' },
+      { id: 'branding', label: '品牌与水印', path: '/manage/branding', icon: 'brand' },
+    ];
+    if (state.features.custom_pages) siteItems.push({ id: 'pages', label: '页面', path: '/manage/pages', icon: 'file', activeWhen: ['pages-editor'] });
+    siteItems.push(
+      { id: 'consent', label: '访问确认', path: '/manage/consent', icon: 'check' },
+      { id: 'abuse', label: '防滥用', path: '/manage/abuse', icon: 'shield' },
+      { id: 'network', label: '网络访问', path: '/manage/network', icon: 'globe' },
+      { id: 'routes', label: '路径与语言', path: '/manage/routes', icon: 'globe' },
+      { id: 'display', label: '横幅与统计', path: '/manage/display', icon: 'activity' },
+    );
+    groups.push({ label: '站点管理', items: siteItems });
   }
-}
-function sharedManagementFrame(mode) {
-  const view = $('#view'); const bar = el('div', 'top-sub-bar'); const header = el('div', 'content-width listing-header management-header');
-  const nav = el('nav', 'listing-tabs management-tabs manage-tabs'); nav.setAttribute('aria-label', '站点管理');
-  const modes = [['overview', '概览'], ['images', '图片'], ['users', '用户'], ['settings', '设置']];
-  if (state.features.categories) modes.push(['categories', '分类']); if (state.features.tags) modes.push(['tags', '标签']);
-  if (state.features.custom_pages) modes.push(['pages', '页面']); if (state.features.ip_bans) modes.push(['ip-bans', 'IP 封禁']);
-  modes.push(['branding', '品牌与水印'], ['consent', '访问确认'], ['abuse', '防滥用'], ['network', '网络访问'], ['routes', '路径与语言'], ['display', '横幅与统计']);
-  for (const [key, label] of modes) { const selected = key === mode || (key === 'pages' && mode === 'pages-editor'); const link = routeLink(t(label), '/manage/' + key, selected ? 'active' : ''); if (selected) link.setAttribute('aria-current', 'page'); nav.append(link); }
-  header.append(el('h1', '', '管理'), nav); bar.append(header); const content = el('section', 'content-width management-content settings-content'); content.id = 'management-content'; view.replaceChildren(bar, content); return content;
+  const { main } = renderTwoColumnShell(uiContext(), $('#view'), {
+    kind: 'management',
+    mode,
+    title: '管理',
+    subtitle: admin ? '审核内容、管理分类与用户，并配置全站策略与外观。' : '审核内容、管理分类标签与用户状态。',
+    groups,
+    contentId: 'management-content',
+    navLabel: '站点管理',
+  });
+  main.classList.add('management-content', 'settings-content');
+  return main;
 }
 async function renderSharedAdministration(path, version) {
   if (state.user?.role !== 'admin') { renderDisabled('该页面需要管理员权限'); return; }
-  const mode = path.split('/')[2]; const content = sharedManagementFrame(mode);
+  const mode = path.split('/')[2]; const content = managementFrame(mode);
   if ((mode === 'pages' || mode === 'pages-editor') && !state.features.custom_pages) { content.append(el('p', 'notice', '自定义页面功能已关闭。')); return; }
   if (mode === 'abuse') { siteTitle(t('防滥用')); const { renderAbuseAdmin } = await import('./abuse-ui.js'); if (version === state.routeVersion) await renderAbuseAdmin(uiContext(), content, version); return; }
   if (mode === 'network') { siteTitle(t('网络访问')); const { renderNetworkPolicyAdmin } = await import('./network-policy-ui.js'); if (version === state.routeVersion) await renderNetworkPolicyAdmin(uiContext(), content); return; }
@@ -1669,10 +1869,12 @@ async function renderSharedAdministration(path, version) {
     const { mountPageEditor } = await import('./content-pages-ui.js'); if (version === state.routeVersion) await mountPageEditor(uiContext(), content, { pageId: id, version }); return;
   }
   siteTitle('自定义页面'); const actor = state.user.id; const { items } = await api('/api/manage/pages', { signal: state.routeController.signal }); if (version !== state.routeVersion) return;
-  content.append(el('h2', '', '自定义页面'), routeLink('创建页面', '/manage/pages-editor', 'button primary'));
-  if (!Array.isArray(items) || !items.length) { content.append(el('p', 'empty-state', '还没有自定义页面。')); return; }
-  const wrap = el('div', 'management-table-wrap'); const table = el('table', 'management-table'); const head = el('tr');
-  for (const label of ['页面', '格式', '路径', '状态', '操作']) head.append(el('th', '', label)); const thead = el('thead'); thead.append(head); const body = el('tbody');
+  const card = el('section', 'pg-settings-card pg-settings-card-wide');
+  const head = el('div', 'pg-settings-card-head'); head.append(el('h2', '', '自定义页面'), el('p', 'muted', '维护公开说明、服务条款与单独发布页面。'));
+  card.append(head, el('div', 'action-row', routeLink('创建页面', '/manage/pages-editor', 'button primary')));
+  if (!Array.isArray(items) || !items.length) { card.append(el('p', 'empty-state', '还没有自定义页面。')); content.append(card); return; }
+  const wrap = el('div', 'management-table-wrap'); const table = el('table', 'management-table'); const headRow = el('tr');
+  for (const label of ['页面', '格式', '路径', '状态', '操作']) headRow.append(el('th', '', label)); const thead = el('thead'); thead.append(headRow); const body = el('tbody');
   for (const page of items) {
     if (!/^[a-f0-9]{20}$/.test(page.id)) continue;
     const row = el('tr'); const title = el('td', '', page.title); const format = el('td', '', page.format === 'markdown' ? 'Markdown' : '纯文本'); const slug = el('td');
@@ -1681,11 +1883,11 @@ async function renderSharedAdministration(path, version) {
     const remove = makeButton(t('删除'), 'danger small', async () => {
       if (!confirm('确定删除此页面？')) return; remove.disabled = true;
       try { await api('/api/manage/pages/' + page.id, { method: 'DELETE' }); if (version === state.routeVersion && actor === state.user?.id) { notify('页面已删除'); await renderRoute(); } }
-      catch (error) { if (remove.isConnected && !error.consentRedirected) { content.append(el('p', 'error-box', error.message)); remove.disabled = false; } }
+      catch (error) { if (remove.isConnected && !error.consentRedirected) { card.append(el('p', 'error-box', error.message)); remove.disabled = false; } }
     });
     buttons.append(routeLink(t('编辑'), '/manage/pages-editor?id=' + encodeURIComponent(page.id), 'button secondary small'), remove); actions.append(buttons); row.append(title, format, slug, status, actions); body.append(row);
   }
-  table.append(thead, body); wrap.append(table); content.append(wrap);
+  table.append(thead, body); wrap.append(table); card.append(wrap); content.append(card);
 }
 
 function applySite(site) { const previous = state.site.name; state.site = site; updateAccount(); refreshSiteChrome(); if (typeof previous === 'string' && document.title.endsWith(previous)) document.title = document.title.slice(0, -previous.length) + site.name; }
@@ -1713,7 +1915,7 @@ function refreshSiteChrome() {
   state.siteDisplay?.refresh(state.site.display); applyLanguage(document, currentLanguage());
 }
 function uiContext() {
-  return { canonicalPath: value => canonicalPath(value, state.site), onLanguageChange: async () => { updateAccount(); refreshSiteChrome(); await renderRoute(); }, refreshSite, refreshMediaPreferences, onSiteUpdate: (site) => { if (site) applySite(site); }, api: contextApi, el, state, preferences, notify, navigate, routeLink, makeButton, copyText, updateAccount, settingsFrame, errorArea, setBusy, dateText, bytes, safeReturnPath, redirectGitHub, oauthErrorMessage, imageCard, fillGrid, arrangeGrid, mountCardCopy, mountPreviewRecovery, setGalleryContext, emptyState, siteTitle, stopVideos, coverSensitive, refreshUploadLimits }; 
+  return { canonicalPath: value => canonicalPath(value, state.site), onLanguageChange: async () => { updateAccount(); refreshSiteChrome(); await renderRoute(); }, refreshSite, refreshMediaPreferences, onSiteUpdate: (site) => { if (site) applySite(site); }, api: contextApi, el, t, state, preferences, notify, navigate, routeLink, makeButton, copyText, updateAccount, settingsFrame, managementFrame, attachDirtyBar: (form, options = {}) => attachDirtySaveBar(form, { ctx: uiContext(), ...options }), errorArea, setBusy, dateText, bytes, safeReturnPath, redirectGitHub, oauthErrorMessage, imageCard, fillGrid, arrangeGrid, mountCardCopy, mountPreviewRecovery, setGalleryContext, emptyState, siteTitle, stopVideos, coverSensitive, refreshUploadLimits };
 }
 function redirectGitHub(value) {
   const url = new URL(value, location.origin);
@@ -1736,12 +1938,15 @@ function avatarNode(user, className) {
 }
 function renderAlbumUnlock(album, version) {
   siteTitle(album.title || '受密码保护的相册'); const box = el('section', 'content-width album-unlock');
-  box.append(el('h1', '', album.title || '受密码保护的相册'), el('p', 'muted', '请输入相册密码以查看内容。'));
+  const badge = el('span', 'album-unlock-badge'); badge.append(svgIcon('lock'), el('span', '', '受密码保护相册'));
+  box.append(badge, el('h1', '', album.title || '受密码保护的相册'), el('p', 'muted', '此相册内容已加密保护，请输入访问密码以继续浏览。'));
   const form = el('form'); form.id = 'album-unlock-form';
   const field = el('div', 'field'); const label = el('label', '', '相册密码'); label.htmlFor = 'album-unlock-password';
   const password = el('input'); password.id = 'album-unlock-password'; password.name = 'password'; password.type = 'password'; password.required = true; password.maxLength = 256; password.autocomplete = 'off'; field.append(label, password);
   const error = el('div', 'error-box'); error.dataset.error = ''; error.hidden = true; error.setAttribute('role', 'alert');
-  const submit = el('button', 'button primary', '解锁相册'); submit.type = 'submit'; form.append(field, error, submit); box.append(form); $('#view').replaceChildren(box);
+  const actions = el('div', 'form-actions');
+  const submit = el('button', 'button primary', '解锁相册'); submit.type = 'submit'; actions.append(submit);
+  form.append(field, error, actions); box.append(form); $('#view').replaceChildren(box);
   form.addEventListener('submit', async (event) => { event.preventDefault(); if (!form.reportValidity()) return; setBusy(form, true); error.hidden = true;
     try { await api('/api/albums/' + (album.unlock_album_id || album.id) + '/unlock', { method: 'POST', body: { password: password.value } }); if (version !== state.routeVersion) return; await renderRoute(); }
     catch (caught) { if (form.isConnected) errorArea(form, caught); } finally { if (form.isConnected) setBusy(form, false); }
@@ -1946,22 +2151,51 @@ async function renderMediaSettings(version) {
   if (!state.user) { navigate('/login?next=/settings/media', { replace: true }); return; }
   const actor = state.user.id; const body = settingsFrame('media'); siteTitle('展示与上传设置'); body.append(el('div', 'loading', '正在读取设置…'));
   const response = await api('/api/account/media-preferences', { signal: state.routeController.signal }); if (version !== state.routeVersion || actor !== state.user?.id) return;
-  state.mediaPreferences = response.preferences; body.replaceChildren(); const form = el('form', 'account-settings-form'); form.id = 'media-preferences-form'; form.append(el('h2', '', '内容展示与上传'));
+  state.mediaPreferences = response.preferences; body.replaceChildren();
+  const card = el('section', 'pg-settings-card');
+  const cardHead = el('div', 'pg-settings-card-head');
+  cardHead.append(el('h2', '', '内容展示与上传'), el('p', 'muted', '设置敏感内容处理方式、EXIF 默认策略以及个人浏览偏好。'));
+  const form = el('form', 'account-settings-form'); form.id = 'media-preferences-form';
   selectField(form, 'preference-sensitive-mode', '敏感内容展示', [['blur', '先模糊，点击后显示'], ['show', '直接显示'], ['hide', '从发现列表隐藏']], response.preferences.sensitive_mode);
   selectField(form, 'preference-exif', '新上传的拍摄信息', [['preserve', '保留原图拍摄信息'], ['remove', '移除拍摄信息（保留显示方向）']], response.preferences.exif_preference);
   form.append(el('p', 'muted form-hint', '展示偏好不会改变图片本身或相册的访问权限；单次上传可另选拍摄信息处理方式。'));
   checkField(form, 'preference-profile-private', '隐藏个人主页', response.preferences.profile_private === true);
   form.append(el('p', 'muted form-hint', '隐藏主页和资料发现，不更改已有图片及相册的可见范围。'));
-  selectField(form, 'preference-columns-desktop', '桌面每行列数', [['auto', '自动'], ...Array.from({ length: 8 }, (_, i) => [String(i + 1), `${i + 1}列`])], preferences.getColumns(false));
-  selectField(form, 'preference-columns-mobile', '手机每行列数', [['auto', '自动'], ['1', '1列'], ['2', '2列'], ['3', '3列']], preferences.getColumns(true));
+  const layoutRow = el('div', 'form-grid');
+  selectField(layoutRow, 'preference-columns-desktop', '桌面每行列数', [['auto', '自动'], ...Array.from({ length: 8 }, (_, i) => [String(i + 1), `${i + 1}列`])], preferences.getColumns(false));
+  selectField(layoutRow, 'preference-columns-mobile', '手机每行列数', [['auto', '自动'], ['1', '1列'], ['2', '2列'], ['3', '3列']], preferences.getColumns(true));
+  form.append(layoutRow);
   selectField(form, 'preference-pagination', '浏览方式', [['pages', '分页浏览'], ['more', '点击加载更多'], ['auto', '滚动加载']], preferences.getPagination());
   form.append(el('p', 'muted form-hint', '列数和翻页方式只保存在此浏览器，手机和桌面分别设置。'));
-  const failure = el('div', 'error-box'); failure.dataset.error = ''; failure.hidden = true; form.append(failure); const submit = el('button', 'button primary', '保存设置'); submit.type = 'submit'; form.append(submit); body.append(form);
+  const failure = el('div', 'error-box'); failure.dataset.error = ''; failure.hidden = true; form.append(failure);
+  const submit = el('button', 'button primary', '保存设置'); submit.type = 'submit'; form.append(submit);
+  card.append(cardHead, form); body.append(card);
+  const dirtyBar = attachDirtySaveBar(form, {
+    ctx: uiContext(),
+    label: '保存设置',
+    cleanText: '展示与上传设置已保存',
+    existingSubmit: submit,
+  });
   form.addEventListener('submit', async event => {
-    event.preventDefault(); if (!form.reportValidity() || actor !== state.user?.id || version !== state.routeVersion) return; failure.hidden = true; setBusy(form, true);
-    try { const result = await api('/api/account/media-preferences', { method: 'PATCH', body: { sensitive_mode: $('#preference-sensitive-mode', form).value, exif_preference: $('#preference-exif', form).value, profile_private: $('#preference-profile-private', form).checked } }); if (actor !== state.user?.id || version !== state.routeVersion) return;
-      state.mediaPreferences = result.preferences; preferences.setColumns(false, $('#preference-columns-desktop', form).value); preferences.setColumns(true, $('#preference-columns-mobile', form).value); preferences.setPagination($('#preference-pagination', form).value); notify('展示与上传设置已保存');
-    } catch (error) { if (form.isConnected) errorArea(form, error); } finally { if (form.isConnected) setBusy(form, false); }
+    event.preventDefault(); if (!form.reportValidity() || actor !== state.user?.id || version !== state.routeVersion) return;
+    failure.hidden = true; setBusy(form, true); dirtyBar?.setBusy(true);
+    try {
+      const result = await api('/api/account/media-preferences', { method: 'PATCH', body: { sensitive_mode: $('#preference-sensitive-mode', form).value, exif_preference: $('#preference-exif', form).value, profile_private: $('#preference-profile-private', form).checked } });
+      if (actor !== state.user?.id || version !== state.routeVersion) return;
+      state.mediaPreferences = result.preferences;
+      preferences.setColumns(false, $('#preference-columns-desktop', form).value);
+      preferences.setColumns(true, $('#preference-columns-mobile', form).value);
+      preferences.setPagination($('#preference-pagination', form).value);
+      dirtyBar?.markClean(true);
+      notify('展示与上传设置已保存');
+    } catch (error) { if (form.isConnected) errorArea(form, error); }
+    finally {
+      if (form.isConnected) {
+        setBusy(form, false);
+        dirtyBar?.setBusy(false);
+        dirtyBar?.refresh();
+      }
+    }
   });
 }
 
