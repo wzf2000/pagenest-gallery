@@ -34,6 +34,7 @@ If a local gitignored `ops/AGENTS.local.md` file exists in your workspace, read 
 2. **CI & GitHub Releases**:
    - `.github/workflows/ci.yml` runs on pushes to `main` and pull requests.
    - Pushing a version tag `vX.Y.Z` triggers `.github/workflows/release.yml`, which runs CI and publishes a verified tarball + `SHA256SUMS.txt` on GitHub Releases.
+   - Keep GitHub Release notes consistently bilingual (**简体中文** first with `<a href="#english">English</a>` jump link, followed by the full English section) and update `CHANGELOG.md` before tagging.
 3. **Staging & Production Deployment**:
    - Sync and verify on remote staging via `./scripts/sync-staging.sh`.
    - Production uses atomic `releases/<version>` + `current` symlink switching via `./scripts/deploy.sh` (requires explicit `--confirm-production` flag and clean Git state or verified GitHub Release tag).
