@@ -1,6 +1,145 @@
 // Independently implemented management views. All dynamic content uses DOM text.
+import { formatQuotaLabel } from './ui/storage-ui.js';
+
 const statusNames = { approved: '已通过', pending: '待审核', rejected: '已拒绝' };
 const roleNames = { user: '用户', manager: '内容管理员', admin: '管理员' };
+
+function openUserQuotaModal(ctx, user, onSaved) {
+  const { el, api, t, notify } = ctx;
+  let dialog = document.getElementById('manage-user-quota-dialog');
+  if (!dialog) {
+    dialog = el('dialog', 'modal pg-quota-dialog');
+    dialog.id = 'manage-user-quota-dialog';
+    document.body.append(dialog);
+  }
+  dialog.className = 'modal pg-quota-dialog';
+  dialog.setAttribute('aria-labelledby', 'manage-user-quota-title');
+
+  const head = el('div', 'modal-header');
+  const titleEl = el('h2', '', `${t('调整用户配额')} · @${user.username}`);
+  titleEl.id = 'manage-user-quota-title';
+  const closeBtn = el('button', 'close-button', '×');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', t('关闭'));
+  head.append(titleEl, closeBtn);
+
+  const form = el('form', 'modal-body');
+  const currentQuota = user.quota_bytes;
+  const hasCustom = typeof currentQuota === 'number' && currentQuota >= 0;
+
+  const toggleWrap = el('label', 'settings-checkbox check-option');
+  const customCheck = el('input');
+  customCheck.type = 'checkbox';
+  customCheck.checked = hasCustom;
+  toggleWrap.append(customCheck, el('span', '', t('为该用户设置独立配额（取消勾选则继承全站默认）')));
+
+  const row = el('div', 'form-grid');
+  const valField = el('div', 'field');
+  const valLabel = el('label', '', t('配额数值'));
+  valLabel.htmlFor = 'quota-modal-value';
+  const valInput = el('input');
+  valInput.type = 'number';
+  valInput.id = 'quota-modal-value';
+  valInput.min = '0';
+  valInput.step = 'any';
+
+  const unitField = el('div', 'field');
+  const unitLabel = el('label', '', t('单位'));
+  unitLabel.htmlFor = 'quota-modal-unit';
+  const unitSelect = el('select');
+  unitSelect.id = 'quota-modal-unit';
+  for (const [mult, text] of [['1073741824', 'GiB'], ['1048576', 'MiB'], ['1024', 'KiB'], ['1', 'Bytes']]) {
+    const opt = el('option', '', text);
+    opt.value = mult;
+    unitSelect.append(opt);
+  }
+
+  let initUnit = '1048576';
+  let initVal = '512';
+  if (hasCustom) {
+    if (currentQuota === 0) {
+      initUnit = '1048576';
+      initVal = '0';
+    } else if (currentQuota % 1073741824 === 0) {
+      initUnit = '1073741824';
+      initVal = String(currentQuota / 1073741824);
+    } else if (currentQuota % 1048576 === 0) {
+      initUnit = '1048576';
+      initVal = String(currentQuota / 1048576);
+    } else if (currentQuota % 1024 === 0) {
+      initUnit = '1024';
+      initVal = String(currentQuota / 1024);
+    } else {
+      initUnit = '1';
+      initVal = String(currentQuota);
+    }
+  }
+  unitSelect.value = initUnit;
+  valInput.value = initVal;
+
+  const syncDisabled = () => {
+    valInput.disabled = !customCheck.checked;
+    unitSelect.disabled = !customCheck.checked;
+  };
+  customCheck.addEventListener('change', syncDisabled);
+  syncDisabled();
+
+  valField.append(valLabel, valInput);
+  unitField.append(unitLabel, unitSelect);
+  row.append(valField, unitField);
+
+  const hint = el('p', 'muted form-hint', `${t('当前已用')}: ${ctx.bytes(user.used_bytes || 0)}`);
+  const errBox = el('div', 'error-box');
+  errBox.hidden = true;
+  errBox.setAttribute('role', 'alert');
+
+  const actions = el('div', 'form-actions');
+  const cancelBtn = el('button', 'button ghost', t('取消'));
+  cancelBtn.type = 'button';
+  const submitBtn = el('button', 'button primary', t('保存配额'));
+  submitBtn.type = 'submit';
+  actions.append(cancelBtn, submitBtn);
+
+  form.append(toggleWrap, row, hint, errBox, actions);
+  dialog.replaceChildren(head, form);
+
+  const close = () => { if (dialog.open) dialog.close(); };
+  closeBtn.addEventListener('click', close);
+  cancelBtn.addEventListener('click', close);
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    errBox.hidden = true;
+    let quotaBytes = null;
+    if (customCheck.checked) {
+      const rawNum = Number(valInput.value);
+      const mult = Number(unitSelect.value);
+      if (!Number.isFinite(rawNum) || rawNum < 0) {
+        errBox.hidden = false;
+        errBox.textContent = t('请输入非负有效配额数值。');
+        return;
+      }
+      quotaBytes = Math.round(rawNum * mult);
+    }
+    submitBtn.disabled = true;
+    try {
+      await api('/api/manage/users/' + encodeURIComponent(user.id) + '/quota', {
+        method: 'PATCH',
+        body: { quota_bytes: quotaBytes },
+      });
+      close();
+      notify(t('用户配额已更新'));
+      await onSaved();
+    } catch (caught) {
+      errBox.hidden = false;
+      errBox.textContent = caught?.message || t('更新配额失败');
+      submitBtn.disabled = false;
+    }
+  });
+
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
 
 function ui(ctx) {
   const el = ctx.el;
@@ -73,7 +212,7 @@ function frame(ctx, view, mode) {
   const heading = u.el('h1', '', '管理'); const tabs = u.el('nav', 'listing-tabs management-tabs manage-tabs'); tabs.setAttribute('aria-label', '站点管理');
   const modes = [['overview', '概览'], ['images', '图片']];
   if (admin) {
-    modes.push(['users', '用户'], ['settings', '设置']);
+    modes.push(['users', '用户'], ['settings', '设置'], ['storage', '存储治理'], ['audit', '审计日志']);
     if (features.categories) modes.push(['categories', '分类']);
     if (features.tags) modes.push(['tags', '标签']);
     if (features.custom_pages) modes.push(['pages', '页面']);
@@ -340,23 +479,53 @@ export async function mountManagement(ctx, view, route = location.pathname) {
     paging(ctx, u, card, result, (next) => safely(() => images(next, status, query)));
   }
 
-  async function users(page = 1, query = '') {
+  async function users(page = 1, query = new URLSearchParams(location.search).get('q') || '') {
     const result = await request(`/api/manage/users?page=${page}&q=${encodeURIComponent(query)}`); if (!active()) return;
     const card = u.el('section', 'pg-settings-card pg-settings-card-wide');
-    card.append(u.cardHead(`用户 (${result.total})`, '管理注册用户的角色权限与启用状态。'));
+    card.append(u.cardHead(`用户 (${result.total})`, '管理注册用户的角色权限、启用状态与个人存储配额。'));
     const filters = u.el('form', 'management-filters'); const search = u.el('input'); search.type = 'search'; search.name = 'q'; search.value = query; search.placeholder = '用户名或邮箱'; search.setAttribute('aria-label', '搜索用户');
     filters.append(search, u.save('搜索')); u.submit(filters, (data) => users(1, String(data.get('q')).trim())); card.append(filters);
-    const table = u.table(['用户', '邮箱', '角色', '状态', '操作']);
+    const table = u.table(['用户', '邮箱', '存储配额', '角色', '状态', '操作']);
     for (const user of result.items) {
       const row = u.el('tr'); const role = u.select(Object.entries(roleNames), user.role, 'role'); role.setAttribute('aria-label', user.username + '的角色');
       const status = u.select([['active', '正常'], ['disabled', '已停用']], user.status, 'status'); status.setAttribute('aria-label', user.username + '的状态');
       const self = user.id === actor; if (self) { role.disabled = true; status.disabled = true; }
-      const update = u.button('保存', async () => {
-        update.disabled = true;
-        await safely(async () => { await request('/api/manage/users/' + user.id, { method: 'PATCH', body: { role: role.value, status: status.value } }); if (active()) ctx.notify('用户权限已更新'); });
-        if (active()) update.disabled = false;
-      }); update.disabled = self;
-      row.append(u.cell(ctx.routeLink(user.display_name || user.username, '/user/' + encodeURIComponent(user.username))), u.cell(user.email), u.cell(role), u.cell(status), u.cell(self ? '当前账号' : update)); table.body.append(row);
+
+      const quotaBox = u.el('div', 'pg-user-quota-cell');
+      const usedBytes = Number(user.used_bytes || 0);
+      const limitBytes = user.effective_quota_bytes === null || user.effective_quota_bytes === undefined ? null : Number(user.effective_quota_bytes);
+      const quotaLine = u.el('div', 'pg-tabular', limitBytes === null
+        ? `${ctx.bytes(usedBytes)} / ${ctx.t('不限制')}`
+        : `${ctx.bytes(usedBytes)} / ${formatQuotaLabel(limitBytes, user.quota_source, ctx)}`);
+      quotaBox.append(quotaLine);
+      if (limitBytes !== null) {
+        const pct = limitBytes === 0 ? 100 : Math.min(100, Math.round((usedBytes / limitBytes) * 1000) / 10);
+        const track = u.el('div', 'pg-quota-track is-inline');
+        const fill = u.el('div', 'pg-quota-fill');
+        if (pct >= 95) fill.classList.add('is-danger');
+        else if (pct >= 80) fill.classList.add('is-warn');
+        fill.style.width = `${pct}%`;
+        track.append(fill);
+        quotaBox.append(track);
+      }
+
+      const actions = u.el('div', 'action-row manage-actions');
+      const quotaBtn = u.button('配额', () => {
+        openUserQuotaModal(ctx, user, async () => { if (active()) await users(page, query); });
+      }, 'ghost small');
+      quotaBtn.dataset.userQuota = user.id;
+      actions.append(quotaBtn);
+      if (!self) {
+        const update = u.button('保存', async () => {
+          update.disabled = true;
+          await safely(async () => { await request('/api/manage/users/' + user.id, { method: 'PATCH', body: { role: role.value, status: status.value } }); if (active()) ctx.notify('用户权限已更新'); });
+          if (active()) update.disabled = false;
+        });
+        actions.append(update);
+      } else {
+        actions.append(u.el('span', 'muted', '当前账号'));
+      }
+      row.append(u.cell(ctx.routeLink(user.display_name || user.username, '/user/' + encodeURIComponent(user.username))), u.cell(user.email), u.cell(quotaBox), u.cell(role), u.cell(status), u.cell(actions)); table.body.append(row);
     }
     card.append(table.wrapper); paging(ctx, u, card, result, (next) => safely(() => users(next, query)));
     content.replaceChildren(card);
@@ -380,14 +549,21 @@ export async function mountManagement(ctx, view, route = location.pathname) {
       limit = u.field('每个来源每分钟最多上传图片数（0 表示不限制）', 'uploads_per_minute', values.uploads_per_minute || 0, { type: 'number' });
       limit.input.min = '0'; limit.input.max = '100000'; limit.input.step = '1'; form.append(limit.wrap);
     }
+    let retention;
+    if (features.trash) {
+      retention = u.field('回收站自动清理周期（天，1–3650）', 'trash_retention_days', values.trash_retention_days ?? 30, { type: 'number' });
+      retention.input.min = '1'; retention.input.max = '3650'; retention.input.step = '1'; form.append(retention.wrap);
+    }
     if (features.watermarks) form.append(u.el('p', 'muted form-hint', '水印图片、位置和透明度由服务器配置；启用前需要配置有效的水印图片。'));
-    if (!toggles.length && !limit) policyCard.append(u.el('p', 'muted', '当前可选上传策略模块均已关闭。'));
+    if (!toggles.length && !limit && !retention) policyCard.append(u.el('p', 'muted', '当前可选上传策略模块均已关闭。'));
     else {
       let policyDirtyBar = null;
       const saveBtn = u.save(); form.append(saveBtn);
       policyDirtyBar = ctx.attachDirtyBar?.(form, { label: '保存修改', cleanText: '上传策略已保存', existingSubmit: saveBtn });
       u.submit(form, async () => {
-        const body = Object.fromEntries(toggles.filter(([, input]) => !input.disabled).map(([key, input]) => [key, input.checked])); if (limit) body.uploads_per_minute = Number(limit.input.value);
+        const body = Object.fromEntries(toggles.filter(([, input]) => !input.disabled).map(([key, input]) => [key, input.checked]));
+        if (limit) body.uploads_per_minute = Number(limit.input.value);
+        if (retention) body.trash_retention_days = Number(retention.input.value);
         if (!Object.keys(body).length) return;
         await request('/api/manage/settings', { method: 'PATCH', body });
         if (active()) { policyDirtyBar?.markClean(true); ctx.notify('上传策略已保存'); }

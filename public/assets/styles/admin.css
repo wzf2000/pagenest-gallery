@@ -1124,3 +1124,233 @@ canvas.brand-watermark-preview {
   [data-access-consent] { margin: 20px auto; padding: 22px 18px; }
   [data-access-consent] .button { min-height: 40px; }
 }
+
+/* Phase 1: Recycle Bin, Quota Meters, Storage Governance & Audit Logs */
+.pg-tabular { font-variant-numeric: tabular-nums; }
+.pg-mono {
+  font-family: var(--pg-font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.pg-quota-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface-soft);
+}
+.pg-quota-meter.is-compact {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+}
+.pg-quota-meter-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 13px;
+}
+.pg-quota-used { font-weight: 600; color: var(--pg-ink); }
+.pg-quota-track {
+  position: relative;
+  width: 100%;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--pg-surface-raised);
+}
+.pg-quota-track.is-inline {
+  max-width: 160px;
+  height: 6px;
+  margin-top: 4px;
+}
+.pg-quota-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--pg-accent);
+  transition: width var(--pg-duration) var(--pg-ease);
+}
+.pg-quota-fill.is-warn { background: var(--pg-secondary); }
+.pg-quota-fill.is-danger { background: var(--pg-danger); }
+
+.pg-user-quota-cell { min-width: 130px; font-size: 12px; }
+.pg-storage-stats { margin-top: 14px; }
+.pg-storage-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+  min-width: 0;
+}
+.pg-storage-breakdown-grid > .pg-settings-card { min-width: 0; }
+
+.pg-dedupe-group {
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-bg);
+}
+.pg-dedupe-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+.pg-dedupe-group-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.pg-dedupe-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+.pg-dedupe-list.pg-dedupe-selectable { list-style: none; padding-left: 0; }
+.pg-dedupe-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface);
+}
+.pg-dedupe-radio-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.pg-trash-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  margin-bottom: 18px;
+}
+.pg-trash-header h1 { margin: 0 0 6px; font-size: 24px; }
+.pg-trash-summary { margin: 0; font-variant-numeric: tabular-nums; }
+.pg-trash-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.pg-trash-scope-tabs { display: inline-flex; gap: 4px; padding: 3px; border: 1px solid var(--pg-line); border-radius: var(--pg-radius-sm); background: var(--pg-surface); }
+.pg-trash-scope-tabs .is-active { background: var(--pg-accent-tint); color: var(--pg-accent); font-weight: 600; }
+
+.pg-trash-expiry-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--pg-line);
+  border-radius: 6px;
+  background: var(--pg-surface);
+  color: var(--pg-ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.pg-trash-expiry-badge.is-urgent {
+  border-color: var(--pg-danger-border);
+  background: var(--pg-danger-soft);
+  color: var(--pg-danger);
+}
+.pg-trash-thumb-fallback {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  background: var(--pg-surface-soft);
+}
+.pg-trash-thumb-ext {
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--pg-surface-raised);
+  color: var(--pg-ink-muted);
+  font-family: var(--pg-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+.pg-trash-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px 4px;
+  min-width: 0;
+}
+.pg-trash-card-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+.pg-trash-card-meta,
+.pg-trash-card-time,
+.pg-trash-card-extra {
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pg-trash-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 12px;
+}
+
+.pg-audit-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--pg-surface-soft);
+  color: var(--pg-ink-secondary);
+}
+.pg-audit-badge.is-danger { background: var(--pg-danger-soft); color: var(--pg-danger); }
+.pg-audit-badge.is-success { background: var(--pg-success-soft); color: var(--pg-success); }
+.pg-audit-code { margin-top: 2px; font-size: 11px; }
+.pg-audit-detail-pills { display: flex; flex-wrap: wrap; gap: 4px; max-width: 340px; }
+.pg-audit-detail-pill {
+  padding: 1px 6px;
+  border: 1px solid var(--pg-line);
+  border-radius: 4px;
+  background: var(--pg-surface-soft);
+  color: var(--pg-ink-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.pg-confirm-dialog { max-width: min(460px, calc(100vw - 24px)); }
+.pg-confirm-warning {
+  margin-top: 12px;
+  border-color: var(--pg-danger-border);
+  background: var(--pg-danger-soft);
+  color: var(--pg-danger);
+}
+.pg-confirm-actions { margin-top: 16px; }
+.pg-quota-dialog { max-width: min(480px, calc(100vw - 24px)); }
+
+@media (max-width: 767px) {
+  .pg-trash-header { align-items: stretch; }
+  .pg-trash-header-actions { width: 100%; justify-content: space-between; }
+  .pg-trash-card-actions .button { flex: 1 1 auto; min-height: 40px; }
+  .pg-dedupe-item { flex-direction: column; align-items: stretch; }
+  .pg-audit-detail-pills { max-width: none; }
+}

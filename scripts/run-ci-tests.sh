@@ -66,6 +66,8 @@ PY_TESTS=(
   tests/media-origin-config11.py
   tests/pro-network9.py
   tests/ux12-static-assets.py
+  tests/schema8-migration.py
+  tests/v3-trash-quota-audit.py
 )
 if [[ "$MODE" == "--full" ]]; then
   PY_TESTS+=(

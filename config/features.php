@@ -25,4 +25,11 @@ return [
     'upload_limits' => true,
     'ip_bans' => true,
     'custom_pages' => true,
+    // v3.0.0 feature switches
+    'trash' => true,
+    'zip_export' => true,
+    'timeline' => true,
+    'share_links' => true,
+    'webhooks' => false,
+    'ai_tagging' => false,
 ];

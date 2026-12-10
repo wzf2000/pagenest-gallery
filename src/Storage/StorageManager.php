@@ -210,18 +210,64 @@ final class StorageManager
     /** Enqueue in the same transaction that deletes the corresponding DB image. */
     public function queueRemoval(array $row): void
     {
+        $this->queueRemovalIfUnreferenced($row);
+    }
+
+    /** @return array{queued:int,skipped_shared:int} */
+    public function queueRemovalIfUnreferenced(array $row, ?array $preloadedRetained = null): array
+    {
         $profileId = $row['storage_profile'] ?? 'local';
         $fingerprint = $row['storage_fingerprint'] ?? '';
+        $imageId = (string) ($row['id'] ?? '');
+        $queued = 0;
+        $skipped = 0;
         foreach ($this->paths($row) as $key) {
+            if ($this->isImageObjectReferencedElsewhere($imageId, $profileId, $fingerprint, $key)) {
+                $skipped++;
+                continue;
+            }
             $this->enqueue($profileId, $fingerprint, $key);
+            $queued++;
         }
-        $query = $this->app->db->prepare("SELECT * FROM retained_media_assets WHERE image_id=? AND state='ready'");
-        $query->execute([$row['id']]);
-        foreach ($query->fetchAll() as $asset) {
+        if ($preloadedRetained === null) {
+            $query = $this->app->db->prepare("SELECT * FROM retained_media_assets WHERE image_id=? AND state='ready'");
+            $query->execute([$imageId]);
+            $retainedRows = $query->fetchAll();
+        } else {
+            $retainedRows = $preloadedRetained;
+        }
+        foreach ($retainedRows as $asset) {
             RetainedMedia::validate($asset);
-            if ($asset['storage_profile'] !== 'local' && ($asset['storage_profile'] !== $profileId || $asset['fingerprint'] !== $fingerprint)) throw new \RuntimeException('Retained storage identity differs.');
+            if ($asset['storage_profile'] !== 'local' && ($asset['storage_profile'] !== $profileId || $asset['fingerprint'] !== $fingerprint)) {
+                throw new \RuntimeException('Retained storage identity differs.');
+            }
+            if ($this->isRetainedObjectReferencedElsewhere($imageId, $asset['storage_profile'], $asset['fingerprint'], $asset['object_key'])) {
+                $skipped++;
+                continue;
+            }
             $this->enqueue($asset['storage_profile'], $asset['fingerprint'], $asset['object_key'], $asset['kind']);
+            $queued++;
         }
+        return ['queued' => $queued, 'skipped_shared' => $skipped];
+    }
+
+    private function isImageObjectReferencedElsewhere(string $excludeImageId, string $profileId, string $fingerprint, string $key): bool
+    {
+        $stmt = $this->app->db->prepare(
+            'SELECT 1 FROM images WHERE id <> ? AND storage_profile = ? AND storage_fingerprint = ?'
+            . ' AND (original_path = ? OR thumb_path = ? OR medium_path = ?) LIMIT 1'
+        );
+        $stmt->execute([$excludeImageId, $profileId, $fingerprint, $key, $key, $key]);
+        return (bool) $stmt->fetchColumn();
+    }
+
+    private function isRetainedObjectReferencedElsewhere(string $excludeImageId, string $profileId, string $fingerprint, string $key): bool
+    {
+        $stmt = $this->app->db->prepare(
+            'SELECT 1 FROM retained_media_assets WHERE image_id <> ? AND storage_profile = ? AND fingerprint = ? AND object_key = ? LIMIT 1'
+        );
+        $stmt->execute([$excludeImageId, $profileId, $fingerprint, $key]);
+        return (bool) $stmt->fetchColumn();
     }
 
     public function remove(array $row): void

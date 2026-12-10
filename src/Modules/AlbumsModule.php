@@ -163,7 +163,7 @@ final class AlbumsModule
                 $placeholders = implode(', ', array_fill(0, count($imageIds), '?'));
                 $query = $this->app->db->prepare(
                     'SELECT i.* FROM images i '
-                    . 'WHERE i.id IN (' . $placeholders . ') AND i.user_id = ?'
+                    . 'WHERE i.id IN (' . $placeholders . ') AND i.user_id = ? AND i.deleted_at IS NULL'
                 );
                 $query->execute([...$imageIds, $user['id']]);
                 $images = $query->fetchAll(PDO::FETCH_ASSOC);
@@ -261,15 +261,43 @@ final class AlbumsModule
     private function delete(string $id): never
     {
         $this->app->authorizeMutation();
-        $album = $this->owned($id);
-        // The empty check is part of the write, so deleting a parent cannot detach
-        // existing private images and expose them through their own visibility.
-        $statement = $this->app->db->prepare(
-            'DELETE FROM albums WHERE id = ? AND user_id = ? AND NOT EXISTS (SELECT 1 FROM images WHERE album_id = ?) AND NOT EXISTS (SELECT 1 FROM albums WHERE parent_id = ?)'
-        );
-        $statement->execute([$album['id'], $album['user_id'], $album['id'], $album['id']]);
-        if ($statement->rowCount() !== 1) {
-            throw new HttpError(409, '请先移走或删除相册内的图片和子相册，再删除相册');
+        $this->app->db->beginTransaction();
+        try {
+            $album = $this->owned($id);
+            $hasActive = $this->app->db->prepare('SELECT 1 FROM images WHERE album_id = ? AND deleted_at IS NULL LIMIT 1');
+            $hasActive->execute([$album['id']]);
+            $hasChild = $this->app->db->prepare('SELECT 1 FROM albums WHERE parent_id = ? LIMIT 1');
+            $hasChild->execute([$album['id']]);
+            if ($hasActive->fetchColumn() !== false || $hasChild->fetchColumn() !== false) {
+                throw new HttpError(409, '请先移走或删除相册内的图片和子相册，再删除相册');
+            }
+            // Detach only soft-deleted images while clamping visibility up to the deleted
+            // album's inherited restriction so a later trash restore cannot leak content.
+            $trashedStmt = $this->app->db->prepare('SELECT id, visibility FROM images WHERE album_id = ? AND deleted_at IS NOT NULL');
+            $trashedStmt->execute([$album['id']]);
+            $trashed = $trashedStmt->fetchAll(PDO::FETCH_ASSOC);
+            if ($trashed !== []) {
+                $rank = ['public' => 0, 'unlisted' => 1, 'private' => 2];
+                $restriction = (new AlbumAccess($this->app))->inheritedRestriction($album);
+                $detach = $this->app->db->prepare('UPDATE images SET album_id = NULL, visibility = ? WHERE id = ?');
+                foreach ($trashed as $item) {
+                    $vis = $rank[$restriction] > ($rank[$item['visibility']] ?? 0) ? $restriction : $item['visibility'];
+                    $detach->execute([$vis, $item['id']]);
+                }
+            }
+            $statement = $this->app->db->prepare(
+                'DELETE FROM albums WHERE id = ? AND user_id = ? AND NOT EXISTS (SELECT 1 FROM images WHERE album_id = ?) AND NOT EXISTS (SELECT 1 FROM albums WHERE parent_id = ?)'
+            );
+            $statement->execute([$album['id'], $album['user_id'], $album['id'], $album['id']]);
+            if ($statement->rowCount() !== 1) {
+                throw new HttpError(409, '请先移走或删除相册内的图片和子相册，再删除相册');
+            }
+            $this->app->db->commit();
+        } catch (\Throwable $error) {
+            if ($this->app->db->inTransaction()) {
+                $this->app->db->rollBack();
+            }
+            throw $error;
         }
         $this->app->json(['ok' => true]);
     }
@@ -441,7 +469,7 @@ SQL);
         if (!is_string($value) || !preg_match('/^[a-f0-9]{20}$/D', $value)) {
             throw new HttpError(422, '封面图片标识无效');
         }
-        $query = $this->app->db->prepare('SELECT id FROM images WHERE id = ? AND album_id = ? AND user_id = ?');
+        $query = $this->app->db->prepare('SELECT id FROM images WHERE id = ? AND album_id = ? AND user_id = ? AND deleted_at IS NULL');
         $query->execute([$value, $albumId, $owner]);
         if ($query->fetchColumn() === false) {
             throw new HttpError(404, '封面必须是本人在此相册中的图片');

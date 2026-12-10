@@ -7,7 +7,9 @@ use PDO;
 
 final class Database
 {
-    public static function open(string $directory): PDO
+    public const TARGET_VERSION = 8;
+
+    public static function openRaw(string $directory): PDO
     {
         $db = new PDO('sqlite:' . $directory . '/gallery.sqlite', null, null, [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
@@ -17,19 +19,31 @@ final class Database
         $db->exec('PRAGMA foreign_keys = ON');
         $db->exec('PRAGMA busy_timeout = 5000');
         $db->exec('PRAGMA journal_mode = WAL');
+        return $db;
+    }
+
+    public static function open(string $directory): PDO
+    {
+        $db = self::openRaw($directory);
         $version = (int) $db->query('PRAGMA user_version')->fetchColumn();
-        if ($version > 7) {
+        if ($version > self::TARGET_VERSION) {
             throw new \RuntimeException('Database schema is newer than this application.');
         }
-        if ($version === 7) {
+        if ($version === self::TARGET_VERSION) {
             return $db;
         }
-        // Serialize first-run migrations, then read again in case another
-        // request completed the migration while this connection was waiting.
+        self::migrate($db);
+        return $db;
+    }
+
+    public static function migrate(PDO $db): void
+    {
+        // Serialize migrations, then read again in case another connection
+        // completed the migration while waiting for the write lock.
         $db->exec('BEGIN IMMEDIATE');
         try {
             $version = (int) $db->query('PRAGMA user_version')->fetchColumn();
-            if ($version > 7) {
+            if ($version > self::TARGET_VERSION) {
                 throw new \RuntimeException('Database schema is newer than this application.');
             }
             if ($version === 0) {
@@ -182,14 +196,24 @@ SQL);
                 Schema7::apply($db);
                 $db->exec('PRAGMA user_version = 7');
             }
-            // New/upgraded databases get read indexes once. Existing schema 7
-            // deployments use the explicit optimizer, never DDL per HTTP read.
+            if ($version < 8) {
+                Schema8::apply($db);
+                $db->exec('PRAGMA user_version = 8');
+            }
+            // New/upgraded databases get read indexes once. Existing deployments
+            // use the explicit optimizer, never DDL per HTTP read.
             ListingIndexes::ensure($db);
             $db->exec('COMMIT');
         } catch (\Throwable $error) {
-            $db->exec('ROLLBACK');
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            } else {
+                try {
+                    $db->exec('ROLLBACK');
+                } catch (\Throwable) {
+                }
+            }
             throw $error;
         }
-        return $db;
     }
 }

@@ -208,7 +208,7 @@ final class LegacyUpload
     {
         if ($this->app->user !== null) throw new HttpError(409, '登录账号请使用本人图库接口');
         [$hash] = $this->guestIdentity($input, false);
-        $q = $this->app->db->prepare('SELECT i.* FROM images i JOIN legacy_guest_uploads g ON g.image_id=i.id WHERE g.guest_key_hash=? AND i.user_id IS NULL ORDER BY i.created_at DESC,i.id DESC LIMIT 100');
+        $q = $this->app->db->prepare('SELECT i.* FROM images i JOIN legacy_guest_uploads g ON g.image_id=i.id WHERE g.guest_key_hash=? AND i.user_id IS NULL AND i.deleted_at IS NULL ORDER BY i.created_at DESC,i.id DESC LIMIT 100');
         $q->execute([$hash]); $rows = $q->fetchAll(); $q->closeCursor();
         // Key possession grants deletion/management, not permission to read an
         // otherwise restricted file. Do not return inaccessible metadata.
@@ -270,7 +270,7 @@ final class LegacyUpload
 
     private function find(string $id): array
     {
-        $q = $this->app->db->prepare('SELECT * FROM images WHERE id=?'); $q->execute([$id]);
+        $q = $this->app->db->prepare('SELECT * FROM images WHERE id=? AND deleted_at IS NULL'); $q->execute([$id]);
         $row = $q->fetch(); $q->closeCursor();
         if (!$row) throw new HttpError(404, '未找到可删除的图片');
         return $row;

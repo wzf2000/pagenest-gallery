@@ -21,6 +21,7 @@ function navIcon(name) {
     grid: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M3 14h7v7H3z', 'M14 14h7v7h-7z'],
     image: ['M3 5h18v14H3z', 'm3 15 5-5 5 6 3-3 5 5', 'M16 8h.01'],
     folder: ['M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9H3V7Z'],
+    trash: ['M3 6h18', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M10 11v6', 'M14 11v6'],
     tag: ['M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z', 'M7 7h.01'],
     search: ['M21 21l-5-5', 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0'],
     code: ['m8 8-4 4 4 4', 'm16 8 4 4-4 4', 'm13 5-2 14'],
@@ -242,6 +243,7 @@ export function createShellNav({
         buildNavItem('全部图片', '/mine', 'image'),
       ];
       if (state.features.albums) libraryItems.push(buildNavItem('相册', '/albums', 'folder'));
+      if (state.features.trash) libraryItems.push(buildNavItem('回收站', '/trash', 'trash'));
       libraryItems.push(buildNavItem('探索', '/explore/recent', 'grid'));
       if (state.features.tags) libraryItems.push(buildNavItem('标签', '/explore/tags', 'tag'));
       if (state.features.search) libraryItems.push(buildNavItem('高级搜索', '/search/images', 'search'));
@@ -325,6 +327,7 @@ export function createShellNav({
   function viewBreadcrumbLabel(path) {
     if (path === '/mine') return t('全部图片');
     if (path === '/albums') return t('相册');
+    if (path === '/trash') return t('回收站');
     if (path === '/upload') return t('上传');
     if (path.startsWith('/explore/tags') || path.startsWith('/tag/')) return t('标签');
     if (path.startsWith('/explore/categories') || path.startsWith('/category/')) return t('分类');

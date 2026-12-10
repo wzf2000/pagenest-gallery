@@ -89,7 +89,7 @@ final class ProfileModule
         $owned = $this->app->user !== null && $this->app->user['id'] === $user['id'];
         // Use the shared ACL so password/ancestor restrictions and moderation
         // apply to counters exactly as they do to the corresponding listings.
-        $query = $this->app->db->prepare('SELECT * FROM images WHERE user_id = ?');
+        $query = $this->app->db->prepare('SELECT * FROM images WHERE user_id = ? AND deleted_at IS NULL');
         $query->execute([$user['id']]);
         $user['images'] = 0;
         while ($image = $query->fetch()) {

@@ -11,7 +11,7 @@ import { createJustifiedGrid, targetRowHeightForViewport } from './ui/justified-
 import { createCommandPalette } from './ui/command-palette.js';
 import { createLightboxViewer } from './ui/lightbox-viewer.js';
 import { createUploadFlow } from './ui/upload-flow.js';
-import { renderTwoColumnShell, attachDirtySaveBar } from './ui/settings-shell.js';
+import { renderTwoColumnShell, attachDirtySaveBar, openConfirmModal } from './ui/settings-shell.js';
 
 const requestCache = createRequestCache();
 const routeScroll = new Map();
@@ -52,13 +52,19 @@ const dateText = (value) => {
   return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleDateString('zh-CN');
 };
 const privacyName = { public: '公开', unlisted: '仅链接可见', private: '私密' };
-const featureNames = { chunked_uploads: '断点续传', video_uploads: '视频上传', remote_uploads: '网址上传', oembed: 'oEmbed 分享', github_login: 'GitHub 登录', two_factor: '双重验证', profile_media: '头像与封面', tags: '标签', categories: '分类', management: '内容管理', moderation: '上传审核', watermarks: '图片水印', upload_limits: '上传限流', ip_bans: 'IP 封禁', custom_pages: '自定义页面', accounts: '账号与登录', uploads: '图片上传', guest_uploads: '访客上传', albums: '相册管理', search: '图片搜索', api_v1: '上传 API v1', api_keys: 'API 密钥' };
+const featureNames = { chunked_uploads: '断点续传', video_uploads: '视频上传', remote_uploads: '网址上传', oembed: 'oEmbed 分享', github_login: 'GitHub 登录', two_factor: '双重验证', profile_media: '头像与封面', tags: '标签', categories: '分类', management: '内容管理', moderation: '上传审核', watermarks: '图片水印', upload_limits: '上传限流', ip_bans: 'IP 封禁', custom_pages: '自定义页面', accounts: '账号与登录', uploads: '图片上传', guest_uploads: '访客上传', albums: '相册管理', search: '图片搜索', api_v1: '上传 API v1', api_keys: 'API 密钥', trash: '回收站', zip_export: 'ZIP 批量导出', timeline: '时间线浏览', share_links: '独立分享链接', webhooks: 'Webhook 事件通知', ai_tagging: 'AI 智能标签与字幕' };
 const featureDescriptions = {
   chunked_uploads: '登录后大文件分片上传，失败后可继续传输', video_uploads: '上传本机 MP4、MOV、WebM 视频并生成预览', remote_uploads: '通过公开图片网址上传并整理到图库', oembed: '公开图片的标准嵌入信息', github_login: '通过 GitHub 授权登录或关联已有账户', two_factor: '身份验证器动态码与一次性恢复码', profile_media: '个人头像和封面的安全上传', tags: '添加标签并按标签浏览图片', categories: '分类管理与分类图库', management: '管理员及内容管理者的管理入口', moderation: '可配置上传后先审核再公开', watermarks: '上传图片的可选水印处理', upload_limits: '可配置上传频率限制', ip_bans: '按来源 IP 设置访问限制', custom_pages: '发布帮助或说明页面',
   accounts: '注册、登录与个人内容管理', uploads: '原图、缩略图与中等尺寸预览',
   guest_uploads: '无需账号上传，保留一次性删除凭据', albums: '按相册组织图片并控制可见范围',
   search: '搜索图片、相册和用户，支持标签及组合条件', api_v1: '支持文件与 Base64 来源的兼容上传入口',
   api_keys: '独立生成、管理与撤销上传凭据',
+  trash: '删除图片时默认保留至回收站，保留期内可还原，过期后彻底清理',
+  zip_export: '将所选图片或相册打包导出为标准 ZIP 归档',
+  timeline: '按拍摄与上传日期浏览照片时间线视图',
+  share_links: '为图片或相册生成可撤销、限期或限次访问链接',
+  webhooks: '在上传、删除与审核事件后推送签名 Webhook 回调',
+  ai_tagging: '可选后台异步生成图片描述与标签',
 };
 
 function storedTheme() {
@@ -398,7 +404,7 @@ function safeReturnPath(value, fallback = '/') {
     const url = new URL(value, location.origin);
     const path = canonicalPath(url.pathname, state.site).replace(/\/$/, '') || '/';
     if (url.origin !== location.origin || ['/login', '/signup', '/account/password-forgot', '/account/two-factor', '/account/password-reset', '/account/email-confirm', '/account/email-pending'].includes(path)) return fallback;
-    const accepted = /^\/(?:api-v1|plugin|explore(?:\/(?:recent|albums|tags|categories))?|search\/(?:images|albums|users)|upload|settings\/(?:api|modules|profile|password|connections|security|media)|user\/[A-Za-z0-9_-]{3,32}(?:\/albums)?|manage(?:\/[A-Za-z0-9_-]+)?|consent|page\/[A-Za-z0-9_-]+|tag\/[a-f0-9]{20}|category\/[a-f0-9]{20}|mine|albums|modules|image\/[a-f0-9]{20}|album\/[a-f0-9]{20})?$/;
+    const accepted = /^\/(?:api-v1|plugin|trash|explore(?:\/(?:recent|albums|tags|categories))?|search\/(?:images|albums|users)|upload|settings\/(?:api|modules|profile|password|connections|security|media|storage)|user\/[A-Za-z0-9_-]{3,32}(?:\/albums)?|manage(?:\/[A-Za-z0-9_-]+)?|consent|page\/[A-Za-z0-9_-]+|tag\/[a-f0-9]{20}|category\/[a-f0-9]{20}|mine|albums|modules|image\/[a-f0-9]{20}|album\/[a-f0-9]{20})?$/;
     return accepted.test(path) ? preferredPath(path + url.search + url.hash, state.site) : fallback;
   } catch { return fallback; }
 }
@@ -652,9 +658,12 @@ async function openBulkDialog(action, options = {}) {
   const ids = [...(options.ids || state.selected)]; if (!ids.length || !state.user) return;
   let dialog = $('#bulk-dialog');
   if (!dialog) { dialog = el('dialog', 'modal'); dialog.id = 'bulk-dialog'; dialog.setAttribute('aria-labelledby', 'bulk-title'); document.body.append(dialog); bindDialogBackdrop(dialog); }
-  const titles = { move: '移动到相册', visibility: '调整可见范围', delete: '删除所选图片' };
-  const body = action === 'move' ? '<div class="field"><label for="bulk-target-album">目标相册</label><select id="bulk-target-album" name="album_id"><option value="">不属于相册</option></select></div><p class="muted form-hint">移出私密或仅链接相册后，会保留图片原有的访问限制。需要公开时，请另行调整可见范围。</p>' : action === 'visibility' ? '<div class="field"><label for="bulk-target-visibility">可见范围</label><select id="bulk-target-visibility" name="visibility"><option value="unlisted">仅链接可见</option><option value="private">私密 · 仅自己可见</option><option value="public">公开 · 可在图库发现</option></select></div><p class="muted form-hint">图片仍受所在相册权限约束，调整为公开不会解除私密相册限制。</p>' : '<div class="notice">此操作会永久删除所选图片及其预览文件，无法撤销。</div>';
-  dialogFrame(dialog, `${titles[action]} · ${ids.length} 张`, `<form id="bulk-action-form">${body}<div class="error-box" data-error hidden></div><div class="form-actions"><button class="button ${action === 'delete' ? 'danger' : 'primary'}" id="bulk-confirm" type="submit">${action === 'delete' ? '确认永久删除' : '确认'}</button></div></form>`);
+  const titles = { move: '移动到相册', visibility: '调整可见范围', delete: state.features.trash ? '移入回收站' : '删除所选图片' };
+  const deleteBody = state.features.trash
+    ? '<div class="notice">所选图片将移入回收站，保留期内可随时还原；如需彻底清理请在回收站页面操作。</div>'
+    : '<div class="notice">此操作会永久删除所选图片及其预览文件，无法撤销。</div>';
+  const body = action === 'move' ? '<div class="field"><label for="bulk-target-album">目标相册</label><select id="bulk-target-album" name="album_id"><option value="">不属于相册</option></select></div><p class="muted form-hint">移出私密或仅链接相册后，会保留图片原有的访问限制。需要公开时，请另行调整可见范围。</p>' : action === 'visibility' ? '<div class="field"><label for="bulk-target-visibility">可见范围</label><select id="bulk-target-visibility" name="visibility"><option value="unlisted">仅链接可见</option><option value="private">私密 · 仅自己可见</option><option value="public">公开 · 可在图库发现</option></select></div><p class="muted form-hint">图片仍受所在相册权限约束，调整为公开不会解除私密相册限制。</p>' : deleteBody;
+  dialogFrame(dialog, `${titles[action]} · ${ids.length} 张`, `<form id="bulk-action-form">${body}<div class="error-box" data-error hidden></div><div class="form-actions"><button class="button ${action === 'delete' ? 'danger' : 'primary'}" id="bulk-confirm" type="submit">${action === 'delete' ? (state.features.trash ? '确认移入回收站' : '确认永久删除') : '确认'}</button></div></form>`);
   $('h2', dialog).id = 'bulk-title'; const form = $('#bulk-action-form'); const actor = state.user?.id;
   form.addEventListener('submit', async (event) => {
     event.preventDefault(); const payload = { action, ids };
@@ -664,7 +673,7 @@ async function openBulkDialog(action, options = {}) {
     try {
       const result = await api('/api/images/bulk', { method: 'POST', body: payload });
       if (state.user?.id !== actor) return;
-      closeDialog(dialog); if (!options.ids) state.selected.clear(); notify(`${result.count} 张图片已${action === 'delete' ? '删除' : action === 'move' ? '整理' : '更新'}`);
+      closeDialog(dialog); if (!options.ids) state.selected.clear(); notify(`${result.count} 张图片已${action === 'delete' ? (result.trashed ? '移入回收站' : '永久删除') : action === 'move' ? '整理' : '更新'}`);
       if (options.onSuccess) options.onSuccess(result, payload); else await renderRoute();
     } catch (error) { if (form.isConnected) errorArea(form, error); }
     finally { if (form.isConnected) setBusy(form, false); }
@@ -853,7 +862,8 @@ function updateAccount() {
       summary.append(avatarNode(state.user, 'account-avatar'), el('span', 'account-name', userLabel(state.user)));
       const menu = el('div', 'account-menu-content'); menu.append(routeLink(t('个人主页'), profilePath(state.user.username)), routeLink(t('我的图片'), '/mine'));
       if (state.features.albums) menu.append(routeLink(t('我的相册'), '/albums'));
-      menu.append(routeLink(t('账户设置'), '/settings/profile'));
+      if (state.features.trash) menu.append(routeLink(t('回收站'), '/trash'));
+      menu.append(routeLink(t('存储与配额'), '/settings/storage'), routeLink(t('账户设置'), '/settings/profile'));
       if (state.features.api_keys) menu.append(routeLink(t('API 密钥'), '/settings/api'));
       if (state.features.management && ['admin', 'manager'].includes(state.user.role)) menu.append(routeLink(t('内容管理'), '/manage'));
       menu.append(routeLink('功能模块', '/settings/modules'), makeButton(t('退出'), 'ghost small', logoutUser)); details.append(summary, menu); area.append(details);
@@ -1049,7 +1059,21 @@ async function renderRouteContent() {
   }
   const profile = path.match(/^\/user\/([A-Za-z0-9_-]{3,32})(\/albums)?$/);
   if (profile) { await renderUserPage(profile[1], Boolean(profile[2]), version); return; }
+  if (path === '/trash') {
+    const { renderTrashView } = await import('./ui/trash-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderTrashView(uiContext(), $('#view'), version);
+    return;
+  }
   if (path === '/settings/media') { await renderMediaSettings(version); return; }
+  if (path === '/settings/storage') {
+    if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
+    const body = settingsFrame('storage');
+    siteTitle(t('存储与配额'));
+    const { renderPersonalStorage } = await import('./ui/storage-ui.js');
+    if (version === state.routeVersion) await renderPersonalStorage(uiContext(), body, version);
+    return;
+  }
   if (path === '/settings/profile' || path === '/settings/password') { await renderAccountSettings(path.endsWith('/password') ? 'password' : 'profile', version); return; }
   if (path === '/settings/connections' || path === '/settings/security') {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
@@ -1061,7 +1085,7 @@ async function renderRouteContent() {
   if (/^\/manage(?:\/[A-Za-z0-9_-]+)?$/.test(path)) {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
     if (!state.features.management || !['admin', 'manager'].includes(state.user.role)) { renderDisabled('没有内容管理权限'); return; }
-    if (['/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
+    if (['/manage/storage', '/manage/audit', '/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
       await renderSharedAdministration(path, version); return;
     }
     const { mountManagement } = await import('./management-ui.js'); if (version !== state.routeVersion) return;
@@ -1161,6 +1185,7 @@ async function renderUserPage(username, albums, version) {
 function settingsFrame(mode) {
   const prefItems = [
     { id: 'media', label: '展示与上传', path: '/settings/media', icon: 'sliders' },
+    { id: 'storage', label: '存储与配额', path: '/settings/storage', icon: 'database' },
   ];
   if (state.features.github_login) prefItems.push({ id: 'connections', label: '关联账户', path: '/settings/connections', icon: 'link' });
   if (state.features.two_factor) prefItems.push({ id: 'security', label: '安全', path: '/settings/security', icon: 'shield' });
@@ -1670,8 +1695,20 @@ async function renderImageEdit(image) {
 async function deleteImage(image) {
   let token = state.deleteTokens.get(image.id);
   if (!image.owned && !token) { const input = prompt('请输入上传后保存的删除凭据（图片ID:凭据 或单独凭据）。')?.trim(); if (!input) return; token = input.startsWith(image.id + ':') ? input.slice(image.id.length + 1) : input; }
-  if (!confirm('确定永久删除这张图片？')) return;
-  try { await api('/api/images/' + image.id, { method: 'DELETE', body: token ? { delete_token: token } : {} }); state.deleteTokens.delete(image.id); state.galleryItems = state.galleryItems.filter((item) => item.id !== image.id); navigate(state.imageReturnPath || '/mine'); notify('图片已删除'); } catch (error) { notify(error.message, 'error'); }
+  const willTrash = Boolean(image.owned && state.features.trash);
+  await openConfirmModal(uiContext(), {
+    title: willTrash ? '移入回收站' : '确认永久删除图片',
+    message: willTrash ? '删除后图片将移入回收站，在保留期内可随时还原。' : '确定永久删除这张图片？删除后无法恢复。',
+    confirmLabel: willTrash ? '移入回收站' : '确认永久删除',
+    danger: true,
+    onConfirm: async () => {
+      const res = await api('/api/images/' + image.id, { method: 'DELETE', body: token ? { delete_token: token } : {} });
+      state.deleteTokens.delete(image.id);
+      state.galleryItems = state.galleryItems.filter((item) => item.id !== image.id);
+      navigate(state.imageReturnPath || '/mine');
+      notify(res.trashed ? '图片已移入回收站' : '图片已删除');
+    },
+  });
 }
 function renderApiPage() {
   siteTitle('API');
@@ -1829,6 +1866,8 @@ function managementFrame(mode) {
   if (admin) {
     const siteItems = [
       { id: 'settings', label: '设置', path: '/manage/settings', icon: 'sliders' },
+      { id: 'storage', label: '存储治理', path: '/manage/storage', icon: 'database' },
+      { id: 'audit', label: '审计日志', path: '/manage/audit', icon: 'audit' },
       { id: 'branding', label: '品牌与水印', path: '/manage/branding', icon: 'brand' },
     ];
     if (state.features.custom_pages) siteItems.push({ id: 'pages', label: '页面', path: '/manage/pages', icon: 'file', activeWhen: ['pages-editor'] });
@@ -1857,6 +1896,8 @@ async function renderSharedAdministration(path, version) {
   if (state.user?.role !== 'admin') { renderDisabled('该页面需要管理员权限'); return; }
   const mode = path.split('/')[2]; const content = managementFrame(mode);
   if ((mode === 'pages' || mode === 'pages-editor') && !state.features.custom_pages) { content.append(el('p', 'notice', '自定义页面功能已关闭。')); return; }
+  if (mode === 'storage') { siteTitle(t('存储治理')); const { renderAdminStorage } = await import('./ui/storage-ui.js'); if (version === state.routeVersion) await renderAdminStorage(uiContext(), content, version); return; }
+  if (mode === 'audit') { siteTitle(t('审计日志')); const { renderAuditAdmin } = await import('./ui/audit-ui.js'); if (version === state.routeVersion) await renderAuditAdmin(uiContext(), content, version); return; }
   if (mode === 'abuse') { siteTitle(t('防滥用')); const { renderAbuseAdmin } = await import('./abuse-ui.js'); if (version === state.routeVersion) await renderAbuseAdmin(uiContext(), content, version); return; }
   if (mode === 'network') { siteTitle(t('网络访问')); const { renderNetworkPolicyAdmin } = await import('./network-policy-ui.js'); if (version === state.routeVersion) await renderNetworkPolicyAdmin(uiContext(), content); return; }
   if (mode === 'routes') { siteTitle(t('路径与语言')); const { renderRoutesAdmin } = await import('./site-routes-ui.js'); if (version === state.routeVersion) await renderRoutesAdmin(uiContext(), content, version); return; }

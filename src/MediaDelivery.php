@@ -18,6 +18,18 @@ final class MediaDelivery
         return $this->redirect($image, $key, $method, $variant);
     }
 
+    public function trashThumb(array $image, string $method): bool
+    {
+        if (($image['deleted_at'] ?? null) === null) {
+            throw new HttpError(404, '未找到该图片');
+        }
+        $key = $image['thumb_path'] ?? null;
+        if (!is_string($key) || !StorageManager::validPath($key)) {
+            throw new \RuntimeException('Invalid managed media path.');
+        }
+        return $this->redirect($image, $key, $method, 'thumb', true);
+    }
+
     public function retained(array $image, array $asset, string $method): bool
     {
         if (($this->app->config['media_delivery'] ?? 'proxy') !== 'oss-redirect') return false;
@@ -30,10 +42,10 @@ final class MediaDelivery
         return $this->redirect($image, $asset['object_key'], $method, 'retained:'.$asset['kind']);
     }
 
-    private function redirect(array $image, string $key, string $method, string $variant): bool
+    private function redirect(array $image, string $key, string $method, string $variant, bool $allowTrashed = false): bool
     {
         if (($this->app->config['media_delivery'] ?? 'proxy') !== 'oss-redirect') return false;
-        if (!$this->app->imageVisible($image)) throw new HttpError(404, '未找到该图片');
+        if (!$allowTrashed && !$this->app->imageVisible($image)) throw new HttpError(404, '未找到该图片');
         // WebGL needs an origin-clean texture. Private OSS has no assumed CORS
         // policy: keep rare panoramas on the checked, temporary proxy path.
         if ((bool)($image['is_panorama'] ?? false)) return false;

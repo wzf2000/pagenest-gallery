@@ -15,6 +15,8 @@ function iconSvg(name) {
     image: ['M3 5h18v14H3z', 'm3 15 5-5 5 6 3-3 5 5', 'M16 8h.01'],
     settings: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z'],
     shield: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z'],
+    trash: ['M3 6h18', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M10 11v6', 'M14 11v6'],
+    database: ['M4 6c0 1.66 3.58 3 8 3s8-1.34 8-3-3.58-3-8-3-8 1.34-8 3Z', 'M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6', 'M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6'],
     arrow: ['M5 12h14', 'm13 6 6 6-6 6'],
     close: ['M18 6 6 18', 'm6 6 12 12'],
     play: ['M8 5l11 7-11 7Z'],
@@ -440,6 +442,24 @@ export function createCommandPalette({
       });
     }
     if (state.user) {
+      if (state.features.trash) {
+        navRoutes.push({
+          id: 'nav-trash',
+          title: t('回收站'),
+          subtitle: '/trash',
+          path: '/trash',
+          icon: 'trash',
+          keywords: 'trash recycle bin restore 回收站 还原 删除',
+        });
+      }
+      navRoutes.push({
+        id: 'nav-storage',
+        title: t('存储与配额'),
+        subtitle: '/settings/storage',
+        path: '/settings/storage',
+        icon: 'database',
+        keywords: 'storage quota space duplicate 存储 配额 空间 重复',
+      });
       navRoutes.push({
         id: 'nav-settings',
         title: t('个人设置'),

@@ -125,6 +125,6 @@ final class LegacyRoutes
         if ($path === '/oembed') return true;
         // Native pages always win over legacy usernames or imported aliases.
         // This also prevents an alias accidentally redirecting to itself.
-        return (bool) preg_match('#^/(?:explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|upload|login|signup|api-v1|plugin|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
+        return (bool) preg_match('#^/(?:explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|upload|login|signup|api-v1|plugin|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|storage)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|trash|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
     }
 }

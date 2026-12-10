@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Gallery\Modules;
 
 use Gallery\App;
+use Gallery\AuditLog;
 use Gallery\AuthSession;
 use Gallery\HttpError;
 use Gallery\AccountRecovery;
@@ -74,6 +75,7 @@ final class AuthModule
                 if ($query->rowCount() !== 1) {
                     throw new HttpError(404, '未找到该 API 密钥');
                 }
+                AuditLog::record($this->app, 'api_key.revoke', 'api_key', $matches[1], [], $user);
                 $this->app->json(['ok' => true]);
             }
             throw new HttpError(405, '该接口不支持此请求方法');
@@ -198,6 +200,7 @@ final class AuthModule
             $this->app->db->prepare('DELETE FROM account_tokens WHERE user_id=?')->execute([$row['id']]);
             $query = $this->app->db->prepare('DELETE FROM rate_limits WHERE bucket = ?');
             $query->execute(['password-user-ip:' . hash('sha256', $identity)]);
+            AuditLog::record($this->app, 'auth.password_change', 'user', $row['id'], ['revoked_keys' => $revokeKeys], $row);
             $this->app->db->commit();
         } catch (\Throwable $error) {
             if ($this->app->db->inTransaction()) {
@@ -293,6 +296,7 @@ final class AuthModule
             }
             $query=$this->app->db->prepare($sql);$query->execute($params);
             if ($query->rowCount()!==1) throw new HttpError(401,'账号凭据已失效，请重新登录');
+            AuditLog::record($this->app, 'api_key.create', 'api_key', $id, ['name' => $name], ['id' => $userId]);
             $this->app->db->exec('COMMIT');
         } catch (\Throwable $error) { $this->app->db->exec('ROLLBACK'); throw $error; }
         $this->app->json(['id' => $id, 'name' => $name, 'key' => $key], 201);

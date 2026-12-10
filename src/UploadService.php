@@ -356,6 +356,7 @@ final class UploadService
                 $size = filesize($source);
                 if ($size === false || $size < 1 || $size > $this->app->config['max_upload_bytes']) throw new HttpError(413, '处理后的图片超过上传大小限制');
             }
+            StorageQuota::assertAvailable($this->app, $this->app->user['id'] ?? null, (int) $size);
             $this->policy->applyWatermark($image);
             // Video previews may be decoded at a bounded lower resolution.
             // Keep source dimensions in metadata and use actual frame pixels
@@ -441,7 +442,7 @@ final class UploadService
     private function duplicate(string $hash, string $visibility, ?string $albumId, array $input, array $options, ?string $title, string $description): ?array
     {
         if (!$options['deduplicate'] || $this->app->user === null) return null;
-        $q = $this->app->db->prepare('SELECT * FROM images WHERE user_id=? AND (source_sha256=? OR sha256=?) ORDER BY created_at,id LIMIT 100');
+        $q = $this->app->db->prepare('SELECT * FROM images WHERE user_id=? AND deleted_at IS NULL AND (source_sha256=? OR sha256=?) ORDER BY created_at,id LIMIT 100');
         $q->execute([$this->app->user['id'], $hash, $hash]);
         $rows = $q->fetchAll();
         $conflicting = false;

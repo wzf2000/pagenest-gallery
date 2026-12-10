@@ -79,7 +79,7 @@ final class SearchModule
         $table = match ($query->type) { 'images' => 'images', 'albums' => 'albums', 'users' => 'users' };
         $found = [];
         $policy = new MediaPolicy($this->app);
-        foreach ($this->app->db->query('SELECT * FROM ' . $table) as $row) {
+        foreach ($this->app->db->query('SELECT * FROM ' . $table . ($table === 'images' ? ' WHERE deleted_at IS NULL' : '')) as $row) {
             $ownerId = $query->type === 'users' ? $row['id'] : $row['user_id'];
             if ($query->mine && $ownerId !== $this->app->user['id']) continue;
             if ($query->type === 'images' && !$this->app->imageVisible($row, !$query->mine)) continue;
@@ -133,7 +133,7 @@ final class SearchModule
     private function albumView(array $album, bool $discovery): array
     {
         $access = new AlbumAccess($this->app);
-        $q = $this->app->db->prepare('SELECT * FROM images WHERE album_id=? ORDER BY created_at DESC,id DESC');
+        $q = $this->app->db->prepare('SELECT * FROM images WHERE album_id=? AND deleted_at IS NULL ORDER BY created_at DESC,id DESC');
         $q->execute([$album['id']]); $count = 0; $cover = null; $explicit = null;
         foreach ($q as $image) {
             if (!$this->app->imageVisible($image, $discovery)) continue;

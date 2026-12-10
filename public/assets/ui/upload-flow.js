@@ -557,6 +557,7 @@ export function createUploadFlow({
     dialog.innerHTML = `
       <div class="upload-panel-header"><h2 id="upload-title">${state.features.video_uploads ? '上传图片或视频' : '上传图片'}</h2><nav class="upload-stepper" aria-label="上传步骤"><span data-upload-step="choose">选择图片</span><span data-upload-step="upload">上传</span><span data-upload-step="complete">获取链接</span></nav><button class="close-button" data-close type="button" aria-label="关闭上传">×</button></div>
       <div class="upload-panel-body">
+        <div id="upload-quota-slot" class="upload-quota-slot" hidden></div>
         <form id="upload-form">
           <section class="upload-status" aria-live="polite">
             <span class="upload-status-icon" aria-hidden="true"></span>
@@ -670,6 +671,7 @@ export function createUploadFlow({
     $('#upload-form', dialog).addEventListener('submit', submitUpload);
     mountRemoteUpload(dialog);
     mountUploadChallenge(dialog, generation);
+    if (state.user) void refreshUploadQuotaBanner(dialog, generation, actor);
     $('#upload-resume-cancel', dialog).addEventListener('click', cancelCurrentResume);
     addUploadFiles(initialFiles);
     document.body.classList.add('upload-open');
@@ -905,6 +907,24 @@ export function createUploadFlow({
       state.uploadSource = null;
       for (const [node, disabled] of controls) if (node.isConnected) node.disabled = disabled;
       refreshUploadStatus();
+      if (state.user && dialog.open) void refreshUploadQuotaBanner(dialog, generation, actor);
+    }
+  }
+
+  async function refreshUploadQuotaBanner(dialog, generation, actor) {
+    const slot = $('#upload-quota-slot', dialog);
+    if (!slot || !state.user) return;
+    try {
+      const [{ quota }, { buildQuotaMeterNode }] = await Promise.all([
+        api('/api/account/storage', { cache: false }),
+        import('./storage-ui.js'),
+      ]);
+      if (!dialog.open || state.uploadGeneration !== generation || (state.user?.id ?? null) !== actor || !slot.isConnected) return;
+      if (!quota) { slot.hidden = true; return; }
+      slot.replaceChildren(buildQuotaMeterNode(uiContext(), quota, { compact: true }));
+      slot.hidden = false;
+    } catch {
+      if (slot.isConnected) slot.hidden = true;
     }
   }
 
@@ -1037,6 +1057,8 @@ export function createUploadFlow({
       state.uploadBusy = false;
       $$('input,select,textarea,button', form).forEach((node) => { node.disabled = false; });
       refreshUploadStatus();
+      const dialog = $('#upload-dialog');
+      if (state.user && dialog?.open) void refreshUploadQuotaBanner(dialog, state.uploadGeneration, state.user?.id ?? null);
     }
   }
 

@@ -5,9 +5,11 @@ namespace Gallery\Modules;
 
 use Gallery\App;
 use Gallery\AlbumAccess;
+use Gallery\AuditLog;
 use Gallery\ContentMetadata;
 use Gallery\HttpError;
 use Gallery\MediaDetails;
+use Gallery\MediaPolicy;
 use Gallery\Storage\StorageManager;
 use Gallery\UploadService;
 use PDO;
@@ -272,8 +274,10 @@ final class MediaModule
         $items = [];
         $rows = [];
         $this->app->db->beginTransaction();
+        $queued = 0;
+        $trashed = false;
         try {
-            $query = $this->app->db->prepare('SELECT * FROM images WHERE id IN (' . $placeholders . ') AND user_id = ?');
+            $query = $this->app->db->prepare('SELECT * FROM images WHERE id IN (' . $placeholders . ') AND user_id = ? AND deleted_at IS NULL');
             $query->execute([...$ids, $user['id']]);
             foreach ($query->fetchAll() as $row) {
                 $rows[$row['id']] = $row;
@@ -283,12 +287,32 @@ final class MediaModule
             }
             $targetAlbum = $action === 'move' ? $this->uploads->albumId($input['album_id']) : null;
             if ($action === 'delete') {
-                $storage = new StorageManager($this->app);
-                foreach ($rows as $row) {
-                    $storage->queueRemoval($row);
+                $permanent = ($input['permanent'] ?? false) === true;
+                $useTrash = !$permanent && ($this->app->features['trash'] ?? false);
+                if ($useTrash) {
+                    $trashed = true;
+                    $now = $this->app->now();
+                    $days = (new MediaPolicy($this->app))->settings(false)['trash_retention_days'];
+                    $purgeAfter = gmdate('Y-m-d\TH:i:s\Z', time() + $days * 86400);
+                    $query = $this->app->db->prepare(
+                        'UPDATE images SET deleted_at = ?, deleted_by = ?, purge_after = ?, updated_at = ? '
+                        . 'WHERE id IN (' . $placeholders . ') AND user_id = ? AND deleted_at IS NULL'
+                    );
+                    $query->execute([$now, $user['id'], $purgeAfter, $now, ...$ids, $user['id']]);
+                    AuditLog::record($this->app, 'image.bulk_trash', 'image', count($ids) === 1 ? $ids[0] : '', [
+                        'ids' => $ids,
+                        'count' => count($ids),
+                        'purge_after' => $purgeAfter,
+                    ]);
+                } else {
+                    $queued = TrashModule::purgeRows($this->app, array_values($rows));
+                    AuditLog::record($this->app, 'image.bulk_delete', 'image', count($ids) === 1 ? $ids[0] : '', [
+                        'ids' => $ids,
+                        'count' => count($ids),
+                        'permanent' => true,
+                        'queued_objects' => $queued,
+                    ]);
                 }
-                $query = $this->app->db->prepare('DELETE FROM images WHERE id IN (' . $placeholders . ') AND user_id = ?');
-                $query->execute([...$ids, $user['id']]);
             } else {
                 $statement = $this->app->db->prepare($action === 'move'
                     ? 'UPDATE images SET album_id = ?, visibility = ?, updated_at = ? WHERE id = ? AND user_id = ?'
@@ -312,22 +336,26 @@ final class MediaModule
             }
             throw $error;
         }
-        if ($action === 'delete') {
-            $this->cleanupAfterDelete(count($rows) * 5);
+        if ($action === 'delete' && $queued > 0) {
+            $this->cleanupAfterDelete(min(300, max(5, $queued + 2)));
         }
-        $this->app->json([
+        $response = [
             'ok' => true,
             'count' => count($ids),
             'ids' => $ids,
             'items' => array_map(fn (array $row): array => $this->app->imageView($row), $items),
-        ]);
+        ];
+        if ($action === 'delete') {
+            $response['trashed'] = $trashed;
+        }
+        $this->app->json($response);
     }
 
     private function edit(array $row): never
     {
         $this->app->requireFeature('uploads');
         $this->app->authorizeMutation();
-        if ($row['user_id'] !== $this->app->user['id']) {
+        if ($row['user_id'] !== $this->app->user['id'] || ($row['deleted_at'] ?? null) !== null) {
             throw new HttpError(404, '未找到可编辑的图片');
         }
         $input = $this->app->input();
@@ -386,11 +414,54 @@ final class MediaModule
                 throw new HttpError(404, '未找到可删除的图片');
             }
         }
+        if (($row['deleted_at'] ?? null) !== null) {
+            throw new HttpError(404, '未找到可删除的图片');
+        }
+        $input = $this->app->input();
+        $permanent = in_array($_GET['permanent'] ?? null, ['1', 'true', 'yes'], true)
+            || (($input['permanent'] ?? false) === true);
+        $useTrash = $owned && !$permanent && ($this->app->features['trash'] ?? false);
+        if ($useTrash) {
+            $now = $this->app->now();
+            $days = (new MediaPolicy($this->app))->settings(false)['trash_retention_days'];
+            $purgeAfter = gmdate('Y-m-d\TH:i:s\Z', time() + $days * 86400);
+            $this->app->db->beginTransaction();
+            try {
+                $stmt = $this->app->db->prepare(
+                    'UPDATE images SET deleted_at = ?, deleted_by = ?, purge_after = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL'
+                );
+                $stmt->execute([$now, $this->app->user['id'], $purgeAfter, $now, $row['id']]);
+                if ($stmt->rowCount() !== 1) {
+                    throw new HttpError(404, '未找到可删除的图片');
+                }
+                AuditLog::record($this->app, 'image.trash', 'image', $row['id'], [
+                    'size' => (int) $row['size'],
+                    'purge_after' => $purgeAfter,
+                ]);
+                $this->app->db->commit();
+            } catch (\Throwable $error) {
+                if ($this->app->db->inTransaction()) {
+                    $this->app->db->rollBack();
+                }
+                throw $error;
+            }
+            $this->app->json([
+                'ok' => true,
+                'trashed' => true,
+                'purge_after' => $purgeAfter,
+            ]);
+        }
+
+        $queued = 0;
         $this->app->db->beginTransaction();
         try {
-            (new StorageManager($this->app))->queueRemoval($row);
-            $query = $this->app->db->prepare('DELETE FROM images WHERE id = ?');
-            $query->execute([$row['id']]);
+            $queued = TrashModule::purgeRows($this->app, [$row]);
+            AuditLog::record($this->app, 'image.delete', 'image', $row['id'], [
+                'size' => (int) $row['size'],
+                'permanent' => true,
+                'guest' => !$owned,
+                'queued_objects' => $queued,
+            ], $this->app->user ?? ['id' => 'guest', 'username' => 'guest', 'role' => 'guest']);
             $this->app->db->commit();
         } catch (\Throwable $error) {
             if ($this->app->db->inTransaction()) {
@@ -398,8 +469,8 @@ final class MediaModule
             }
             throw $error;
         }
-        $this->cleanupAfterDelete(5);
-        $this->app->json(['ok' => true]);
+        $this->cleanupAfterDelete(max(5, $queued + 2));
+        $this->app->json(['ok' => true, 'trashed' => false]);
     }
 
     private function cleanupAfterDelete(int $limit): void

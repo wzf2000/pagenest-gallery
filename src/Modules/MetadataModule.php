@@ -69,7 +69,7 @@ final class MetadataModule
         }
         $visible = [];
         $categoryCounts = [];
-        $query = $this->app->db->query('SELECT * FROM images');
+        $query = $this->app->db->query('SELECT * FROM images WHERE deleted_at IS NULL');
         while ($image = $query->fetch()) {
             if ($mine && $image['user_id'] !== $this->app->user['id']) {
                 continue;
