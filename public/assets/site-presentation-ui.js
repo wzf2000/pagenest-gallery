@@ -189,8 +189,10 @@ function checkbox(ctx, form, name, label, value) {
 export async function renderDisplayAdmin(ctx, root, version = ctx.state.routeVersion) {
   const actor = ctx.state.user?.id;
   const active = () => root.isConnected && ctx.state.routeVersion === version && ctx.state.user?.id === actor && ctx.state.user?.role === 'admin';
-  const section = node(ctx, 'section', 'content-width settings-content'); section.dataset.siteDisplayAdmin = '';
-  section.append(node(ctx, 'h1', '', '横幅、Cookie 与页面统计')); root.replaceChildren(section);
+  const section = node(ctx, 'section', 'pg-settings-card settings-content'); section.dataset.siteDisplayAdmin = '';
+  const head = node(ctx, 'div', 'pg-settings-card-head');
+  head.append(node(ctx, 'h2', '', '横幅、Cookie 与页面统计'), node(ctx, 'p', 'muted', '配置顶部/底部横幅、Cookie 使用选择以及隐私优先的匿名事件统计。'));
+  section.append(head); root.replaceChildren(section);
   if (!actor || ctx.state.user?.role !== 'admin' || ctx.state.features?.management === false) { section.append(node(ctx, 'p', 'error-box', '需要管理员登录。')); return; }
   const errorBox = node(ctx, 'p', 'error-box'); errorBox.hidden = true; errorBox.setAttribute('role', 'alert'); section.append(errorBox);
   const loading = node(ctx, 'p', 'muted', '正在读取站点展示设置…'); section.append(loading);
@@ -228,7 +230,24 @@ export async function renderDisplayAdmin(ctx, root, version = ctx.state.routeVer
     fields.analytics_site_id = textField(ctx, form, 'analytics_site_id', 'Umami Website ID', settings.analytics_site_id, false, 64);
     fields.analytics_enabled.addEventListener('change', chooseProvider); chooseProvider();
     form.append(node(ctx, 'p', 'muted form-hint', '统计默认关闭，只有明确同意后才发送匿名页面类型。仅接入所列服务商的官方事件 API，不加载第三方脚本；用户撤销后立即停止。修改提供商或说明后，访问者需要重新选择。'));
-    const save = node(ctx, 'button', 'button primary', '保存展示设置'); save.type = 'submit'; const status = node(ctx, 'p', 'muted'); status.setAttribute('role', 'status'); form.append(save, status);
+    const save = node(ctx, 'button', 'button primary', '保存展示设置'); save.type = 'submit'; const status = node(ctx, 'p', 'muted'); status.setAttribute('role', 'status'); form.append(status, save);
+    let dirtyBar = null;
+    const applyDisplayValues = (source) => {
+      for (const [name, field] of Object.entries(fields)) {
+        if (source?.[name] === undefined) continue;
+        if (field.type === 'checkbox') field.checked = Boolean(source[name]);
+        else field.value = typeof source[name] === 'string' ? source[name] : '';
+      }
+      if (source?.analytics_provider) provider.value = PROVIDERS.has(source.analytics_provider) ? source.analytics_provider : 'none';
+      chooseProvider();
+    };
+    dirtyBar = ctx.attachDirtyBar?.(form, {
+      label: '保存展示设置',
+      cleanText: '展示设置已保存；统计仍需要访问者明确选择。',
+      existingSubmit: save,
+      getSnapshot: () => JSON.stringify([fields.top_banner.value, fields.bottom_banner.value, fields.cookie_notice_enabled.checked, fields.cookie_title.value, fields.cookie_text.value, fields.analytics_enabled.checked, provider.value, fields.analytics_domain.value, fields.analytics_site_id.value]),
+      onRevert: () => { applyDisplayValues(settings); dirtyBar?.markClean(); },
+    });
     form.addEventListener('submit', async (event) => {
       event.preventDefault(); if (!active() || form.dataset.busy === '1' || !form.reportValidity()) return;
       errorBox.hidden = true; status.textContent = ''; const payload = {};
@@ -236,13 +255,15 @@ export async function renderDisplayAdmin(ctx, root, version = ctx.state.routeVer
       payload.analytics_domain = provider.value === 'plausible' ? fields.analytics_domain.value : '';
       payload.analytics_site_id = provider.value === 'umami' ? fields.analytics_site_id.value : '';
       const controls = [...form.querySelectorAll('input,textarea,select,button')]; form.dataset.busy = '1'; for (const control of controls) control.disabled = true;
+      dirtyBar?.setBusy(true);
       try {
         const saved = await ctx.api('/api/manage/presentation', { method: 'PATCH', body: payload }); if (!active()) return;
         for (const [name, field] of Object.entries(fields)) if (saved.settings?.[name] !== undefined) { if (name === 'analytics_domain' && provider.value !== 'plausible' || name === 'analytics_site_id' && provider.value !== 'umami') continue; if (field.type === 'checkbox') field.checked = saved.settings[name]; else field.value = saved.settings[name]; }
+        if (saved.settings) Object.assign(settings, saved.settings);
         if (typeof ctx.refreshSite === 'function') await ctx.refreshSite(); if (!active()) return;
-        status.textContent = '展示设置已保存；统计仍需要访问者明确选择。'; ctx.notify?.('站点展示设置已保存');
+        status.textContent = '展示设置已保存；统计仍需要访问者明确选择。'; dirtyBar?.markClean(true); ctx.notify?.('站点展示设置已保存');
       } catch (error) { if (active() && error?.name !== 'AbortError') { errorBox.textContent = error?.message || '设置未能保存。'; errorBox.hidden = false; } }
-      finally { delete form.dataset.busy; for (const control of controls) control.disabled = false; if (active()) chooseProvider(); }
+      finally { delete form.dataset.busy; for (const control of controls) control.disabled = false; if (active()) { chooseProvider(); dirtyBar?.setBusy(false); dirtyBar?.refresh(); } }
     });
   } catch (error) { loading.remove(); if (active() && error?.name !== 'AbortError') { errorBox.textContent = error?.message || '展示设置暂不可用。'; errorBox.hidden = false; } }
 }

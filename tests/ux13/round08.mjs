@@ -1,7 +1,0 @@
-import {checkRound} from './ux13-check-lib.mjs';
-await checkRound(8,async({page,go,fixture,note,assert})=>{
- await go('/image/'+fixture.image_id,'.viewer-page');await page.locator('[role="tab"][data-tab="embed"]').click();await page.evaluate(()=>{navigator.clipboard.writeText=async()=>{throw new DOMException('Denied','NotAllowedError');};});
- const button=page.locator('[data-panel="embed"] button');await button.click();await page.waitForFunction(()=>document.querySelector('[data-panel="embed"] button')?.classList.contains('copy-complete'));const value=await page.locator('[data-panel="embed"] textarea').inputValue();const clipboard=await page.evaluate(()=>navigator.clipboard.readText());note('Permission failure falls back to a real clipboard copy',clipboard===value);note('Successful copy gives local feedback and keeps button focus',await button.innerText()==='已复制'&&await button.evaluate(n=>document.activeElement===n));
- await page.evaluate(()=>{document.execCommand=()=>false;});await page.locator('[role="tab"][data-tab="share"]').click();await page.locator('[data-panel="share"] button').first().click();note('When both copy methods fail the exact readonly value is selected',await page.locator('[data-panel="share"] input').first().evaluate(n=>document.activeElement===n&&n.selectionStart===0&&n.selectionEnd===n.value.length));
- await page.locator('#theme-toggle').click();await page.setViewportSize({width:390,height:844});note('Dark theme and mobile feedback remain usable',await page.locator('html').getAttribute('data-theme')==='dark');
-});

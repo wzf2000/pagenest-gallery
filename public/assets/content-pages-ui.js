@@ -74,8 +74,10 @@ export async function mountPageEditor(ctx, root, { pageId = null, version = ctx.
   if (pageId !== null && (typeof pageId !== 'string' || !/^[a-f0-9]{20}$/.test(pageId))) {
     root.replaceChildren(ctx.el('p', 'error-box', '页面标识无效。')); return;
   }
-  const section = ctx.el('section', 'content-width settings-content'); section.dataset.pageEditor = '';
-  section.append(ctx.el('h1', '', pageId ? '编辑内容页面' : '新建内容页面'));
+  const section = ctx.el('section', 'pg-settings-card pg-settings-card-wide'); section.dataset.pageEditor = '';
+  const head = ctx.el('div', 'pg-settings-card-head');
+  head.append(ctx.el('h2', '', pageId ? '编辑内容页面' : '新建内容页面'), ctx.el('p', 'muted', '编写说明页面或政策文本，支持纯文本与安全 Markdown 预览。'));
+  section.append(head);
   const loading = ctx.el('p', 'muted', '正在读取页面…'); section.append(loading); root.replaceChildren(section);
   const request = (path, options = {}) => ctx.api(path, { signal: ctx.state.routeController?.signal, ...options });
   let page = { title: '', slug: '', body: '', format: 'markdown', status: 'draft' };
@@ -83,9 +85,14 @@ export async function mountPageEditor(ctx, root, { pageId = null, version = ctx.
     if (pageId !== null) { const result = await request('/api/manage/pages/' + pageId); if (!active()) return; page = result.page; }
     loading.remove(); if (!active()) return;
     const form = ctx.el('form', 'account-settings-form'); form.id = 'content-page-editor-form';
-    const title = field(ctx, form, 'title', '标题', page.title || '');
-    const slug = field(ctx, form, 'slug', '网址标识', page.slug || '', { maximum: 80 }); slug.pattern = '[a-z0-9][a-z0-9-]{0,79}';
-    const format = select(ctx, form, 'format', '正文格式', [['plain', '纯文本'], ['markdown', 'Markdown']], page.format || 'plain');
+    const metaGrid = ctx.el('div', 'form-grid'); form.append(metaGrid);
+    const title = field(ctx, metaGrid, '标题', 'title', page.title || '');
+    const slug = field(ctx, metaGrid, '网址标识', 'slug', page.slug || '', { maximum: 80 }); slug.pattern = '[a-z0-9][a-z0-9-]{0,79}';
+    const optionGrid = ctx.el('div', 'form-grid');
+    const format = select(ctx, optionGrid, 'format', '正文格式', [['plain', '纯文本'], ['markdown', 'Markdown']], page.format || 'plain');
+    const status = select(ctx, optionGrid, 'status', '发布状态', [['draft', '草稿'], ['published', '已发布']], page.status || 'draft');
+    form.append(optionGrid);
+    let dirtyBar = null;
     const body = field(ctx, form, 'body', '正文', page.body || '', { multiline: true, maximum: 30000, required: false });
     const toolbar = ctx.el('div', 'form-actions page-editor-toolbar'); toolbar.setAttribute('aria-label', '正文格式工具');
     const tools = [['加粗', '**', '**'], ['斜体', '*', '*'], ['标题', '\n## ', '\n'], ['列表', '\n- ', '\n'], ['引用', '\n> ', '\n'], ['代码', '\n```\n', '\n```\n'], ['链接', '[', '](https://example.com)']];
@@ -97,19 +104,24 @@ export async function mountPageEditor(ctx, root, { pageId = null, version = ctx.
         const selected = body.value.slice(start, end) || '文字';
         if (body.value.length - (end - start) + before.length + selected.length + after.length > 30000) return;
         body.setRangeText(before + selected + after, start, end, 'select'); body.focus();
+        dirtyBar?.refresh();
       }); toolbar.append(button);
     }
     body.parentElement.after(toolbar);
     form.append(ctx.el('p', 'muted form-hint', 'Markdown 支持标题、列表、引用、代码、加粗、斜体和安全链接。HTML 会显示为文字。'));
-    const status = select(ctx, form, 'status', '发布状态', [['draft', '草稿'], ['published', '已发布']], page.status || 'draft');
     const actions = ctx.el('div', 'form-actions');
     const previewButton = ctx.el('button', 'button secondary', '预览正文'); previewButton.type = 'button'; previewButton.id = 'content-page-preview';
+    const cancel = ctx.routeLink('返回页面列表', '/manage/pages', 'button secondary'); actions.append(previewButton, cancel);
     const save = ctx.el('button', 'button primary', '保存页面'); save.type = 'submit';
-    const cancel = ctx.routeLink('返回页面列表', '/manage/pages', 'button secondary'); actions.append(previewButton, save, cancel);
     const error = ctx.el('div', 'error-box'); error.hidden = true; error.setAttribute('role', 'alert'); error.dataset.error = '';
     const preview = ctx.el('section', 'public-page page-editor-preview'); preview.id = 'content-page-preview-content'; preview.hidden = true; preview.setAttribute('aria-label', '正文预览');
-    form.append(error, actions); section.append(form, preview);
-    const busy = (value) => { form.dataset.busy = value ? '1' : '0'; previewButton.disabled = value; save.disabled = value; };
+    form.append(actions, error, save); section.append(form, preview);
+    dirtyBar = ctx.attachDirtyBar?.(form, {
+      label: '保存页面',
+      cleanText: '页面已保存',
+      existingSubmit: save,
+    });
+    const busy = (value) => { form.dataset.busy = value ? '1' : '0'; previewButton.disabled = value; save.disabled = value; dirtyBar?.setBusy(value); };
     const payload = () => ({ title: title.value, slug: slug.value, body: body.value, format: format.value, status: status.value });
     const showError = (caught) => { if (active() && caught?.name !== 'AbortError') { error.textContent = caught?.message || '操作失败，请稍后再试。'; error.hidden = false; } };
     previewButton.addEventListener('click', async () => {
@@ -117,15 +129,15 @@ export async function mountPageEditor(ctx, root, { pageId = null, version = ctx.
       try {
         const result = await request('/api/manage/pages/preview', { method: 'POST', body: { body: body.value, format: format.value } });
         if (!active()) return; preview.replaceChildren(ctx.el('h2', '', '正文预览'), renderedNodes(result.preview?.rendered_html)); preview.hidden = false;
-      } catch (caught) { showError(caught); } finally { if (active()) busy(false); }
+      } catch (caught) { showError(caught); } finally { if (active()) { busy(false); dirtyBar?.refresh(); } }
     });
     form.addEventListener('submit', async (event) => {
       event.preventDefault(); if (!active() || form.dataset.busy === '1' || !form.reportValidity()) return;
       busy(true); error.hidden = true;
       try {
         const result = await request('/api/manage/pages' + (pageId ? '/' + pageId : ''), { method: pageId ? 'PATCH' : 'POST', body: payload() });
-        if (!active()) return; pageId = result.page.id; ctx.notify('页面已保存'); ctx.navigate('/manage/pages');
-      } catch (caught) { showError(caught); } finally { if (active()) busy(false); }
+        if (!active()) return; pageId = result.page.id; dirtyBar?.markClean(true); ctx.notify('页面已保存'); ctx.navigate('/manage/pages');
+      } catch (caught) { showError(caught); } finally { if (active()) { busy(false); dirtyBar?.refresh(); } }
     });
   } catch (caught) {
     if (active() && caught?.name !== 'AbortError') { loading.textContent = caught?.message || '页面读取失败，请稍后重试。'; loading.className = 'error-box'; }

@@ -132,6 +132,7 @@ APP_VAR_DIR="$PWD/var" php bin/admin.php promote <username>
 
 ## 相关文档
 
+- [设计系统规范（DESIGN.md）](DESIGN.md) · [UX v2 分期优化路线图](docs/UX-V2-ROADMAP.md)
 - [接口与实现契约](docs/API-CONTRACT.md)
 - [存储、OAuth、邮件与策略集成](docs/INTEGRATIONS.md)
 - [部署与原子发布指南](docs/DEPLOYMENT.md)
