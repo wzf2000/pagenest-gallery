@@ -109,6 +109,9 @@ final class App
             throw new HttpError(400, '请求路径无效');
         }
         $path = rtrim($path, '/') ?: '/';
+        if (in_array($path, ['/manifest.webmanifest', '/sw.js'], true)) {
+            AssetDelivery::serveRootAsset($path, $method, $this->config['root_dir']);
+        }
         $rawPath = $path;
         $siteRoutes = new SiteRoutes($this);
         $legacyRoutes = new LegacyRoutes($this);
@@ -178,13 +181,18 @@ final class App
             $this->json(['site' => $this->publicSite()]);
         }
         if ($method === 'GET' && $path === '/api/features') {
-            $this->json(['features' => $this->features, 'stage' => 'prototype', 'limits' => [
-                'max_upload_bytes' => $this->config['max_upload_bytes'],
-                'max_pixels' => $this->config['max_pixels'],
-                'max_batch' => $this->config['max_batch'],
-                'supported_image_mimes' => array_values(array_intersect(UploadService::supportedMimes(), $this->config['allowed_upload_mimes'] ?? UploadService::supportedMimes())),
-                'allowed_mimes' => $this->config['allowed_upload_mimes'] ?? UploadService::supportedMimes(),
-            ]]);
+            $this->json([
+                'features' => $this->features,
+                'stage' => 'prototype',
+                'media_capabilities' => MediaCapabilities::detect($this),
+                'limits' => [
+                    'max_upload_bytes' => $this->config['max_upload_bytes'],
+                    'max_pixels' => $this->config['max_pixels'],
+                    'max_batch' => $this->config['max_batch'],
+                    'supported_image_mimes' => array_values(array_intersect(UploadService::supportedMimes(), $this->config['allowed_upload_mimes'] ?? UploadService::supportedMimes())),
+                    'allowed_mimes' => $this->config['allowed_upload_mimes'] ?? UploadService::supportedMimes(),
+                ],
+            ]);
         }
         if ($method === 'GET' && $path === '/api/library') {
             // Use the same exact ACL predicate as listings, without loading

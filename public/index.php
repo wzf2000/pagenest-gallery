@@ -3,6 +3,11 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/src/bootstrap.php';
 
+$requestPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+if (is_string($requestPath) && in_array(rawurldecode($requestPath), ['/manifest.webmanifest', '/sw.js'], true)) {
+    Gallery\AssetDelivery::serveRootAsset(rawurldecode($requestPath), $_SERVER['REQUEST_METHOD'] ?? 'GET');
+}
+
 try {
     $app = new Gallery\App();
     $app->run();

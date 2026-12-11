@@ -808,4 +808,68 @@ body.page-upload #site-footer { display: none; }
   .upload-url-section { padding-inline: 4px; }
   .upload-url-form input { min-width: 0; width: 100%; }
   .upload-url-form .button { max-width: 100%; min-height: 40px; }
+  .upload-compress-bar { padding: 12px; }
+  .upload-compress-grid { grid-template-columns: 1fr; gap: 10px; }
+  .upload-compress-grid select { font-size: 16px; }
+}
+
+/* Pre-upload client compression bar & queue savings badges */
+.upload-compress-bar {
+  max-width: 820px;
+  margin: 14px auto;
+  padding: 12px 16px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-surface-soft);
+  text-align: left;
+}
+.upload-compress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 10px;
+}
+.upload-compress-title {
+  color: var(--pg-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+.upload-compress-hint {
+  font-size: 12px;
+}
+.upload-compress-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.upload-compress-grid .field {
+  margin-bottom: 0;
+  gap: 4px;
+  min-width: 0;
+}
+.upload-compress-grid label {
+  color: var(--pg-ink-secondary);
+  font-size: 12px;
+}
+.upload-compress-grid select {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.upload-card-compression {
+  overflow-wrap: anywhere;
+}
+.upload-card-compression.is-savings {
+  color: var(--pg-success);
+  font-weight: 600;
+}
+.upload-card-compression.is-warning {
+  color: var(--pg-danger);
+  font-weight: 500;
+}
+.upload-queue-item.is-unsupported {
+  border-color: var(--pg-danger-border);
+  background: var(--pg-danger-soft);
 }

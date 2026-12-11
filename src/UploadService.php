@@ -357,44 +357,87 @@ final class UploadService
         }
         $detectedMime = (new \finfo(FILEINFO_MIME_TYPE))->file($source);
         $mime = is_string($detectedMime) ? self::canonicalImageMime($detectedMime) : '';
-        $isVideo = isset(self::VIDEO_TYPES[$mime]);
-        if ($isVideo) $this->app->requireFeature('video_uploads');
-        $allowed = $this->app->config['allowed_upload_mimes'] ?? [...self::supportedMimes(), ...array_keys(self::VIDEO_TYPES)];
-        if (!in_array($mime, $allowed, true)) throw new HttpError(415, '该媒体格式已被站点上传设置禁用');
         $sourceHash = hash_file('sha256', $source);
         if (!is_string($sourceHash)) throw new \RuntimeException('Unable to hash uploaded media.');
-        try {
-            $capture = $isVideo ? ['exif' => [], 'orientation' => 1, 'panorama' => false] : ImageMetadata::read($source, $mime);
-        } catch (\UnexpectedValueException) {
-            throw new HttpError(415, '图片的拍摄信息结构无效，请检查文件后重新上传');
-        }
-        if ($isVideo) {
-            $video = (new VideoService($this->app))->decodeFrame($source, $mime);
-            $image = $video['image'];
-            $width = $video['width'];
-            $height = $video['height'];
-            $extension = self::VIDEO_TYPES[$mime];
-        } else {
-            $info = @getimagesize($source);
-            if (!in_array($mime, self::supportedMimes(), true) || $info === false
-                || self::canonicalImageMime($info['mime'] ?? '') !== $mime) {
-                throw new HttpError(415, '该媒体格式不受当前环境支持，或文件内容无效');
-            }
-            [$width, $height] = $info;
-            if ($width < 1 || $height < 1 || $width > intdiv($this->app->config['max_pixels'], $height)) {
-                throw new HttpError(413, '图片像素数量超过限制');
-            }
-            $this->checkMemory($width, $height, $size);
-            $bytes = file_get_contents($source);
-            $image = $bytes === false ? false : @imagecreatefromstring($bytes);
-            unset($bytes);
-            if (!$image instanceof GdImage) {
-                throw new HttpError(415, '图片无法解码');
-            }
-            $extension = self::TYPES[$mime];
-        }
+        $allowed = $this->app->config['allowed_upload_mimes'] ?? [...self::supportedMimes(), ...array_keys(self::VIDEO_TYPES)];
+        $rawName = $file['name'] ?? 'image';
+        $transcodedOriginal = null;
         $cleanOriginal = null;
+        $image = null;
         try {
+            $isHeic = MediaCapabilities::isHeicBytes(
+                $source,
+                is_string($detectedMime) ? $detectedMime : '',
+                is_string($rawName) ? $rawName : ''
+            );
+            if ($isHeic) {
+                if (!($this->app->features['heic_server_transcode'] ?? false)) {
+                    throw new HttpError(
+                        415,
+                        '当前服务器未开启 HEIC/HEIF 服务端转码，请在支持原生解码的浏览器（如 Safari）上传或先转为 WebP/JPEG。(HEIC/HEIF server transcode is disabled; upload via Safari or convert to WebP/JPEG first.)'
+                    );
+                }
+                $targetMime = null;
+                foreach (['image/jpeg', 'image/webp'] as $candidateMime) {
+                    if (in_array($candidateMime, $allowed, true) && in_array($candidateMime, self::supportedMimes(), true)) {
+                        $targetMime = $candidateMime;
+                        break;
+                    }
+                }
+                if ($targetMime === null) {
+                    throw new HttpError(415, '站点未开放 JPEG 或 WebP 上传，无法转码 HEIC/HEIF 图片');
+                }
+                $transcoded = (new MediaCapabilities($this->app))->transcodeHeicToSafeImage(
+                    $source,
+                    $this->app->config['var_dir'] . '/incoming',
+                    (int) $this->app->config['max_pixels'],
+                    (int) $this->app->config['max_upload_bytes'],
+                    $targetMime
+                );
+                $transcodedOriginal = $transcoded['path'];
+                $source = $transcodedOriginal;
+                $mime = $transcoded['mime'];
+                $size = filesize($source);
+                if ($size === false || $size === 0 || $size > $this->app->config['max_upload_bytes']) {
+                    throw new HttpError(413, '转码后的图片为空或超过上传大小限制');
+                }
+                if (is_string($rawName) && preg_match('/\.(?:heic|heif)$/i', $rawName)) {
+                    $rawName = preg_replace('/\.(?:heic|heif)$/i', '.' . $transcoded['extension'], $rawName) ?? $rawName;
+                }
+            }
+            $isVideo = isset(self::VIDEO_TYPES[$mime]);
+            if ($isVideo) $this->app->requireFeature('video_uploads');
+            if (!in_array($mime, $allowed, true)) throw new HttpError(415, '该媒体格式已被站点上传设置禁用');
+            try {
+                $capture = $isVideo ? ['exif' => [], 'orientation' => 1, 'panorama' => false] : ImageMetadata::read($source, $mime);
+            } catch (\UnexpectedValueException) {
+                throw new HttpError(415, '图片的拍摄信息结构无效，请检查文件后重新上传');
+            }
+            if ($isVideo) {
+                $video = (new VideoService($this->app))->decodeFrame($source, $mime);
+                $image = $video['image'];
+                $width = $video['width'];
+                $height = $video['height'];
+                $extension = self::VIDEO_TYPES[$mime];
+            } else {
+                $info = @getimagesize($source);
+                if (!in_array($mime, self::supportedMimes(), true) || $info === false
+                    || self::canonicalImageMime($info['mime'] ?? '') !== $mime) {
+                    throw new HttpError(415, '该媒体格式不受当前环境支持，或文件内容无效');
+                }
+                [$width, $height] = $info;
+                if ($width < 1 || $height < 1 || $width > intdiv($this->app->config['max_pixels'], $height)) {
+                    throw new HttpError(413, '图片像素数量超过限制');
+                }
+                $this->checkMemory($width, $height, $size);
+                $bytes = file_get_contents($source);
+                $image = $bytes === false ? false : @imagecreatefromstring($bytes);
+                unset($bytes);
+                if (!$image instanceof GdImage) {
+                    throw new HttpError(415, '图片无法解码');
+                }
+                $extension = self::TYPES[$mime];
+            }
             $duplicate = $this->duplicate($sourceHash, $visibility, $albumId, $input, $options, $title, $description);
             if ($duplicate !== null) return $duplicate + ['duplicate_reused' => true];
             if (!$isVideo) {
@@ -439,7 +482,7 @@ final class UploadService
                 throw new \RuntimeException('Unable to create media directory.');
             }
             $originalPath = $this->path($original);
-            $moved = $ownedTemporary === null && $cleanOriginal === null
+            $moved = $ownedTemporary === null && $cleanOriginal === null && $transcodedOriginal === null
                 ? move_uploaded_file($source, $originalPath)
                 : rename($source, $originalPath);
             if (!$moved) {
@@ -449,10 +492,11 @@ final class UploadService
             $this->derivative($image, $frameWidth, $frameHeight, 320, $this->path($thumb), $written);
             $this->derivative($image, $frameWidth, $frameHeight, 1280, $this->path($medium), $written);
         } finally {
-            imagedestroy($image);
+            if ($image instanceof GdImage) imagedestroy($image);
             if (is_string($cleanOriginal) && is_file($cleanOriginal)) @unlink($cleanOriginal);
+            if (is_string($transcodedOriginal) && is_file($transcodedOriginal)) @unlink($transcodedOriginal);
         }
-        $filename = $this->filename($file['name'] ?? 'image');
+        $filename = $this->filename($rawName);
         $defaultTitle = pathinfo($filename, PATHINFO_FILENAME);
         $token = $this->app->user === null ? bin2hex(random_bytes(24)) : null;
         $now = $this->app->now();

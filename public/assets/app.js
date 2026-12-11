@@ -11,6 +11,7 @@ import { createJustifiedGrid, targetRowHeightForViewport } from './ui/justified-
 import { createCommandPalette } from './ui/command-palette.js';
 import { createLightboxViewer } from './ui/lightbox-viewer.js';
 import { createUploadFlow } from './ui/upload-flow.js';
+import { mountToolConfigsPanel } from './ui/tool-configs-ui.js';
 import { renderTwoColumnShell, attachDirtySaveBar, openConfirmModal } from './ui/settings-shell.js';
 
 const requestCache = createRequestCache();
@@ -20,8 +21,8 @@ let routeRestoreScroll = null;
 const state = {
   uploadChallenge: null, uploadChallengeReady: null, uploadChallengeError: null, uploadChallengeVersion: null, siteDisplay: null, languageCleanup: null,
   mediaPreferences: { sensitive_mode: 'blur', exif_preference: 'preserve' }, listingObserver: null, panoramaCleanup: null, pendingConsentPath: null, consentRedirectQueued: false, booted: false,
-  chunkResume: null, user: null, csrf: '', features: {}, limits: {}, page: 1, query: '', providers: {}, twoFactorPending: false,
-  album: null, uploadFiles: [], uploadResults: [], deleteTokens: new Map(),
+  chunkResume: null, user: null, csrf: '', features: {}, limits: {}, mediaCapabilities: { webp: true, avif: false, heic_server_transcode: false }, page: 1, query: '', providers: {}, twoFactorPending: false,
+  album: null, uploadFiles: [], uploadResults: [], deleteTokens: new Map(), uploadCompressMap: new WeakMap(), uploadCompressRevision: 0,
   currentImage: null, routeVersion: 0, uploadBusy: false, imageReturnPath: '/',
   galleryItems: [], selected: new Set(), selectionMode: false, sort: 'recent',
   density: 'comfortable', previewUrls: new Map(), routeController: null, library: null,
@@ -53,7 +54,7 @@ const dateText = (value) => {
   return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleDateString('zh-CN');
 };
 const privacyName = { public: '公开', unlisted: '仅链接可见', private: '私密' };
-const featureNames = { chunked_uploads: '断点续传', video_uploads: '视频上传', remote_uploads: '网址上传', oembed: 'oEmbed 分享', github_login: 'GitHub 登录', two_factor: '双重验证', profile_media: '头像与封面', tags: '标签', categories: '分类', management: '内容管理', moderation: '上传审核', watermarks: '图片水印', upload_limits: '上传限流', ip_bans: 'IP 封禁', custom_pages: '自定义页面', accounts: '账号与登录', uploads: '图片上传', guest_uploads: '访客上传', albums: '相册管理', search: '图片搜索', api_v1: '上传 API v1', api_keys: 'API 密钥', trash: '回收站', zip_export: 'ZIP 批量导出', timeline: '时间线浏览', share_links: '独立分享链接', webhooks: 'Webhook 事件通知', ai_tagging: 'AI 智能标签与字幕' };
+const featureNames = { chunked_uploads: '断点续传', video_uploads: '视频上传', remote_uploads: '网址上传', oembed: 'oEmbed 分享', github_login: 'GitHub 登录', two_factor: '双重验证', profile_media: '头像与封面', tags: '标签', categories: '分类', management: '内容管理', moderation: '上传审核', watermarks: '图片水印', upload_limits: '上传限流', ip_bans: 'IP 封禁', custom_pages: '自定义页面', accounts: '账号与登录', uploads: '图片上传', guest_uploads: '访客上传', albums: '相册管理', search: '图片搜索', api_v1: '上传 API v1', api_keys: 'API 密钥', trash: '回收站', zip_export: 'ZIP 批量导出', timeline: '时间线浏览', share_links: '独立分享链接', webhooks: 'Webhook 事件通知', ai_tagging: 'AI 智能标签与字幕', heic_server_transcode: 'HEIC 服务端转码' };
 const featureDescriptions = {
   chunked_uploads: '登录后大文件分片上传，失败后可继续传输', video_uploads: '上传本机 MP4、MOV、WebM 视频并生成预览', remote_uploads: '通过公开图片网址上传并整理到图库', oembed: '公开图片的标准嵌入信息', github_login: '通过 GitHub 授权登录或关联已有账户', two_factor: '身份验证器动态码与一次性恢复码', profile_media: '个人头像和封面的安全上传', tags: '添加标签并按标签浏览图片', categories: '分类管理与分类图库', management: '管理员及内容管理者的管理入口', moderation: '可配置上传后先审核再公开', watermarks: '上传图片的可选水印处理', upload_limits: '可配置上传频率限制', ip_bans: '按来源 IP 设置访问限制', custom_pages: '发布帮助或说明页面',
   accounts: '注册、登录与个人内容管理', uploads: '原图、缩略图与中等尺寸预览',
@@ -66,6 +67,7 @@ const featureDescriptions = {
   share_links: '为图片或相册生成可撤销、限期或限次访问链接',
   webhooks: '在上传、删除与审核事件后推送签名 Webhook 回调',
   ai_tagging: '可选后台异步生成图片描述与标签',
+  heic_server_transcode: '可选通过受控固定路径工具将 HEIC/HEIF 自动转码为 JPEG/WebP',
 };
 
 function storedTheme() {
@@ -773,7 +775,7 @@ async function copyText(text, { button = null, manageButtonFeedback = true, show
   return false;
 }
 
-function mountApiKeysPanel(panel) {
+function mountApiKeysPanel(panel, { onKeyCreated = null, onKeysLoaded = null } = {}) {
   if (!panel) return;
   const scopeOptions = [
     ['upload', 'upload · 上传媒体'],
@@ -824,11 +826,13 @@ function mountApiKeysPanel(panel) {
       if (data.album_id) scopeBadges.append(el('span', 'pg-badge is-neutral', `${t('限定相册')}：${data.album_title || data.album_id}`));
       if (data.expires_at) scopeBadges.append(el('span', 'pg-badge is-neutral', `${t('到期')} ${dateText(data.expires_at)}`));
       box.append(el('strong', '', '请立即保存，此密钥不会再次展示。'), el('code', 'secret-output', data.key), scopeBadges, makeButton('复制密钥', 'secondary small', () => copyText(data.key)));
-      secret.append(box); form.reset(); await loadKeys(panel); notify('密钥已创建');
+      secret.append(box); form.reset();
+      if (typeof onKeyCreated === 'function') onKeyCreated(data);
+      await loadKeys(panel, onKeysLoaded); notify('密钥已创建');
     } catch (error) { errorArea(form, error); }
     finally { setBusy(form, false); }
   });
-  loadKeys(panel);
+  loadKeys(panel, onKeysLoaded);
 }
 
 async function openKeys() {
@@ -840,10 +844,11 @@ async function openKeys() {
   mountApiKeysPanel($('[data-keys-mount]', dialog));
 }
 
-async function loadKeys(scope = document) {
+async function loadKeys(scope = document, onKeysLoaded = null) {
   const list = $('#key-list', scope); if (!list) return;
   try {
     const { items } = await api('/api/keys'); list.replaceChildren(el('h3', '', '现有密钥'));
+    if (typeof onKeysLoaded === 'function') onKeysLoaded(items);
     if (!items.length) { list.append(el('p', 'muted', '尚未创建任何密钥。')); return; }
     items.forEach((key) => {
       const row = el('div', 'key-item'); const copy = el('div', 'key-item-meta');
@@ -1918,7 +1923,13 @@ function renderApiPage() {
       const keysMount = el('div', 'api-settings-copy');
       keysCard.append(head, keysMount);
       main.append(keysCard);
-      mountApiKeysPanel(keysMount);
+      const toolConfigs = mountToolConfigsPanel(uiContext(), main);
+      mountApiKeysPanel(keysMount, {
+        onKeyCreated: (created) => toolConfigs.setCreatedKey(created),
+        onKeysLoaded: (items) => toolConfigs.refreshKeys(items),
+      });
+    } else {
+      mountToolConfigsPanel(uiContext(), main);
     }
     return;
   }
@@ -1926,6 +1937,7 @@ function renderApiPage() {
   content.append(el('code', 'api-endpoint', endpointHref), el('p', '', endpointCopy));
   if (!state.user) content.append(routeLink('登录以管理密钥', '/login?next=/settings/api', 'button primary'));
   if (state.user && state.features.api_keys && state.features.api_v1) { const download = el('a', 'button secondary', '下载 ShareX 配置'); download.id = 'sharex-config-download'; download.href = '/api/sharex-config'; download.download = 'gallery.sxcu'; content.append(download, el('p', 'muted form-hint', '导入 ShareX 配置后，将 API_KEY 替换为自己生成的 API 密钥。')); }
+  let toolConfigs = null;
   if (state.user && state.features.api_keys) {
     const keysCard = el('section', 'pg-settings-card');
     const head = el('div', 'pg-settings-card-head');
@@ -1933,7 +1945,13 @@ function renderApiPage() {
     const keysMount = el('div', 'api-settings-copy');
     keysCard.append(head, keysMount);
     content.append(keysCard);
-    mountApiKeysPanel(keysMount);
+    toolConfigs = mountToolConfigsPanel(uiContext(), content);
+    mountApiKeysPanel(keysMount, {
+      onKeyCreated: (created) => toolConfigs.setCreatedKey(created),
+      onKeysLoaded: (items) => toolConfigs.refreshKeys(items),
+    });
+  } else {
+    toolConfigs = mountToolConfigsPanel(uiContext(), content);
   }
   $('#view').replaceChildren(content);
 }
@@ -1949,7 +1967,9 @@ function refreshVisibleSession() {
     if (state.user?.id !== actor || state.csrf !== csrf) return;
     const changed = session.user?.id !== actor || session.user?.role !== state.user?.role || session.csrf !== csrf;
     if (changed) resetLibraryState();
-    state.user = session.user; state.csrf = session.csrf; updateAccount();
+    state.user = session.user; state.csrf = session.csrf;
+    if (session.media_capabilities) state.mediaCapabilities = session.media_capabilities;
+    updateAccount();
     if (changed) renderRoute().catch(handlePageError);
   }).catch(() => { /* A later request still checks the live session and ACL. */ });
 }
@@ -2437,9 +2457,13 @@ async function renderMediaSettings(version) {
 }
 
 async function start() {
-  const [site, config, session, providers] = await Promise.all([api('/api/site'), api('/api/features'), api('/api/session'), api('/api/auth/providers').catch(() => ({ github: { enabled: false, configured: false } }))]); state.providers = providers; state.twoFactorPending = Boolean(session.two_factor_pending); state.site = site.site; state.features = config.features; state.limits = config.limits; state.user = session.user; state.csrf = session.csrf;
+  const [site, config, session, providers] = await Promise.all([api('/api/site'), api('/api/features'), api('/api/session'), api('/api/auth/providers').catch(() => ({ github: { enabled: false, configured: false } }))]); state.providers = providers; state.twoFactorPending = Boolean(session.two_factor_pending); state.site = site.site; state.features = config.features; state.limits = config.limits; state.mediaCapabilities = session.media_capabilities || config.media_capabilities || state.mediaCapabilities; state.user = session.user; state.csrf = session.csrf;
   preferences.setShellHint(state.user ? 'workspace' : 'showcase');
   await refreshMediaPreferences(); updateAccount(); wireShell(); await mountSiteChrome(); state.booted = true;
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.isSecureContext
+    && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '[::1]')) {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  }
   if (state.pendingConsentPath) { flushAccessConsent(); return; }
   await renderRoute();
   requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('pg-shell-animated')));

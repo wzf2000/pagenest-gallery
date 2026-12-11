@@ -12,6 +12,9 @@ const GRID_MODES = new Set(['justified', 'square']);
 const PAGINATION_MODES = new Set(['pages', 'more', 'auto']);
 const VISIBILITIES = new Set(['', 'public', 'unlisted', 'private']);
 const EXIF_MODES = new Set(['', 'preserve', 'remove']);
+const COMPRESS_FORMATS = new Set(['original', 'webp', 'avif']);
+const COMPRESS_MAX_EDGES = new Set(['0', '3840', '2560', '1920']);
+const COMPRESS_QUALITIES = new Set(['75', '85', '92']);
 
 const SHELL_HINTS = new Set(['workspace', 'showcase']);
 
@@ -32,6 +35,9 @@ const DEFAULT_UPLOAD_DEFAULTS = Object.freeze({
   albumId: null,
   visibility: '',
   exifMode: '',
+  compressFormat: 'original',
+  compressMaxEdge: '0',
+  compressQuality: '85',
 });
 
 export function normalizeCopyFormat(value) {
@@ -69,7 +75,14 @@ export function normalizeUploadDefaults(value) {
   const albumId = typeof value.albumId === 'string' && /^[a-f0-9]{20}$/.test(value.albumId) ? value.albumId : null;
   const visibility = typeof value.visibility === 'string' && VISIBILITIES.has(value.visibility) ? value.visibility : '';
   const exifMode = typeof value.exifMode === 'string' && EXIF_MODES.has(value.exifMode) ? value.exifMode : '';
-  return { albumId, visibility, exifMode };
+  const compressFormat = typeof value.compressFormat === 'string' && COMPRESS_FORMATS.has(value.compressFormat)
+    ? value.compressFormat
+    : 'original';
+  const rawEdge = value.compressMaxEdge === undefined || value.compressMaxEdge === null ? '0' : String(value.compressMaxEdge);
+  const compressMaxEdge = COMPRESS_MAX_EDGES.has(rawEdge) ? rawEdge : '0';
+  const rawQuality = value.compressQuality === undefined || value.compressQuality === null ? '85' : String(value.compressQuality);
+  const compressQuality = COMPRESS_QUALITIES.has(rawQuality) ? rawQuality : '85';
+  return { albumId, visibility, exifMode, compressFormat, compressMaxEdge, compressQuality };
 }
 
 export function formatMediaCode(media, format = 'markdown', safeTitle = null) {
@@ -171,7 +184,12 @@ export function createPreferences({ storage = defaultStorage(), targetWindow = t
   function sameValue(a, b) {
     if (a === b) return true;
     if (a && b && typeof a === 'object' && typeof b === 'object') {
-      return a.albumId === b.albumId && a.visibility === b.visibility && a.exifMode === b.exifMode;
+      return a.albumId === b.albumId
+        && a.visibility === b.visibility
+        && a.exifMode === b.exifMode
+        && a.compressFormat === b.compressFormat
+        && a.compressMaxEdge === b.compressMaxEdge
+        && a.compressQuality === b.compressQuality;
     }
     return false;
   }

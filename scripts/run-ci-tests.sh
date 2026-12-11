@@ -25,10 +25,15 @@ echo "==> Python syntax check (bin, src)"
 "$PYTHON_BIN" -m py_compile bin/prelaunch-lib.py bin/serve-native.py
 
 if command -v "$NODE_BIN" >/dev/null 2>&1; then
-  echo "==> JS ESM syntax check (public/assets)"
+  echo "==> JS ESM syntax check (public/assets, public/sw.js, integrations/mcp-cli, tests)"
   while IFS= read -r -d '' file; do
     "$NODE_BIN" --check "$file"
   done < <(find public/assets -maxdepth 3 -type f -name '*.js' ! -path 'public/assets/releases/*' -print0)
+  "$NODE_BIN" --check public/sw.js
+  for mjs in integrations/mcp-cli/*.mjs tests/*.mjs; do
+    "$NODE_BIN" --check "$mjs"
+  done
+  "$NODE_BIN" -e 'const fs=require("fs"); for (const f of ["public/manifest.webmanifest","public/assets/locales/en.json","public/assets/locales/zh-CN.json"]) JSON.parse(fs.readFileSync(f,"utf8"));'
 fi
 
 TMP_RUN="$(mktemp -d "${TMPDIR:-/tmp}/gallery-ci-run.XXXXXX")"
@@ -107,6 +112,17 @@ for t in "${PY_TESTS[@]}"; do
   echo "  -> $t"
   "$PYTHON_BIN" "$t" </dev/null >/dev/null
 done
+
+if command -v "$NODE_BIN" >/dev/null 2>&1; then
+  echo "==> Node.js CLI & MCP integration tests"
+  NODE_TESTS=(
+    tests/v3-creator-mcp.mjs
+  )
+  for t in "${NODE_TESTS[@]}"; do
+    echo "  -> $t"
+    "$NODE_BIN" "$t" </dev/null >/dev/null
+  done
+fi
 
 echo "==> Static asset build smoke check (isolated temp copy)"
 TMP_BUILD="$TMP_RUN/asset-smoke"

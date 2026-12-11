@@ -28,6 +28,7 @@ final class AuthModule
                 'user' => $this->app->features['accounts'] ? $this->publicUser($this->app->user) : null,
                 'csrf' => $_SESSION['csrf'],
                 'two_factor_pending' => $this->app->user === null && is_array($_SESSION['pending_2fa'] ?? null) && ($_SESSION['pending_2fa']['expires_at'] ?? 0) >= time(),
+                'media_capabilities' => \Gallery\MediaCapabilities::detect($this->app),
             ]);
         }
         if ($path === '/api/account/password/set') {

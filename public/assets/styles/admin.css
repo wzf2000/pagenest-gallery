@@ -1466,3 +1466,52 @@ canvas.brand-watermark-preview {
     width: 100%;
   }
 }
+
+/* Phase 4: Writing Tool Config Generators (/api-v1 & /settings/api) */
+.pg-tool-configs-card {
+  margin-top: 20px;
+  min-width: 0;
+}
+.pg-tool-configs-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px 16px;
+  margin-top: 14px;
+}
+.pg-tool-configs-controls .field {
+  min-width: 0;
+  margin-bottom: 4px;
+}
+.pg-tool-tabs {
+  margin-top: 10px;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.pg-tool-tab {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.pg-tool-config-hint {
+  margin-bottom: 10px;
+}
+.pg-tool-config-output {
+  width: 100%;
+  max-width: 100%;
+  min-height: 220px;
+  white-space: pre;
+  overflow-x: auto;
+  overflow-wrap: normal;
+  font-size: 12px;
+}
+.pg-tool-config-actions {
+  margin-top: 12px;
+}
+@media (max-width: 767px) {
+  .pg-tool-configs-controls {
+    grid-template-columns: 1fr;
+  }
+  .pg-tool-config-actions .button {
+    flex: 1 1 auto;
+  }
+}

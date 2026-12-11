@@ -32,4 +32,5 @@ return [
     'share_links' => true,
     'webhooks' => true,
     'ai_tagging' => false,
+    'heic_server_transcode' => false,
 ];

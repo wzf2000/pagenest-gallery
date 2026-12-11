@@ -3,6 +3,15 @@
 
 import { canResumeUpload, resumableUpload, cancelResumableUpload } from '../resumable-upload.js';
 import { COPY_FORMAT_OPTIONS, copyFormatMeta, formatMediaCode } from './preferences.js';
+import {
+  COMPRESS_MAX_EDGE_OPTIONS,
+  COMPRESS_QUALITY_OPTIONS,
+  availableCompressFormats,
+  detectCanvasEncoders,
+  formatCompressionSummary,
+  isHeicFile,
+  processUploadFile,
+} from './upload-compress.js';
 
 function batchCopyButtonLabel(formatId, t) {
   const map = {
@@ -89,6 +98,7 @@ export function createUploadFlow({
 
   function uploadFileKind(file) {
     if (!(file instanceof File)) return null;
+    if (isHeicFile(file)) return 'image';
     let mime = file.type.toLowerCase();
     if (mime === 'image/x-ms-bmp') mime = 'image/bmp';
     if (!mime || mime === 'application/octet-stream') {
@@ -96,6 +106,7 @@ export function createUploadFlow({
       mime = {
         jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
         webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif',
+        heic: 'image/heic', heif: 'image/heif',
         mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
       }[ext] || '';
     }
@@ -105,13 +116,21 @@ export function createUploadFlow({
 
   function uploadAccept() {
     const mimes = uploadMimes();
-    return [...mimes, ...(mimes.includes('image/bmp') ? ['image/x-ms-bmp'] : [])].join(',');
+    return [
+      ...mimes,
+      ...(mimes.includes('image/bmp') ? ['image/x-ms-bmp'] : []),
+      'image/heic',
+      'image/heif',
+      '.heic',
+      '.heif',
+    ].join(',');
   }
 
   async function refreshUploadLimits() {
     const result = await api('/api/features');
     state.limits = result.limits;
     state.features = result.features;
+    if (result.media_capabilities) state.mediaCapabilities = result.media_capabilities;
     const input = $('#upload-files');
     if (input) input.accept = uploadAccept();
     return result;
@@ -312,17 +331,151 @@ export function createUploadFlow({
     if (dialog.open) dialog.close();
   }
 
+  function effectiveUploadFile(file) {
+    return state.uploadCompressMap?.get(file)?.file || file;
+  }
+
+  function currentCompressionSettings(dialog = $('#upload-dialog')) {
+    const saved = preferences.getUploadDefaults();
+    const formatSel = dialog ? $('#upload-compress-format', dialog) : null;
+    const edgeSel = dialog ? $('#upload-compress-max-edge', dialog) : null;
+    const qualSel = dialog ? $('#upload-compress-quality', dialog) : null;
+    return {
+      compressFormat: formatSel?.value || saved.compressFormat || 'original',
+      compressMaxEdge: edgeSel?.value || saved.compressMaxEdge || '0',
+      compressQuality: qualSel?.value || saved.compressQuality || '85',
+    };
+  }
+
+  function compressionKey(settings) {
+    const caps = state.mediaCapabilities || {};
+    return [
+      settings.compressFormat,
+      settings.compressMaxEdge,
+      settings.compressQuality,
+      Boolean(caps.webp !== false),
+      Boolean(caps.avif === true),
+      Boolean(caps.heic_server_transcode === true),
+    ].join('|');
+  }
+
+  function syncCompressionSelectOptions(dialog, encoders) {
+    const select = $('#upload-compress-format', dialog);
+    if (!select) return;
+    const caps = state.mediaCapabilities || { webp: true, avif: false, heic_server_transcode: false };
+    const options = availableCompressFormats(caps, encoders);
+    const saved = preferences.getUploadDefaults();
+    const current = select.value || saved.compressFormat || 'original';
+    select.replaceChildren();
+    for (const opt of options) {
+      const node = el('option', '', t(opt.labelKey));
+      node.value = opt.id;
+      select.append(node);
+    }
+    const target = options.some((item) => item.id === current) ? current : 'original';
+    select.value = target;
+    if (saved.compressFormat !== target && encoders) {
+      preferences.setUploadDefaults({ compressFormat: target });
+    }
+  }
+
+  function updateQueueCompressionUI() {
+    const dialog = $('#upload-dialog');
+    if (!dialog) return;
+    const cards = $$('#upload-list .upload-queue-item', dialog);
+    let totalEffectiveBytes = 0;
+    let totalOriginalBytes = 0;
+    let hasUnsupported = false;
+    state.uploadFiles.forEach((file, index) => {
+      const entry = state.uploadCompressMap?.get(file);
+      const effective = entry?.file || file;
+      totalOriginalBytes += file.size;
+      totalEffectiveBytes += effective.size;
+      if (entry?.unsupported) hasUnsupported = true;
+      const card = cards[index];
+      if (!card) return;
+      card.classList.toggle('is-unsupported', Boolean(entry?.unsupported));
+      const metaNode = $('.upload-card-compression', card);
+      if (metaNode) {
+        if (!entry) {
+          metaNode.textContent = (uploadFileKind(file) === 'video' ? `${t('视频')} · ` : '') + bytes(file.size);
+        } else {
+          metaNode.textContent = formatCompressionSummary(entry, bytes, t);
+        }
+        metaNode.classList.toggle('is-savings', Boolean(entry?.status === 'compressed' && entry.processedSize < entry.originalSize));
+        metaNode.classList.toggle('is-warning', Boolean(entry?.unsupported));
+      }
+      const chunkBadge = $('.upload-chunk-badge', card);
+      const shouldChunk = canResumeUpload(state, effective);
+      if (chunkBadge) chunkBadge.hidden = !shouldChunk;
+    });
+    const summaryCount = $('#upload-queue-summary .upload-batch-count', dialog);
+    if (summaryCount) {
+      const queued = state.uploadFiles.length;
+      if (totalOriginalBytes > 0 && totalEffectiveBytes < totalOriginalBytes) {
+        const pct = Math.max(1, Math.round(((totalOriginalBytes - totalEffectiveBytes) / totalOriginalBytes) * 100));
+        summaryCount.textContent = `${queued} ${t('个文件')} · ${bytes(totalOriginalBytes)} → ${bytes(totalEffectiveBytes)} (-${pct}%)`;
+      } else {
+        summaryCount.textContent = `${queued} ${t('个文件')} · ${bytes(totalEffectiveBytes)}`;
+      }
+    }
+    const submitBtn = $('#upload-submit', dialog);
+    if (submitBtn) {
+      submitBtn.disabled = !state.uploadFiles.length || hasUnsupported || state.uploadBusy || !!state.uploadAlbumsLoading || !!state.uploadAlbumFailed || !!state.uploadMetadataLoading || !!state.uploadMetadataFailed;
+    }
+  }
+
+  async function prepareQueuedFiles() {
+    const dialog = $('#upload-dialog');
+    if (!dialog || !state.uploadFiles.length) {
+      updateQueueCompressionUI();
+      return [];
+    }
+    if (!state.uploadCompressMap) state.uploadCompressMap = new WeakMap();
+    const settings = currentCompressionSettings(dialog);
+    const key = compressionKey(settings);
+    const rev = state.uploadCompressRevision = (state.uploadCompressRevision || 0) + 1;
+    const encoders = await detectCanvasEncoders();
+    if (rev !== state.uploadCompressRevision || !dialog.isConnected) return [];
+
+    const tasks = state.uploadFiles.map(async (file) => {
+      const cached = state.uploadCompressMap.get(file);
+      if (cached && cached.key === key) return cached;
+      const result = await processUploadFile(file, settings, {
+        mediaCapabilities: state.mediaCapabilities || { webp: true, avif: false, heic_server_transcode: false },
+        encoders,
+        t,
+      });
+      const entry = { ...result, key };
+      if (rev === state.uploadCompressRevision) {
+        state.uploadCompressMap.set(file, entry);
+      }
+      return entry;
+    });
+    const results = await Promise.all(tasks);
+    if (rev === state.uploadCompressRevision && dialog.isConnected) {
+      updateQueueCompressionUI();
+    }
+    return results;
+  }
+
   function addUploadFiles(files) {
     if (state.uploadBusy) return;
     const accepted = [];
     const skipped = [];
     const limit = Number(state.limits.max_batch) || 10;
     const maximum = Number(state.limits.max_upload_bytes) || Infinity;
+    const settings = currentCompressionSettings();
+    const compressionActive = settings.compressFormat !== 'original' || Number(settings.compressMaxEdge) > 0;
     for (const file of files) {
       let reason = '';
-      if (!uploadFileKind(file)) reason = '不支持的文件类型';
+      const kind = uploadFileKind(file);
+      const isGif = file instanceof File && (file.type.toLowerCase() === 'image/gif' || /\.gif$/i.test(file.name));
+      const canShrink = compressionActive && kind === 'image' && !isGif;
+      const preLimit = canShrink ? Math.max(maximum, 128 * 1024 * 1024) : maximum;
+      if (!kind) reason = '不支持的文件类型';
       else if (!file.size) reason = '文件为空';
-      else if (file.size > maximum) reason = `超过单张 ${bytes(maximum)} 上限`;
+      else if (file.size > preLimit) reason = `超过单张 ${bytes(maximum)} 上限`;
       else if ([...state.uploadFiles, ...accepted].some((item) => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified)) reason = '已在队列中';
       else if (state.uploadFiles.length + accepted.length >= limit) reason = `本批最多 ${limit} 个文件`;
       if (reason) skipped.push({ name: file.name, reason });
@@ -351,6 +504,7 @@ export function createUploadFlow({
       $('#upload-form')?.before(feedback);
     }
     renderUploadFiles();
+    void prepareQueuedFiles();
   }
 
   function updateQueueCardsProgress(phase, percent = 0) {
@@ -425,7 +579,6 @@ export function createUploadFlow({
     const summary = $('#upload-queue-summary', dialog);
     if (summary) {
       summary.hidden = !queued;
-      $('.upload-batch-count', summary).textContent = `${queued} 个文件 · ${bytes(state.uploadFiles.reduce((sum, file) => sum + file.size, 0))}`;
       $('#upload-add-more', summary).disabled = state.uploadBusy;
     }
     const step = state.uploadBusy ? 'upload' : completed && !queued ? 'complete' : 'choose';
@@ -448,13 +601,13 @@ export function createUploadFlow({
       : queued ? '您可以继续添加图片，展开选项调整本批内容，然后开始上传。'
         : completed ? `已成功上传 ${completed} 个文件。下方可取得分享与嵌入代码。`
           : '您也可以从设备中选择图片。';
-    $('#upload-limits', dialog).textContent = `JPG PNG GIF WEBP BMP${state.features.video_uploads ? ' · MP4 MOV WEBM' : ''} · 最大 ${bytes(state.limits.max_upload_bytes)} · 每批 ${state.limits.max_batch} 个文件`;
+    $('#upload-limits', dialog).textContent = `JPG PNG GIF WEBP BMP${state.mediaCapabilities?.avif ? ' AVIF' : ''}${state.mediaCapabilities?.heic_server_transcode ? ' HEIC' : ''}${state.features.video_uploads ? ' · MP4 MOV WEBM' : ''} · 最大 ${bytes(state.limits.max_upload_bytes)} · 每批 ${state.limits.max_batch} 个文件`;
     $('#upload-options', dialog).hidden = !queued && !remoteOpen;
     $('#upload-panel-actions', dialog).hidden = !queued;
     $('#upload-submit', dialog).disabled = !queued || state.uploadBusy || !!state.uploadAlbumsLoading || !!state.uploadAlbumFailed || !!state.uploadMetadataLoading || !!state.uploadMetadataFailed;
     $('[data-close]', dialog).disabled = state.uploadBusy;
     const resumeControls = $('#upload-resume-controls', dialog);
-    if (resumeControls) resumeControls.hidden = !state.chunkResume || state.chunkResume.user_id !== state.user?.id || state.uploadFiles.length !== 1 || state.uploadFiles[0] !== state.chunkResume.file;
+    if (resumeControls) resumeControls.hidden = !state.chunkResume || state.chunkResume.user_id !== state.user?.id || state.uploadFiles.length !== 1 || effectiveUploadFile(state.uploadFiles[0]) !== state.chunkResume.file;
     const resumeCancel = $('#upload-resume-cancel', dialog);
     if (resumeCancel) resumeCancel.disabled = state.uploadBusy;
     const remoteInput = $('#upload-url-input', dialog);
@@ -462,6 +615,7 @@ export function createUploadFlow({
     const remoteSubmit = $('#upload-url-submit', dialog);
     if (remoteSubmit) remoteSubmit.disabled = state.uploadBusy || !!state.uploadAlbumsLoading || !!state.uploadAlbumFailed || !!state.uploadMetadataLoading || !!state.uploadMetadataFailed;
     refreshUploadDefaultsBadge();
+    updateQueueCompressionUI();
   }
 
   function initUploadPanelEvents(dialog) {
@@ -507,6 +661,43 @@ export function createUploadFlow({
     });
   }
 
+  async function consumeSharedTargetFiles() {
+    const params = new URLSearchParams(location.search);
+    if (params.get('shared') !== '1') return { files: [], title: '' };
+    if (typeof caches === 'undefined') return { files: [], title: '' };
+    try {
+      const cache = await caches.open('pagenest-share-target-v1');
+      const metaRes = await cache.match('/__pagenest_share_target_meta__');
+      if (!metaRes) {
+        await caches.delete('pagenest-share-target-v1').catch(() => {});
+        return { files: [], title: '' };
+      }
+      const meta = await metaRes.json().catch(() => null);
+      const files = [];
+      for (const item of meta?.files || []) {
+        if (!item?.path) continue;
+        const fileRes = await cache.match(item.path);
+        if (!fileRes) continue;
+        const blob = await fileRes.blob();
+        if (blob.size > 0) {
+          files.push(new File([blob], item.name || 'shared-media', {
+            type: item.type || blob.type || 'application/octet-stream',
+            lastModified: Number(item.lastModified) || Date.now(),
+          }));
+        }
+      }
+      await caches.delete('pagenest-share-target-v1').catch(() => {});
+      history.replaceState({}, '', '/upload');
+      return {
+        files,
+        title: typeof meta?.title === 'string' ? meta.title.trim() : '',
+      };
+    } catch {
+      await caches.delete('pagenest-share-target-v1').catch(() => {});
+      return { files: [], title: '' };
+    }
+  }
+
   async function renderUploadPage() {
     document.body.classList.add('page-upload');
     const view = $('#view');
@@ -514,7 +705,16 @@ export function createUploadFlow({
     const page = el('section', 'upload-page');
     page.append(el('h1', '', state.features.video_uploads ? '上传图片或视频' : '上传图片'), makeButton('选择文件', 'primary', () => openUpload()));
     view.append(page);
-    await openUpload();
+    if (!canUpload() && !state.user && state.features.accounts) {
+      const nextPath = location.pathname + location.search;
+      navigate('/login?next=' + encodeURIComponent(nextPath), { replace: true });
+      return;
+    }
+    const shared = await consumeSharedTargetFiles();
+    await openUpload(shared.files);
+    if (shared.title && $('#upload-title-input') && !$('#upload-title-input').value) {
+      $('#upload-title-input').value = shared.title.slice(0, 200);
+    }
   }
 
   async function openUpload(initialFiles = []) {
@@ -567,6 +767,30 @@ export function createUploadFlow({
             <input id="upload-files" class="screen-reader-only" tabindex="-1" aria-label="选择要上传的文件" type="file" accept="${uploadAccept()}" multiple>
             <p id="upload-limits" class="upload-limits"></p>
           </section>
+          <section id="upload-compress-bar" class="upload-compress-bar" aria-label="${t('上传前压缩')}">
+            <div class="upload-compress-head">
+              <strong class="upload-compress-title" data-i18n="上传前压缩">${t('上传前压缩')}</strong>
+              <span class="muted upload-compress-hint" data-i18n="自动跳过 GIF 动图、SVG 与视频">${t('自动跳过 GIF 动图、SVG 与视频')}</span>
+            </div>
+            <div class="upload-compress-grid">
+              <div class="field">
+                <label for="upload-compress-format" data-i18n="转换模式">${t('转换模式')}</label>
+                <select id="upload-compress-format"></select>
+              </div>
+              <div class="field">
+                <label for="upload-compress-max-edge" data-i18n="最大边长">${t('最大边长')}</label>
+                <select id="upload-compress-max-edge">
+                  ${COMPRESS_MAX_EDGE_OPTIONS.map((item) => `<option value="${item.id}">${item.labelKey ? t(item.labelKey) : item.label}</option>`).join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label for="upload-compress-quality" data-i18n="画质">${t('画质')}</label>
+                <select id="upload-compress-quality">
+                  ${COMPRESS_QUALITY_OPTIONS.map((item) => `<option value="${item.id}">${item.label}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+          </section>
           <div id="upload-queue-summary" class="upload-queue-summary" hidden><span class="upload-batch-count"></span><button class="button secondary small" id="upload-add-more" type="button">＋ 继续添加</button></div>
           <ul id="upload-list" class="upload-queue"></ul>
           <details id="upload-options" class="upload-options" hidden>
@@ -612,6 +836,35 @@ export function createUploadFlow({
       preferences.setUploadDefaults({ exifMode: exifSelect.value });
       refreshUploadDefaultsBadge();
     });
+
+    state.uploadCompressMap = new WeakMap();
+    const compressFormatSelect = $('#upload-compress-format', dialog);
+    const compressEdgeSelect = $('#upload-compress-max-edge', dialog);
+    const compressQualitySelect = $('#upload-compress-quality', dialog);
+    syncCompressionSelectOptions(dialog, null);
+    if (compressEdgeSelect && savedDefaults.compressMaxEdge && [...compressEdgeSelect.options].some((o) => o.value === savedDefaults.compressMaxEdge)) {
+      compressEdgeSelect.value = savedDefaults.compressMaxEdge;
+    }
+    if (compressQualitySelect && savedDefaults.compressQuality && [...compressQualitySelect.options].some((o) => o.value === savedDefaults.compressQuality)) {
+      compressQualitySelect.value = savedDefaults.compressQuality;
+    }
+    void detectCanvasEncoders().then((encoders) => {
+      if (dialog.isConnected && state.uploadGeneration === generation) {
+        syncCompressionSelectOptions(dialog, encoders);
+        void prepareQueuedFiles();
+      }
+    });
+    const onCompressSettingChange = () => {
+      preferences.setUploadDefaults({
+        compressFormat: compressFormatSelect?.value || 'original',
+        compressMaxEdge: compressEdgeSelect?.value || '0',
+        compressQuality: compressQualitySelect?.value || '85',
+      });
+      void prepareQueuedFiles();
+    };
+    compressFormatSelect?.addEventListener('change', onCompressSettingChange);
+    compressEdgeSelect?.addEventListener('change', onCompressSettingChange);
+    compressQualitySelect?.addEventListener('change', onCompressSettingChange);
 
     $('[data-close]', dialog).addEventListener('click', () => closeUploadDialog(dialog));
     $('#upload-choose', dialog).addEventListener('click', () => $('#upload-files', dialog).click());
@@ -721,7 +974,9 @@ export function createUploadFlow({
   function renderUploadFiles() {
     const list = $('#upload-list');
     if (!list) return;
-    if (state.chunkResume && !state.uploadFiles.includes(state.chunkResume.file)) state.chunkResume = null;
+    if (state.chunkResume && !state.uploadFiles.some((f) => f === state.chunkResume.file || effectiveUploadFile(f) === state.chunkResume.file)) {
+      state.chunkResume = null;
+    }
     for (const [file, url] of state.previewUrls) {
       if (!state.uploadFiles.includes(file)) {
         URL.revokeObjectURL(url);
@@ -730,12 +985,15 @@ export function createUploadFlow({
     }
     list.replaceChildren();
     state.uploadFiles.forEach((file, index) => {
+      const entry = state.uploadCompressMap?.get(file);
+      const effective = entry?.file || file;
       const item = el('li', 'upload-queue-item');
+      if (entry?.unsupported) item.classList.add('is-unsupported');
       const preview = el('div', 'preview');
       preview.append(el('span', 'upload-file-index', String(index + 1).padStart(2, '0')));
-      if (canResumeUpload(state, file)) {
-        preview.append(el('span', 'upload-chunk-badge', t('分片续传')));
-      }
+      const chunkBadge = el('span', 'upload-chunk-badge', t('分片续传'));
+      chunkBadge.hidden = !canResumeUpload(state, effective);
+      preview.append(chunkBadge);
       if (uploadFileKind(file) === 'video') {
         const placeholder = el('span', 'upload-video-preview');
         placeholder.append(svgIcon('play'), el('span', '', '视频'));
@@ -747,12 +1005,23 @@ export function createUploadFlow({
         photo.src = state.previewUrls.get(file);
         photo.alt = file.name;
         photo.decoding = 'async';
+        photo.onerror = () => {
+          if (!photo.isConnected) return;
+          const fallback = el('span', 'upload-video-preview upload-heic-preview');
+          fallback.append(svgIcon('image'), el('span', '', isHeicFile(file) ? 'HEIC' : t('预览不可用')));
+          photo.replaceWith(fallback);
+        };
         preview.append(photo);
       }
       const info = el('div', 'info');
       const fileName = el('strong', 'upload-file-name', file.name);
       fileName.title = file.name;
-      const meta = el('span', 'muted', (uploadFileKind(file) === 'video' ? '视频 · ' : '') + bytes(file.size));
+      const metaText = entry
+        ? formatCompressionSummary(entry, bytes, t)
+        : (uploadFileKind(file) === 'video' ? `${t('视频')} · ` : '') + bytes(file.size);
+      const meta = el('span', 'muted upload-card-compression', metaText);
+      if (entry?.status === 'compressed' && entry.processedSize < entry.originalSize) meta.classList.add('is-savings');
+      if (entry?.unsupported) meta.classList.add('is-warning');
       const cardStatus = el('span', 'upload-card-status muted');
       info.append(fileName, meta, cardStatus);
 
@@ -842,9 +1111,13 @@ export function createUploadFlow({
   }
 
   function persistDefaultsFromForm(form) {
+    const dialog = $('#upload-dialog');
     const patch = {
       visibility: $('#upload-visibility', form)?.value || '',
       exifMode: $('#upload-exif-mode', form)?.value || '',
+      compressFormat: $('#upload-compress-format', dialog || form)?.value || 'original',
+      compressMaxEdge: $('#upload-compress-max-edge', dialog || form)?.value || '0',
+      compressQuality: $('#upload-compress-quality', dialog || form)?.value || '85',
     };
     const albumSelect = $('#upload-album', form);
     if (albumSelect && !$('#upload-album-field', form)?.hidden) {
@@ -959,13 +1232,22 @@ export function createUploadFlow({
       errorArea(form, new Error(`每批最多上传 ${state.limits.max_batch} 个文件。`));
       return;
     }
-    const oversized = state.uploadFiles.find((file) => file.size > state.limits.max_upload_bytes);
+    await prepareQueuedFiles();
+    const preparedFiles = state.uploadFiles.map((file) => effectiveUploadFile(file));
+    const unsupportedItem = state.uploadFiles
+      .map((file) => state.uploadCompressMap?.get(file))
+      .find((entry) => entry?.unsupported);
+    if (unsupportedItem) {
+      errorArea(form, new Error(unsupportedItem.error || '队列中包含当前环境不支持的 HEIC/HEIF 文件，请先移除或转换格式。'));
+      return;
+    }
+    const oversized = preparedFiles.find((file) => file.size > state.limits.max_upload_bytes);
     if (oversized) {
       errorArea(form, new Error(`“${oversized.name}”超过单张大小上限。`));
       return;
     }
     const data = new FormData(form);
-    state.uploadFiles.forEach((file) => data.append('files[]', file));
+    preparedFiles.forEach((file) => data.append('files[]', file));
     for (const [key, value] of Object.entries(uploadMediaValues(form))) data.set(key, String(value));
     if (!data.get('album_id')) data.delete('album_id');
     data.delete('tags');
@@ -1020,8 +1302,8 @@ export function createUploadFlow({
           }
         }
       };
-      const file = state.uploadFiles[0];
-      const chunked = state.uploadFiles.length === 1 && canResumeUpload(state, file);
+      const file = preparedFiles[0];
+      const chunked = preparedFiles.length === 1 && canResumeUpload(state, file);
       if (!chunked) {
         const captchaToken = await requestUploadCaptchaToken();
         if (captchaToken) data.set('captcha_token', captchaToken);
