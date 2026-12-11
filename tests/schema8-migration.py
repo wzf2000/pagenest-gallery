@@ -196,7 +196,7 @@ def main() -> None:
             client = h.Client(base)
             st, body, _ = client.request('GET', '/api/features')
             assert st == 200
-            for flag, expected in (('trash', True), ('zip_export', True), ('timeline', True), ('share_links', True), ('webhooks', False), ('ai_tagging', False)):
+            for flag, expected in (('trash', True), ('zip_export', True), ('timeline', True), ('share_links', True), ('webhooks', True), ('ai_tagging', False)):
                 assert body['features'][flag] == expected, (flag, body['features'].get(flag))
             st, img_body, _ = client.request('GET', '/api/images/' + 'c' * 20)
             assert st == 200 and img_body['image']['title'] == 'v7 photo'

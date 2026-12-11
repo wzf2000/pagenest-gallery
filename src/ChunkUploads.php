@@ -26,7 +26,10 @@ final class ChunkUploads
         if (array_key_exists('title', $fields)) $fields['title'] = $uploads->text($fields['title'], 200, '标题');
         if (array_key_exists('description', $fields)) $fields['description'] = $uploads->text($fields['description'], 5000, '描述');
         $fields['visibility'] = $uploads->visibility($fields['visibility'] ?? 'public');
-        if (array_key_exists('album_id', $fields)) $fields['album_id'] = $uploads->albumId($fields['album_id']);
+        $resolvedAlbum = $uploads->albumId($fields['album_id'] ?? null);
+        if ($resolvedAlbum !== null || array_key_exists('album_id', $fields)) {
+            $fields['album_id'] = $resolvedAlbum;
+        }
         (new ContentMetadata($this->app))->validateInput($fields);
         (new MediaDetails($this->app))->validateUpload($fields);
         AuthSession::rateLimit($this->app, 'chunk-start-ip', $this->app->clientAddress(), 30, 3600);

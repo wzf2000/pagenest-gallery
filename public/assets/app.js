@@ -405,7 +405,7 @@ function safeReturnPath(value, fallback = '/') {
     const url = new URL(value, location.origin);
     const path = canonicalPath(url.pathname, state.site).replace(/\/$/, '') || '/';
     if (url.origin !== location.origin || ['/login', '/signup', '/account/password-forgot', '/account/two-factor', '/account/password-reset', '/account/email-confirm', '/account/email-pending'].includes(path)) return fallback;
-    const accepted = /^\/(?:api-v1|plugin|trash|timeline|explore(?:\/(?:recent|albums|tags|categories))?|search\/(?:images|albums|users)|upload|settings\/(?:api|modules|profile|password|connections|security|media|storage)|user\/[A-Za-z0-9_-]{3,32}(?:\/albums)?|manage(?:\/[A-Za-z0-9_-]+)?|consent|page\/[A-Za-z0-9_-]+|tag\/[a-f0-9]{20}|category\/[a-f0-9]{20}|mine|albums|modules|image\/[a-f0-9]{20}|album\/[a-f0-9]{20})?$/;
+    const accepted = /^\/(?:api-v1|plugin|trash|timeline|shares|s\/[A-Za-z0-9_-]{8,64}|explore(?:\/(?:recent|albums|tags|categories))?|search\/(?:images|albums|users)|upload|settings\/(?:api|shares|modules|profile|password|connections|security|media|storage)|user\/[A-Za-z0-9_-]{3,32}(?:\/albums)?|manage(?:\/[A-Za-z0-9_-]+)?|consent|page\/[A-Za-z0-9_-]+|tag\/[a-f0-9]{20}|category\/[a-f0-9]{20}|mine|albums|modules|image\/[a-f0-9]{20}|album\/[a-f0-9]{20})?$/;
     return accepted.test(path) ? preferredPath(path + url.search + url.hash, state.site) : fallback;
   } catch { return fallback; }
 }
@@ -775,18 +775,55 @@ async function copyText(text, { button = null, manageButtonFeedback = true, show
 
 function mountApiKeysPanel(panel) {
   if (!panel) return;
-  panel.innerHTML = `<p class="muted">为不同工具分别创建密钥。密钥只展示一次，撤销后立即失效。</p>
-    <form id="key-form" class="pg-inline-key-form"><div class="field"><label for="key-name">密钥名称</label><input id="key-name" name="name" required maxlength="80" placeholder="例如：ShareX / 本地脚本"></div><div class="error-box" data-error hidden></div><div class="form-actions"><button class="button primary" type="submit">创建密钥</button></div></form>
+  const scopeOptions = [
+    ['upload', 'upload · 上传媒体'],
+    ['read', 'read · 只读查询'],
+    ['manage', 'manage · 管理写入'],
+  ];
+  panel.innerHTML = `<p class="muted">为不同工具分别创建细粒度 API 密钥。密钥只展示一次，撤销或到期后立即失效。</p>
+    <form id="key-form" class="pg-inline-key-form">
+      <div class="field"><label for="key-name">密钥名称</label><input id="key-name" name="name" required maxlength="80" placeholder="例如：ShareX / 本地脚本"></div>
+      <div class="field">
+        <span class="pg-field-label">权限范围 (Scopes)</span>
+        <div class="pg-key-scopes-row">${scopeOptions.map(([val, lbl]) => `<label class="settings-checkbox check-option"><input type="checkbox" name="scopes" value="${val}" checked><span>${lbl}</span></label>`).join('')}</div>
+      </div>
+      <div class="pg-key-meta-grid">
+        ${state.features.albums ? '<div class="field"><label for="key-album">绑定目标相册（可选）</label><select id="key-album" name="album_id"><option value="">不限制相册</option></select></div>' : ''}
+        <div class="field"><label for="key-expires">有效期</label><select id="key-expires" name="expires_days"><option value="">永久有效</option><option value="7">7 天</option><option value="30">30 天</option><option value="90">90 天</option><option value="365">365 天</option></select></div>
+      </div>
+      <div class="error-box" data-error hidden></div>
+      <div class="form-actions"><button class="button primary" type="submit">创建密钥</button></div>
+    </form>
     <div id="key-secret"></div><div id="key-list" class="key-list"></div>
     <div class="notice">${state.features.api_v1 ? '兼容上传入口：POST /api/1/upload，支持 multipart 文件或 Base64 source，使用 X-API-Key 或 key 凭据；format=json、txt 或 redirect。不支持远程 URL 来源。' : '使用 Authorization: Bearer 密钥 调用 /api/images。兼容上传 API v1 模块当前已关闭。'}</div>`;
   const form = $('#key-form', panel);
+  const albumSelect = $('#key-album', form);
+  if (albumSelect) {
+    api('/api/albums?scope=mine').then((data) => {
+      if (!albumSelect.isConnected) return;
+      for (const alb of data?.items || []) {
+        const opt = el('option', '', alb.title);
+        opt.value = alb.id;
+        albumSelect.append(opt);
+      }
+    }).catch(() => {});
+  }
   form.addEventListener('submit', async (event) => {
     event.preventDefault(); setBusy(form, true); $('[data-error]', form).hidden = true;
     try {
-      const data = await api('/api/keys', { method: 'POST', body: Object.fromEntries(new FormData(form)) });
+      const scopes = $$('input[name="scopes"]:checked', form).map((cb) => cb.value);
+      const body = { name: $('#key-name', form).value.trim(), scopes };
+      if (albumSelect && albumSelect.value) body.album_id = albumSelect.value;
+      const expVal = $('#key-expires', form)?.value || '';
+      if (expVal) body.expires_days = Number(expVal);
+      const data = await api('/api/keys', { method: 'POST', body });
       const secret = $('#key-secret', panel); secret.replaceChildren();
       const box = el('div', 'success-box');
-      box.append(el('strong', '', '请立即保存，此密钥不会再次展示。'), el('code', 'secret-output', data.key), makeButton('复制密钥', 'secondary small', () => copyText(data.key)));
+      const scopeBadges = el('div', 'pg-key-badges');
+      for (const s of data.scopes || scopes) scopeBadges.append(el('span', 'pg-badge is-accent', s));
+      if (data.album_id) scopeBadges.append(el('span', 'pg-badge is-neutral', `${t('限定相册')}：${data.album_title || data.album_id}`));
+      if (data.expires_at) scopeBadges.append(el('span', 'pg-badge is-neutral', `${t('到期')} ${dateText(data.expires_at)}`));
+      box.append(el('strong', '', '请立即保存，此密钥不会再次展示。'), el('code', 'secret-output', data.key), scopeBadges, makeButton('复制密钥', 'secondary small', () => copyText(data.key)));
       secret.append(box); form.reset(); await loadKeys(panel); notify('密钥已创建');
     } catch (error) { errorArea(form, error); }
     finally { setBusy(form, false); }
@@ -809,7 +846,20 @@ async function loadKeys(scope = document) {
     const { items } = await api('/api/keys'); list.replaceChildren(el('h3', '', '现有密钥'));
     if (!items.length) { list.append(el('p', 'muted', '尚未创建任何密钥。')); return; }
     items.forEach((key) => {
-      const row = el('div', 'key-item'); const copy = el('div', 'key-item-meta'); copy.append(el('strong', '', key.name), el('span', 'muted', dateText(key.created_at)));
+      const row = el('div', 'key-item'); const copy = el('div', 'key-item-meta');
+      const head = el('div', 'pg-key-item-head');
+      head.append(el('strong', '', key.name));
+      const badges = el('div', 'pg-key-badges');
+      for (const s of key.scopes || ['upload', 'read', 'manage']) badges.append(el('span', 'pg-badge is-accent', s));
+      if (key.album_id) badges.append(el('span', 'pg-badge is-neutral', `${t('限定相册')}：${key.album_title || key.album_id}`));
+      if (key.expired) badges.append(el('span', 'pg-badge is-danger', t('已过期')));
+      else if (key.expires_at) badges.append(el('span', 'pg-badge is-warn', `${t('到期')} ${dateText(key.expires_at)}`));
+      else badges.append(el('span', 'pg-badge is-muted', t('永久有效')));
+      head.append(badges);
+      const usageParts = [`${t('创建于')} ${dateText(key.created_at)}`];
+      if (key.last_used_at) usageParts.push(`${t('最近使用')} ${dateText(key.last_used_at)}${key.last_used_ip ? ' (' + key.last_used_ip + ')' : ''}`);
+      else usageParts.push(t('尚未使用'));
+      copy.append(head, el('span', 'muted pg-key-usage', usageParts.join(' · ')));
       row.append(copy, makeButton('撤销', 'danger small', async () => {
         if (!confirm('确定撤销此密钥？使用此密钥的工具将无法继续上传。')) return;
         try { await api(`/api/keys/${key.id}`, { method: 'DELETE', body: {} }); $('#key-secret', scope)?.replaceChildren(); await loadKeys(scope); notify('密钥已撤销'); }
@@ -864,6 +914,7 @@ function updateAccount() {
       const menu = el('div', 'account-menu-content'); menu.append(routeLink(t('个人主页'), profilePath(state.user.username)), routeLink(t('我的图片'), '/mine'));
       if (state.features.albums) menu.append(routeLink(t('我的相册'), '/albums'));
       if (state.features.trash) menu.append(routeLink(t('回收站'), '/trash'));
+      if (state.features.share_links) menu.append(routeLink(t('分享管理'), '/shares'));
       menu.append(routeLink(t('存储与配额'), '/settings/storage'), routeLink(t('账户设置'), '/settings/profile'));
       if (state.features.api_keys) menu.append(routeLink(t('API 密钥'), '/settings/api'));
       if (state.features.management && ['admin', 'manager'].includes(state.user.role)) menu.append(routeLink(t('内容管理'), '/manage'));
@@ -1018,7 +1069,8 @@ async function renderRouteContent() {
   const authMode = path === '/login' ? 'login' : path === '/signup' ? 'register' : path === '/account/password-forgot' ? 'forgot' : null;
   const image = path.match(/^\/image\/([a-f0-9]{20})$/);
   const album = path.match(/^\/album\/([a-f0-9]{20})$/);
-  if (state.site.private && !state.user && !image && !album && !authMode && !accountMailMode && path !== '/account/two-factor' && path !== '/consent') {
+  const share = path.match(/^\/s\/([A-Za-z0-9_-]{8,64})$/);
+  if (state.site.private && !state.user && !image && !album && !share && !authMode && !accountMailMode && path !== '/account/two-factor' && path !== '/consent') {
     history.replaceState({}, '', '/login' + (path === '/' ? '' : '?next=' + encodeURIComponent(path + location.search)));
     return renderRoute();
   }
@@ -1072,6 +1124,19 @@ async function renderRouteContent() {
     await renderTimelineView(uiContext(), $('#view'), version);
     return;
   }
+  if (share) {
+    const { renderShareVisitorView } = await import('./ui/shares-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderShareVisitorView(uiContext(), $('#view'), share[1], version);
+    return;
+  }
+  if (path === '/shares' || path === '/settings/shares') {
+    if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
+    const target = path === '/settings/shares' ? settingsFrame('shares') : $('#view');
+    const { renderSharesOverview } = await import('./ui/shares-ui.js');
+    if (version === state.routeVersion) await renderSharesOverview(uiContext(), target, version, { standalone: path === '/shares' });
+    return;
+  }
   if (path === '/settings/media') { await renderMediaSettings(version); return; }
   if (path === '/settings/storage') {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
@@ -1092,7 +1157,7 @@ async function renderRouteContent() {
   if (/^\/manage(?:\/[A-Za-z0-9_-]+)?$/.test(path)) {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
     if (!state.features.management || !['admin', 'manager'].includes(state.user.role)) { renderDisabled('没有内容管理权限'); return; }
-    if (['/manage/storage', '/manage/audit', '/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
+    if (['/manage/storage', '/manage/audit', '/manage/webhooks', '/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
       await renderSharedAdministration(path, version); return;
     }
     const { mountManagement } = await import('./management-ui.js'); if (version !== state.routeVersion) return;
@@ -1197,6 +1262,7 @@ function settingsFrame(mode) {
   if (state.features.github_login) prefItems.push({ id: 'connections', label: '关联账户', path: '/settings/connections', icon: 'link' });
   if (state.features.two_factor) prefItems.push({ id: 'security', label: '安全', path: '/settings/security', icon: 'shield' });
   if (state.features.api_keys) prefItems.push({ id: 'api', label: 'API 密钥', path: '/settings/api', icon: 'code' });
+  if (state.features.share_links) prefItems.push({ id: 'shares', label: '分享管理', path: '/settings/shares', icon: 'link' });
   prefItems.push({ id: 'modules', label: '功能模块', path: '/settings/modules', icon: 'grid' });
   const { main } = renderTwoColumnShell(uiContext(), $('#view'), {
     kind: 'account',
@@ -1650,6 +1716,18 @@ async function renderGallery(version, { mine = false, album = null, search = fal
       zipBtn.id = 'album-zip-export';
       actions.append(zipBtn);
     }
+    if (album.owned && state.features.share_links && state.features.accounts) {
+      const shareLinksBtn = makeButton(t('管理分享链接'), 'secondary small', async () => {
+        try {
+          const { openShareManagerDialog } = await import('./ui/shares-ui.js');
+          await openShareManagerDialog(uiContext(), { targetType: 'album', targetId: album.id, title: album.title });
+        } catch (error) {
+          notify(error.message, 'error');
+        }
+      });
+      shareLinksBtn.id = 'album-share-links';
+      actions.append(shareLinksBtn);
+    }
     const first = el('div', 'album-owner-row'); first.append(owner, actions);
     const details = el('div', 'album-details');
     const statPill = el('span', 'album-stat-pill');
@@ -1846,8 +1924,17 @@ function renderApiPage() {
   }
   const content = el('section', 'content-width settings-content'); content.append(el('h1', '', 'API v1 上传接口'), el('p', '', '通过独立密钥上传图片，获取图片链接和嵌入代码。'));
   content.append(el('code', 'api-endpoint', endpointHref), el('p', '', endpointCopy));
-  if (state.features.api_keys && state.user) content.append(makeButton('管理 API 密钥', 'primary', openKeys)); else if (!state.user) content.append(routeLink('登录以管理密钥', '/login?next=/settings/api', 'button primary'));
+  if (!state.user) content.append(routeLink('登录以管理密钥', '/login?next=/settings/api', 'button primary'));
   if (state.user && state.features.api_keys && state.features.api_v1) { const download = el('a', 'button secondary', '下载 ShareX 配置'); download.id = 'sharex-config-download'; download.href = '/api/sharex-config'; download.download = 'gallery.sxcu'; content.append(download, el('p', 'muted form-hint', '导入 ShareX 配置后，将 API_KEY 替换为自己生成的 API 密钥。')); }
+  if (state.user && state.features.api_keys) {
+    const keysCard = el('section', 'pg-settings-card');
+    const head = el('div', 'pg-settings-card-head');
+    head.append(el('h2', '', 'Scoped API 密钥'), routeLink(t('在设置页查看'), '/settings/api', 'button ghost small'));
+    const keysMount = el('div', 'api-settings-copy');
+    keysCard.append(head, keysMount);
+    content.append(keysCard);
+    mountApiKeysPanel(keysMount);
+  }
   $('#view').replaceChildren(content);
 }
 function bindDialogBackdrop(dialog) {
@@ -1974,6 +2061,7 @@ function managementFrame(mode) {
       { id: 'audit', label: '审计日志', path: '/manage/audit', icon: 'audit' },
       { id: 'branding', label: '品牌与水印', path: '/manage/branding', icon: 'brand' },
     ];
+    if (state.features.webhooks) siteItems.push({ id: 'webhooks', label: 'Webhook 通知', path: '/manage/webhooks', icon: 'activity' });
     if (state.features.custom_pages) siteItems.push({ id: 'pages', label: '页面', path: '/manage/pages', icon: 'file', activeWhen: ['pages-editor'] });
     siteItems.push(
       { id: 'consent', label: '访问确认', path: '/manage/consent', icon: 'check' },
@@ -2002,6 +2090,7 @@ async function renderSharedAdministration(path, version) {
   if ((mode === 'pages' || mode === 'pages-editor') && !state.features.custom_pages) { content.append(el('p', 'notice', '自定义页面功能已关闭。')); return; }
   if (mode === 'storage') { siteTitle(t('存储治理')); const { renderAdminStorage } = await import('./ui/storage-ui.js'); if (version === state.routeVersion) await renderAdminStorage(uiContext(), content, version); return; }
   if (mode === 'audit') { siteTitle(t('审计日志')); const { renderAuditAdmin } = await import('./ui/audit-ui.js'); if (version === state.routeVersion) await renderAuditAdmin(uiContext(), content, version); return; }
+  if (mode === 'webhooks') { siteTitle(t('Webhook 通知')); const { renderWebhooksAdmin } = await import('./ui/webhooks-ui.js'); if (version === state.routeVersion) await renderWebhooksAdmin(uiContext(), content, version); return; }
   if (mode === 'abuse') { siteTitle(t('防滥用')); const { renderAbuseAdmin } = await import('./abuse-ui.js'); if (version === state.routeVersion) await renderAbuseAdmin(uiContext(), content, version); return; }
   if (mode === 'network') { siteTitle(t('网络访问')); const { renderNetworkPolicyAdmin } = await import('./network-policy-ui.js'); if (version === state.routeVersion) await renderNetworkPolicyAdmin(uiContext(), content); return; }
   if (mode === 'routes') { siteTitle(t('路径与语言')); const { renderRoutesAdmin } = await import('./site-routes-ui.js'); if (version === state.routeVersion) await renderRoutesAdmin(uiContext(), content, version); return; }

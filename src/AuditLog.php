@@ -36,6 +36,15 @@ final class AuditLog
         'page.update',
         'page.delete',
         'storage.dedupe',
+        'share.create',
+        'share.update',
+        'share.revoke',
+        'share.restore',
+        'share.delete',
+        'webhook.create',
+        'webhook.update',
+        'webhook.delete',
+        'webhook.test',
     ];
 
     public static function available(PDO $db): bool

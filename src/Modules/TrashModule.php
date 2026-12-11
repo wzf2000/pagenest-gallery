@@ -10,7 +10,9 @@ use Gallery\MediaDelivery;
 use Gallery\MediaPolicy;
 use Gallery\Roles;
 use Gallery\SearchIndex;
+use Gallery\ShareLinks;
 use Gallery\Storage\StorageManager;
+use Gallery\Webhooks;
 use PDO;
 
 /** Soft-delete Recycle Bin endpoints and private trashed thumbnail delivery. */
@@ -93,6 +95,7 @@ final class TrashModule
 
         $app->db->prepare("DELETE FROM legacy_aliases WHERE target_id IN ($marks) AND kind IN ('image', 'media')")->execute($ids);
         $app->db->prepare("UPDATE albums SET cover_image_id = NULL WHERE cover_image_id IN ($marks)")->execute($ids);
+        ShareLinks::deleteForImages($app->db, $ids);
         SearchIndex::removeMany($app->db, $ids);
         $deleteStmt = $app->db->prepare("DELETE FROM images WHERE id IN ($marks)");
         $deleteStmt->execute($ids);
@@ -302,6 +305,15 @@ final class TrashModule
                 error_log('Gallery: deferred trash purge cleanup remains queued.');
             }
         }
+        Webhooks::dispatch($this->app, 'image.deleted', [
+            'image_id' => $id,
+            'image_ids' => [$id],
+            'count' => 1,
+            'permanent' => true,
+            'trashed' => false,
+            'actor_id' => $user['id'],
+            'actor_username' => $user['username'] ?? '',
+        ]);
         $this->app->json(['ok' => true, 'id' => $id]);
     }
 
@@ -346,6 +358,18 @@ final class TrashModule
             } catch (\Throwable) {
                 error_log('Gallery: deferred empty-trash cleanup remains queued.');
             }
+        }
+        if ($rows !== []) {
+            $purgedIds = array_column($rows, 'id');
+            Webhooks::dispatch($this->app, 'image.deleted', [
+                'image_id' => count($purgedIds) === 1 ? $purgedIds[0] : '',
+                'image_ids' => $purgedIds,
+                'count' => count($purgedIds),
+                'permanent' => true,
+                'trashed' => false,
+                'actor_id' => $user['id'],
+                'actor_username' => $user['username'] ?? '',
+            ]);
         }
 
         $this->app->json([

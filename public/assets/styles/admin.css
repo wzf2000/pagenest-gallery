@@ -1354,3 +1354,115 @@ canvas.brand-watermark-preview {
   .pg-dedupe-item { flex-direction: column; align-items: stretch; }
   .pg-audit-detail-pills { max-width: none; }
 }
+
+/* Admin Webhooks (/manage/webhooks) */
+.pg-webhooks-admin {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.pg-webhook-form {
+  display: grid;
+  gap: 12px;
+}
+.pg-webhook-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.pg-webhook-events-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface-soft);
+}
+.pg-webhooks-list {
+  display: grid;
+  gap: 12px;
+}
+.pg-webhook-item {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface);
+  min-width: 0;
+}
+.pg-webhook-item-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 12px;
+}
+.pg-webhook-item-titlegroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pg-webhook-stats {
+  font-size: 12px;
+}
+.pg-webhook-url {
+  font-family: var(--pg-font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.pg-webhook-events-chips,
+.pg-webhook-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.pg-webhook-last-error {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in oklab, var(--pg-danger) 30%, transparent);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-danger-soft);
+  color: var(--pg-danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.pg-webhooks-deliveries-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.pg-webhooks-deliveries-head h2 {
+  margin: 0;
+}
+.pg-webhooks-delivery-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pg-webhook-err-cell {
+  max-width: 260px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.pg-webhooks-pager {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+@media (max-width: 767px) {
+  .pg-webhook-item-actions .button {
+    flex: 1 1 auto;
+  }
+  .pg-webhooks-delivery-filters {
+    width: 100%;
+  }
+}

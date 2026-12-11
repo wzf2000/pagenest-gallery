@@ -25,6 +25,15 @@ const ACTION_LABELS = {
   'page.update': '更新自定义页面',
   'page.delete': '删除自定义页面',
   'storage.dedupe': '重复文件安全合并',
+  'share.create': '创建分享链接',
+  'share.update': '更新分享链接',
+  'share.revoke': '撤销分享链接',
+  'share.restore': '恢复分享链接',
+  'share.delete': '删除分享链接',
+  'webhook.create': '创建 Webhook',
+  'webhook.update': '更新 Webhook',
+  'webhook.delete': '删除 Webhook',
+  'webhook.test': '测试发送 Webhook',
 };
 
 function actionTone(action) {

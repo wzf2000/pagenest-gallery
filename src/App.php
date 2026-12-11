@@ -30,6 +30,8 @@ use Gallery\Modules\StorageGovernanceModule;
 use Gallery\Modules\TrashModule;
 use Gallery\Modules\TimelineModule;
 use Gallery\Modules\ExportModule;
+use Gallery\Modules\ShareLinksModule;
+use Gallery\Modules\WebhooksModule;
 use Gallery\Migration\LegacyRoutes;
 use PDO;
 
@@ -40,6 +42,7 @@ final class App
     public array $features;
     public ?array $user = null;
     public bool $apiAuthenticated = false;
+    public ?array $apiKey = null;
     private ?array $parsedInput = null;
     private ?MediaPolicy $contentPolicy = null;
     // Read models live for this one GET request only. Mutations always use
@@ -124,15 +127,24 @@ final class App
         $this->contentReadCache = $method === 'GET'
             && (bool) preg_match('#^/api/(?:images|albums|users|library|tags|categories|search|timeline)(?:/|$)#D', $path);
         $this->albumRows = $this->managerReads = $this->imageOwnerRows = [];
-        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|timeline|upload|login|signup|api-v1|plugin|trash|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|storage)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
+        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|timeline|shares|s/[A-Za-z0-9_-]{8,64}|upload|login|signup|api-v1|plugin|trash|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|storage|shares)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
         $isPage = $isPage || ($legacyAlias !== null && $legacyAlias['kind'] !== 'media');
+        $isShareVisitor = ($this->features['share_links'] ?? false) && (
+            preg_match('#^/s/[A-Za-z0-9_-]{8,64}(?:/media/[a-f0-9]{20}/(?:original|thumb|medium))?$#D', $path) === 1
+            || preg_match('#^/api/(?:s|shares)/[A-Za-z0-9_-]{8,64}/unlock$#D', $path) === 1
+            || preg_match('#^/api/s/[A-Za-z0-9_-]{8,64}$#D', $path) === 1
+        );
+        if ($isShareVisitor) {
+            header('X-Robots-Tag: noindex, nofollow');
+            header('Referrer-Policy: no-referrer');
+        }
         if ($this->config['site']['private'] && $this->user === null) {
-            $sharedRead = (new PrivateSiteShare($this))->permits($method, $path, $legacyAlias);
+            $sharedRead = $isShareVisitor || (new PrivateSiteShare($this))->permits($method, $path, $legacyAlias);
             if ($sharedRead) {
                 header('X-Robots-Tag: noindex, nofollow');
                 header('Referrer-Policy: no-referrer');
             }
-            if (!$sharedRead && ($path === '/api/library' || preg_match('#^/api/(?:images|albums|users|account|tags|categories|pages|uploads|search|trash|timeline|export)(?:/|$)#D', $path))) {
+            if (!$sharedRead && ($path === '/api/library' || preg_match('#^/api/(?:images|albums|users|account|tags|categories|pages|uploads|search|trash|timeline|export|shares)(?:/|$)#D', $path))) {
                 throw new HttpError(401, '请先登录以访问本站内容');
             }
             if (!$sharedRead && $isPage && !in_array($path, ['/consent', '/login', '/signup', '/account/password-forgot', '/account/password-reset', '/account/email-confirm', '/account/email-pending', '/account/two-factor'], true)) {
@@ -148,6 +160,7 @@ final class App
         }
         if ($siteRoutes->redirectIfNeeded($method, $rawPath, $path)) return;
         (new AbuseProtection($this))->checkRequest($method, $path);
+        $this->enforceApiScope($method, $path);
         if (in_array($method, ['GET', 'HEAD'], true) && preg_match('#^/user/([A-Za-z0-9_-]{3,32})(/albums)?$#D', $path, $oldUser)) {
             $query = $this->db->prepare('SELECT u.* FROM username_aliases a JOIN users u ON u.id=a.user_id WHERE a.username=?');
             $query->execute([$oldUser[1]]); $canonical = $query->fetch();
@@ -204,7 +217,7 @@ final class App
             }
             $this->json(['public' => ['images' => $publicImages], 'mine' => $mine]);
         }
-        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, SharingModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
+        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, SharingModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
             $module = new $moduleClass($this);
             if ($module->handle($method, $path)) {
                 return;
@@ -378,14 +391,91 @@ final class App
         if ($explicit === '' || strlen($explicit) > 200) {
             throw new HttpError(401, 'API 密钥无效');
         }
-        $query = $this->db->prepare("SELECT u.id, u.username, u.display_name, u.created_at, u.role, u.status FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.token_hash = ? AND u.status = 'active' AND u.email_verified=1");
+        $query = $this->db->prepare(
+            "SELECT u.id, u.username, u.display_name, u.created_at, u.role, u.status, "
+            . "k.id AS key_id, k.name AS key_name, k.scopes AS key_scopes, k.album_id AS key_album_id, k.expires_at AS key_expires_at "
+            . "FROM api_keys k JOIN users u ON u.id = k.user_id "
+            . "WHERE k.token_hash = ? AND u.status = 'active' AND u.email_verified = 1"
+        );
         $query->execute([hash('sha256', $explicit)]);
-        $user = $query->fetch();
-        if (!$user) {
+        $row = $query->fetch();
+        $query->closeCursor();
+        if (!$row) {
             throw new HttpError(401, 'API 密钥无效或已撤销');
         }
-        $this->user = $user;
+        $expiresAt = is_string($row['key_expires_at'] ?? null) && $row['key_expires_at'] !== ''
+            ? $row['key_expires_at']
+            : null;
+        if ($expiresAt !== null && !ShareLinks::isFutureTime($expiresAt)) {
+            throw new HttpError(401, 'API 密钥已过期');
+        }
+        $rawScopes = is_string($row['key_scopes'] ?? null) ? $row['key_scopes'] : 'upload,read,manage';
+        $scopes = array_values(array_intersect(
+            ['upload', 'read', 'manage'],
+            array_filter(array_map('trim', explode(',', $rawScopes)))
+        ));
+        $keyId = (string) $row['key_id'];
+        $keyName = (string) $row['key_name'];
+        $keyAlbumId = is_string($row['key_album_id'] ?? null) && $row['key_album_id'] !== ''
+            ? $row['key_album_id']
+            : null;
+        unset($row['key_id'], $row['key_name'], $row['key_scopes'], $row['key_album_id'], $row['key_expires_at']);
+        $ip = mb_substr($this->clientAddress(), 0, 64, 'UTF-8');
+        $upd = $this->db->prepare('UPDATE api_keys SET last_used_at = ?, last_used_ip = ? WHERE id = ?');
+        $upd->execute([$this->now(), $ip, $keyId]);
+        $this->user = $row;
         $this->apiAuthenticated = true;
+        $this->apiKey = [
+            'id' => $keyId,
+            'name' => $keyName,
+            'scopes' => $scopes,
+            'album_id' => $keyAlbumId,
+            'expires_at' => $expiresAt,
+        ];
+    }
+
+    public function requireApiScope(string $scope): void
+    {
+        if (!$this->apiAuthenticated || $this->apiKey === null) {
+            return;
+        }
+        if (!in_array($scope, $this->apiKey['scopes'], true)) {
+            throw new HttpError(403, '该 API 密钥缺少所需的权限范围（' . $scope . '）');
+        }
+    }
+
+    private function enforceApiScope(string $method, string $path): void
+    {
+        if (!$this->apiAuthenticated || $this->apiKey === null) {
+            return;
+        }
+        if (in_array($path, ['/api/health', '/api/site', '/api/features', '/api/session', '/api/auth/providers'], true)) {
+            return;
+        }
+        if (($path === '/api/images' && $method === 'POST')
+            || ($path === '/api/images/from-url' && $method === 'POST')
+            || $path === '/api/1/upload'
+            || preg_match('#^/api/uploads(?:/|$)#D', $path) === 1) {
+            $this->requireApiScope('upload');
+            return;
+        }
+        if ($path === '/api/export/zip' && $method === 'POST') {
+            $this->requireApiScope('read');
+            return;
+        }
+        if (in_array($method, ['GET', 'HEAD'], true)
+            && (str_starts_with($path, '/media/') || str_starts_with($path, '/api/'))
+            && !preg_match('#^/api/s/[A-Za-z0-9_-]{8,64}$#D', $path)) {
+            $this->requireApiScope('read');
+            return;
+        }
+        if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)
+            && str_starts_with($path, '/api/')
+            && !str_starts_with($path, '/api/auth/')
+            && !preg_match('#^/api/(?:s|shares)/[A-Za-z0-9_-]{8,64}/unlock$#D', $path)
+            && !in_array($path, ['/api/consent', '/api/cookie-consent', '/api/language'], true)) {
+            $this->requireApiScope('manage');
+        }
     }
 
     /** Resolves only explicitly trusted proxy chains; raw forwarding headers are not identities. */

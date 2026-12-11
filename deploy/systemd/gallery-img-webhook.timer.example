@@ -1,0 +1,12 @@
+[Unit]
+Description=Run PageNest Gallery Async Webhook Delivery Worker every 30s
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=5s
+Persistent=true
+Unit=gallery-img-webhook.service
+
+[Install]
+WantedBy=timers.target

@@ -1180,6 +1180,22 @@ export function createLightboxViewer({
         notify(error.message, 'error');
       }
     }));
+    const openShareDlg = async () => {
+      try {
+        const { openShareManagerDialog } = await import('./shares-ui.js');
+        await openShareManagerDialog(
+          { state, t, el, api, notify, copyText, makeButton },
+          { targetType: 'image', targetId: activeImage.id, title: activeImage.title || activeImage.filename }
+        );
+      } catch (error) {
+        notify(error.message, 'error');
+      }
+    };
+    if (activeImage.owned && state.features.share_links && state.features.accounts) {
+      const shareMgrBtn = makeButton(t('管理分享链接'), 'secondary small', openShareDlg);
+      shareMgrBtn.id = 'viewer-share-links';
+      actions.append(shareMgrBtn);
+    }
     if (image.owned && state.features.uploads) {
       actions.prepend(makeButton(t('编辑'), 'secondary small', () => renderImageEdit(activeImage)), makeButton(t('删除'), 'danger small', () => deleteImage(activeImage)));
     } else if (!image.user_id && state.features.uploads) {
@@ -1335,6 +1351,11 @@ export function createLightboxViewer({
     link.readOnly = true;
     link.value = image.url_viewer;
     share.append(el('label', '', '页面链接'), link, makeButton('复制页面链接', 'secondary small', () => copyText(image.url_viewer)));
+    if (activeImage.owned && state.features.share_links && state.features.accounts) {
+      const panelShareBtn = makeButton(t('管理独立分享链接'), 'primary small', openShareDlg);
+      panelShareBtn.id = 'viewer-tab-share-links';
+      share.append(panelShareBtn);
+    }
     const oembedBlock = el('div', 'viewer-oembed-block');
     const syncOembedBlock = (item) => {
       oembedBlock.replaceChildren();

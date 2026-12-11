@@ -14,6 +14,7 @@ use Gallery\PageContent;
 use Gallery\Roles;
 use Gallery\StorageGovernance;
 use Gallery\StorageQuota;
+use Gallery\Webhooks;
 use PDO;
 use PDOException;
 
@@ -281,6 +282,15 @@ final class ManagementModule
             }
             throw $error;
         }
+        Webhooks::dispatch($this->app, 'image.moderated', [
+            'action' => $action,
+            'status' => $action === 'approve' ? 'approved' : 'rejected',
+            'image_id' => count($ids) === 1 ? $ids[0] : '',
+            'image_ids' => $ids,
+            'count' => count($ids),
+            'actor_id' => $this->app->user['id'] ?? null,
+            'actor_username' => $this->app->user['username'] ?? '',
+        ]);
         $this->app->json(['count' => count($ids)]);
     }
 

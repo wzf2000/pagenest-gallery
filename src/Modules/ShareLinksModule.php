@@ -1,0 +1,218 @@
+<?php
+declare(strict_types=1);
+
+namespace Gallery\Modules;
+
+use Gallery\App;
+use Gallery\HttpError;
+use Gallery\MediaDelivery;
+use Gallery\ShareLinks;
+use Gallery\Storage\StorageManager;
+
+/** Revocable multi-link share management and token-scoped visitor showcase endpoints. */
+final class ShareLinksModule
+{
+    public function __construct(private readonly App $app)
+    {
+    }
+
+    public function handle(string $method, string $path): bool
+    {
+        // Owner management endpoints
+        if ($path === '/api/shares') {
+            $this->app->requireFeature('share_links');
+            $this->app->requireFeature('accounts');
+            $user = $this->app->requireUser();
+            $service = new ShareLinks($this->app);
+            if ($method === 'GET') {
+                $targetType = $_GET['target_type'] ?? null;
+                $targetId = $_GET['target_id'] ?? null;
+                if ($targetType !== null && !is_string($targetType)) {
+                    throw new HttpError(422, '目标类型参数无效');
+                }
+                if ($targetId !== null && !is_string($targetId)) {
+                    throw new HttpError(422, '目标标识参数无效');
+                }
+                $this->app->json(['items' => $service->listForOwner($user['id'], $targetType, $targetId)]);
+            }
+            if ($method === 'POST') {
+                $this->app->authorizeMutation();
+                $this->app->json(['share' => $service->create($user, $this->app->input())], 201);
+            }
+            throw new HttpError(405, '分享管理接口不支持此请求方法');
+        }
+
+        if (preg_match('#^/api/shares/([a-f0-9]{20})$#D', $path, $match)) {
+            $this->app->requireFeature('share_links');
+            $this->app->requireFeature('accounts');
+            $user = $this->app->requireUser();
+            $service = new ShareLinks($this->app);
+            if ($method === 'PATCH') {
+                $this->app->authorizeMutation();
+                $this->app->json(['share' => $service->update($user, $match[1], $this->app->input())]);
+            }
+            if ($method === 'DELETE') {
+                $this->app->authorizeMutation();
+                $service->delete($user, $match[1]);
+                $this->app->json(['ok' => true]);
+            }
+            throw new HttpError(405, '分享链接接口不支持此请求方法');
+        }
+
+        // Visitor API: GET /api/s/:token
+        if (preg_match('#^/api/s/([A-Za-z0-9_-]{8,64})$#D', $path, $match)) {
+            $this->app->requireFeature('share_links');
+            if ($method !== 'GET') {
+                throw new HttpError(405, '分享访问接口仅支持 GET 请求');
+            }
+            $pageStr = $_GET['page'] ?? '1';
+            if (!is_string($pageStr) || !preg_match('/^[1-9][0-9]{0,5}$/D', $pageStr)) {
+                throw new HttpError(422, '页码无效');
+            }
+            header('X-Robots-Tag: noindex, nofollow');
+            header('Referrer-Policy: no-referrer');
+            header('Cache-Control: private, no-store');
+            $this->app->json((new ShareLinks($this->app))->visitorPayload($match[1], (int) $pageStr));
+        }
+
+        // Visitor unlock API: POST /api/s/:token/unlock (and /api/shares/:token/unlock alias)
+        if (preg_match('#^/api/(?:s|shares)/([A-Za-z0-9_-]{8,64})/unlock$#D', $path, $match)) {
+            $this->app->requireFeature('share_links');
+            if ($method !== 'POST') {
+                throw new HttpError(405, '解锁分享需要 POST 请求');
+            }
+            if ($this->app->apiAuthenticated) {
+                throw new HttpError(400, '分享解锁需要浏览器会话');
+            }
+            $this->app->authorizeMutation(true);
+            header('X-Robots-Tag: noindex, nofollow');
+            header('Referrer-Policy: no-referrer');
+            $password = $this->app->input()['password'] ?? null;
+            $this->app->json((new ShareLinks($this->app))->unlock($match[1], $password));
+        }
+
+        // Token-scoped media delivery: GET|HEAD /s/:token/media/:id/:variant
+        if (preg_match('#^/s/([A-Za-z0-9_-]{8,64})/media/([a-f0-9]{20})/(original|thumb|medium)$#D', $path, $match)) {
+            $this->app->requireFeature('share_links');
+            if (!in_array($method, ['GET', 'HEAD'], true)) {
+                throw new HttpError(405, '分享媒体仅支持 GET 和 HEAD');
+            }
+            $download = ($_GET['download'] ?? '') === '1';
+            $resolved = (new ShareLinks($this->app))->resolveMediaTarget($match[1], $match[2], $match[3], $download);
+            $this->streamShareMedia($resolved['image'], $match[3], $method, $resolved['allow_download'], $resolved['share']['id'], $download);
+        }
+
+        return false;
+    }
+
+    private function streamShareMedia(array $row, string $variant, string $method, bool $allowDownload, string $shareId, bool $download): never
+    {
+        (new MediaDelivery($this->app))->shareMedia($row, $variant, $method, $allowDownload, $shareId);
+
+        $storage = new StorageManager($this->app);
+        $asset = null;
+        $handle = null;
+        $previousAbort = ignore_user_abort(true);
+        try {
+            if ($method === 'HEAD') {
+                $size = $storage->size($row, $variant);
+            } else {
+                $asset = $storage->materialize($row, $variant);
+                $handle = @fopen($asset['path'], 'rb');
+                $stat = $handle !== false ? fstat($handle) : false;
+                if ($stat === false || !is_int($stat['size']) || $stat['size'] < 0) {
+                    throw new HttpError(404, '图片文件暂不可用');
+                }
+                $size = $stat['size'];
+            }
+            $status = 200;
+            $start = 0;
+            $length = $size;
+            $contentRange = null;
+            if ($method === 'GET' && array_key_exists('HTTP_RANGE', $_SERVER) && !isset($_SERVER['HTTP_IF_RANGE'])) {
+                $range = self::byteRange((string) $_SERVER['HTTP_RANGE'], $size);
+                if ($range === null) {
+                    $status = 416;
+                    $length = 0;
+                    $contentRange = 'bytes */' . $size;
+                } else {
+                    [$start, $end] = $range;
+                    $status = 206;
+                    $length = $end - $start + 1;
+                    $contentRange = 'bytes ' . $start . '-' . $end . '/' . $size;
+                }
+            }
+            if ($method === 'GET' && $status !== 416 && fseek($handle, $start) !== 0) {
+                throw new HttpError(503, '媒体文件暂不可读取');
+            }
+            http_response_code($status);
+            header('Cache-Control: private, no-store');
+            header('Pragma: no-cache');
+            header('Referrer-Policy: no-referrer');
+            header('X-Robots-Tag: noindex, nofollow');
+            header('Vary: Cookie');
+            header('Content-Type: ' . StorageManager::variantMime($row, $variant));
+            header('Accept-Ranges: bytes');
+            header('Content-Length: ' . $length);
+            if ($contentRange !== null) {
+                header('Content-Range: ' . $contentRange);
+            }
+            $extension = pathinfo($row[$variant === 'original' ? 'original_path' : $variant . '_path'], PATHINFO_EXTENSION);
+            $name = $row['id'] . ($variant === 'original' ? '' : '.' . $variant) . '.' . $extension;
+            $disposition = ($download && $allowDownload) ? 'attachment' : 'inline';
+            header('Content-Disposition: ' . $disposition . '; filename="' . $name . '"');
+            session_write_close();
+            if ($method === 'GET' && $status !== 416) {
+                $remaining = $length;
+                while ($remaining > 0 && !connection_aborted()) {
+                    $chunk = fread($handle, min(65536, $remaining));
+                    if ($chunk === false || $chunk === '') {
+                        error_log('Gallery: share media read ended before the declared response length.');
+                        break;
+                    }
+                    echo $chunk;
+                    $remaining -= strlen($chunk);
+                }
+            }
+        } finally {
+            if (is_resource($handle)) {
+                fclose($handle);
+            }
+            if ($asset !== null && $asset['temporary']) {
+                @unlink($asset['path']);
+            }
+            ignore_user_abort((bool) $previousAbort);
+        }
+        exit;
+    }
+
+    private static function byteRange(string $header, int $size): ?array
+    {
+        if ($size === 0 || strlen($header) > 256
+            || !preg_match('/^bytes=([0-9]*)-([0-9]*)$/iD', trim($header), $parts)
+            || ($parts[1] === '' && $parts[2] === '')) {
+            return null;
+        }
+        if ($parts[1] === '') {
+            $suffix = self::boundedDecimal($parts[2], $size);
+            return $suffix === 0 ? null : [max(0, $size - $suffix), $size - 1];
+        }
+        $start = self::boundedDecimal($parts[1], $size);
+        if ($start >= $size) {
+            return null;
+        }
+        $end = $parts[2] === '' ? $size - 1 : min(self::boundedDecimal($parts[2], $size), $size - 1);
+        return $end < $start ? null : [$start, $end];
+    }
+
+    private static function boundedDecimal(string $digits, int $maximum): int
+    {
+        $digits = ltrim($digits, '0');
+        if ($digits === '') {
+            return 0;
+        }
+        $bound = (string) $maximum;
+        return strlen($digits) > strlen($bound) || (strlen($digits) === strlen($bound) && strcmp($digits, $bound) >= 0)
+            ? $maximum : (int) $digits;
+    }
+}

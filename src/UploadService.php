@@ -229,7 +229,58 @@ final class UploadService
             }
             throw $error;
         }
+        $this->dispatchUploadWebhooks($items);
         return ['items' => $items, 'delete_tokens' => $tokens];
+    }
+
+    private function dispatchUploadWebhooks(array $items): void
+    {
+        if (!($this->app->features['webhooks'] ?? false) || $items === []) {
+            return;
+        }
+        $addedBytes = 0;
+        $routes = new SiteRoutes($this->app);
+        foreach ($items as $item) {
+            if (!empty($item['duplicate_reused'])) {
+                continue;
+            }
+            $addedBytes += max(0, (int) ($item['size'] ?? 0));
+            Webhooks::dispatch($this->app, 'image.uploaded', [
+                'image_id' => $item['id'],
+                'title' => $item['title'],
+                'filename' => $item['filename'],
+                'mime' => $item['mime'],
+                'width' => (int) $item['width'],
+                'height' => (int) $item['height'],
+                'size' => (int) $item['size'],
+                'visibility' => $item['visibility'],
+                'moderation_status' => $item['moderation_status'] ?? 'approved',
+                'album_id' => $item['album_id'],
+                'user_id' => $item['user_id'],
+                'username' => $this->app->user['username'] ?? '',
+                'url_viewer' => $this->app->baseUrl() . $routes->viewer('image', (string) $item['id'], (string) $item['title']),
+            ]);
+        }
+        if ($this->app->user !== null && $addedBytes > 0) {
+            $usage = StorageQuota::userUsage($this->app, $this->app->user['id']);
+            $limit = $usage['limit_bytes'];
+            if ($limit !== null && $limit > 0 && ($usage['usage_percent'] ?? 0.0) >= 80.0) {
+                $prevUsed = max(0, (int) $usage['used_bytes'] - $addedBytes);
+                $prevPct = ($prevUsed / $limit) * 100.0;
+                $crossed = ($prevPct < 80.0 && $usage['usage_percent'] >= 80.0)
+                    || ($prevPct < 95.0 && $usage['usage_percent'] >= 95.0);
+                if ($crossed) {
+                    Webhooks::dispatch($this->app, 'quota.warning', [
+                        'user_id' => $this->app->user['id'],
+                        'username' => $this->app->user['username'] ?? '',
+                        'used_bytes' => $usage['used_bytes'],
+                        'limit_bytes' => $limit,
+                        'remaining_bytes' => $usage['remaining_bytes'],
+                        'usage_percent' => $usage['usage_percent'],
+                    ]);
+                }
+            }
+        }
     }
 
     public function visibility(mixed $value): string
@@ -245,8 +296,19 @@ final class UploadService
 
     public function albumId(mixed $value): ?string
     {
+        $pinned = $this->app->apiAuthenticated ? ($this->app->apiKey['album_id'] ?? null) : null;
         if ($value === null || $value === '') {
-            return null;
+            if ($pinned === null) {
+                return null;
+            }
+            $value = $pinned;
+        } elseif ($pinned !== null) {
+            if (!is_string($value) || !preg_match('/^[a-f0-9]{20}$/D', $value)) {
+                throw new HttpError(422, '相册标识无效');
+            }
+            if ($value !== $pinned) {
+                throw new HttpError(403, '该 API 密钥已限定只能上传到指定相册');
+            }
         }
         $this->app->requireFeature('albums');
         $user = $this->app->requireUser();

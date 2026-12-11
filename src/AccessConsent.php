@@ -121,7 +121,9 @@ final class AccessConsent
         if ($this->exempt($path)) return false;
         if (!$this->settings()['enabled'] || $this->accepted()) return false;
         if (in_array($method, ['GET','HEAD'], true) && !str_starts_with($path, '/api/')
-            && !str_starts_with($path, '/media/') && !str_starts_with($path, '/profile-media/') && $path !== '/oembed' && $path !== '/json') {
+            && !str_starts_with($path, '/media/') && !str_starts_with($path, '/profile-media/')
+            && !preg_match('#^/s/[^/]+/media/#D', $path)
+            && $path !== '/oembed' && $path !== '/json') {
             $next = $_SERVER['REQUEST_URI'] ?? '/';
             $next = AuthSession::safeNext($next, '/');
             header('Location: /consent?next='.rawurlencode($next), true, 302);

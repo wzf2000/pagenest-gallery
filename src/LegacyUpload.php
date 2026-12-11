@@ -23,6 +23,7 @@ final class LegacyUpload
                 if ($key !== null && !is_string($key)) throw new HttpError(401, 'API 密钥格式无效');
                 if ($key !== null) $this->app->resolveApiKey($key); else $this->app->resolveApiKey();
                 if (!$this->app->apiAuthenticated) throw new HttpError(401, '请提供有效的 X-API-Key、Bearer 或 key 参数');
+                $this->app->requireApiScope('upload');
                 $this->app->authorizeMutation();
                 $this->uploadResponse($input, false);
             }
@@ -36,14 +37,21 @@ final class LegacyUpload
             $action = $input['action'] ?? $_SERVER['HTTP_X_ACTION'] ?? null;
             if (!is_string($action)) throw new HttpError(422, '请指定上传兼容动作');
             if ($action === 'upload') {
+                $this->app->requireApiScope('upload');
                 $type = $input['type'] ?? 'image';
                 if (!is_string($type) || !in_array($type, ['image','file'], true) || isset($input['what'])) {
                     throw new HttpError(422, '此兼容入口只处理图库图片上传');
                 }
                 $this->uploadResponse($input, true);
             }
-            if ($action === 'list') $this->guestList($input);
-            if ($action === 'delete') $this->deleteAction($input);
+            if ($action === 'list') {
+                $this->app->requireApiScope('read');
+                $this->guestList($input);
+            }
+            if ($action === 'delete') {
+                $this->app->requireApiScope('manage');
+                $this->deleteAction($input);
+            }
             throw new HttpError(422, '尚不支持此旧版内部动作');
         } catch (HttpError $error) {
             $this->app->json(['status_code' => $error->status,
@@ -282,6 +290,7 @@ final class LegacyUpload
         try {
             $storage = new StorageManager($this->app); $storage->queueRemoval($row);
             SearchIndex::remove($this->app->db, $row['id']);
+            ShareLinks::deleteForImages($this->app->db, [$row['id']]);
             $q = $this->app->db->prepare('DELETE FROM images WHERE id=? AND user_id IS ? AND delete_hash IS ?');
             $q->execute([$row['id'], $row['user_id'], $row['delete_hash']]);
             if ($q->rowCount() !== 1) throw new HttpError(409, '图片已变化，请刷新后重试');
@@ -290,6 +299,15 @@ final class LegacyUpload
             if ($this->app->db->inTransaction()) $this->app->db->rollBack();
             throw $error;
         }
+        Webhooks::dispatch($this->app, 'image.deleted', [
+            'image_id' => $row['id'],
+            'image_ids' => [$row['id']],
+            'count' => 1,
+            'permanent' => true,
+            'trashed' => false,
+            'actor_id' => $this->app->user['id'] ?? null,
+            'actor_username' => $this->app->user['username'] ?? 'guest',
+        ]);
         try { (new StorageManager($this->app))->runCleanup(3); }
         catch (\Throwable) { error_log('Gallery: guest media cleanup remains queued.'); }
     }

@@ -30,6 +30,6 @@ return [
     'zip_export' => true,
     'timeline' => true,
     'share_links' => true,
-    'webhooks' => false,
+    'webhooks' => true,
     'ai_tagging' => false,
 ];

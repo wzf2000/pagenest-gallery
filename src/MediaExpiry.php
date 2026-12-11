@@ -51,6 +51,7 @@ final class MediaExpiry
                     $query = $this->app->db->prepare('UPDATE albums SET cover_image_id=NULL WHERE cover_image_id=?');
                     $query->execute([$id]);
                     SearchIndex::remove($this->app->db, $id);
+                    ShareLinks::deleteForImages($this->app->db, [$id]);
                     $query = $this->app->db->prepare('DELETE FROM images WHERE id=? AND ' . $dueWhere);
                     $query->execute([$id, $now, $now]);
                     if ($query->rowCount() !== 1) throw new \RuntimeException('Expiry row changed during maintenance.');

@@ -29,6 +29,7 @@ function navIcon(name) {
     plug: ['M12 22v-5', 'M9 8V2', 'M15 8V2', 'M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z'],
     settings: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z'],
     shield: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z'],
+    link: ['M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71', 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'],
     user: ['M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2', 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z'],
     logout: ['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4', 'm16 17 5-5-5-5', 'M21 12H9'],
     login: ['M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4', 'm10 17 5-5-5-5', 'M15 12H3'],
@@ -70,12 +71,13 @@ export function createShellNav({
     const path = canonicalHere().replace(/\/$/, '') || '/';
     if (document.body.classList.contains('page-auth') || path === '/consent') return 'auth';
     if (!state.booted && preferences) {
-      if (path.startsWith('/image/') || path === '/login' || path === '/signup' || path.startsWith('/account/')) {
-        return path.startsWith('/image/') ? 'showcase' : 'auth';
+      if (path.startsWith('/image/') || path.startsWith('/s/') || path === '/login' || path === '/signup' || path.startsWith('/account/')) {
+        return (path.startsWith('/image/') || path.startsWith('/s/')) ? 'showcase' : 'auth';
       }
       const hint = preferences.getShellHint();
       if (hint === 'workspace') return 'workspace';
     }
+    if (path.startsWith('/s/')) return 'showcase';
     if (!state.user) return 'showcase';
     if (path.startsWith('/image/')) return 'showcase';
     if (path.startsWith('/album/') && state.album && !state.album.owned) {
@@ -251,6 +253,7 @@ export function createShellNav({
       if (state.features.search) libraryItems.push(buildNavItem('高级搜索', '/search/images', 'search'));
 
       const toolsItems = [];
+      if (state.features.share_links) toolsItems.push(buildNavItem('分享管理', '/shares', 'link'));
       if (state.features.api_v1 || state.features.api_keys) toolsItems.push(buildNavItem('API 密钥', '/api-v1', 'code'));
       toolsItems.push(buildNavItem('嵌入插件', '/plugin', 'plug'));
 
@@ -332,6 +335,7 @@ export function createShellNav({
     if (path === '/timeline') return t('时间轴');
     if (path === '/albums') return t('相册');
     if (path === '/trash') return t('回收站');
+    if (path === '/shares' || path === '/settings/shares') return t('分享管理');
     if (path === '/upload') return t('上传');
     if (path.startsWith('/explore/tags') || path.startsWith('/tag/')) return t('标签');
     if (path.startsWith('/explore/categories') || path.startsWith('/category/')) return t('分类');
@@ -366,8 +370,9 @@ export function createShellNav({
       } else if (!active && link.closest('#site-menu')) {
         if (target === '/mine' && ownProfile && here === ownProfile) active = true;
         else if (target === '/albums' && ownAlbums && here === ownAlbums) active = true;
-        else if (target === '/settings/profile' && here.startsWith('/settings/') && here !== '/settings/api') active = true;
+        else if (target === '/settings/profile' && here.startsWith('/settings/') && here !== '/settings/api' && here !== '/settings/shares') active = true;
         else if (target === '/manage' && here.startsWith('/manage')) active = true;
+        else if (target === '/shares' && here === '/settings/shares') active = true;
         else if (target === '/api-v1' && here === '/settings/api') active = true;
         else if (target === '/search/images' && here.startsWith('/search/')) active = true;
         else if (target === '/explore/recent' && (here === '/explore' || (here === '/' && state.site?.home_mode !== 'landing'))) active = true;

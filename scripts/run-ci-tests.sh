@@ -69,6 +69,7 @@ PY_TESTS=(
   tests/schema8-migration.py
   tests/v3-trash-quota-audit.py
   tests/v3-fts5-timeline-zip.py
+  tests/v3-shares-tokens-webhooks.py
 )
 if [[ "$MODE" == "--full" ]]; then
   PY_TESTS+=(

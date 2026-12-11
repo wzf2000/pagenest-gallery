@@ -30,6 +30,21 @@ final class MediaDelivery
         return $this->redirect($image, $key, $method, 'thumb', true);
     }
 
+    public function shareMedia(array $image, string $variant, string $method, bool $allowDownload, string $shareId): bool
+    {
+        if (!in_array($variant, ['original', 'thumb', 'medium'], true)) {
+            throw new \InvalidArgumentException('Invalid media variant.');
+        }
+        if (!$allowDownload && (($_GET['download'] ?? '') === '1')) {
+            throw new HttpError(403, '该分享链接已禁止下载原图');
+        }
+        $key = $image[match ($variant) {'original' => 'original_path', 'thumb' => 'thumb_path', 'medium' => 'medium_path'}] ?? null;
+        if (!is_string($key) || !StorageManager::validPath($key)) {
+            throw new \RuntimeException('Invalid managed media path.');
+        }
+        return $this->redirect($image, $key, $method, $variant, true, $shareId);
+    }
+
     public function retained(array $image, array $asset, string $method): bool
     {
         if (($this->app->config['media_delivery'] ?? 'proxy') !== 'oss-redirect') return false;
@@ -42,7 +57,7 @@ final class MediaDelivery
         return $this->redirect($image, $asset['object_key'], $method, 'retained:'.$asset['kind']);
     }
 
-    private function redirect(array $image, string $key, string $method, string $variant, bool $allowTrashed = false): bool
+    private function redirect(array $image, string $key, string $method, string $variant, bool $allowTrashed = false, ?string $shareId = null): bool
     {
         if (($this->app->config['media_delivery'] ?? 'proxy') !== 'oss-redirect') return false;
         if (!$allowTrashed && !$this->app->imageVisible($image)) throw new HttpError(404, '未找到该图片');
@@ -92,6 +107,7 @@ final class MediaDelivery
         // on album -> viewer -> back without re-downloading every thumbnail.
         $cacheKey = hash('sha256', json_encode([
             $this->app->user['id'] ?? null, $this->app->user['role'] ?? null,
+            $shareId,
             $image['storage_fingerprint'], $key, $variant, $image['sha256'] ?? '',
             $image['visibility'] ?? '', $image['album_id'] ?? null,
             $image['moderation_status'] ?? '', $image['updated_at'] ?? '',

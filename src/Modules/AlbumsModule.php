@@ -7,6 +7,7 @@ namespace Gallery\Modules;
 use Gallery\App;
 use Gallery\AlbumAccess;
 use Gallery\HttpError;
+use Gallery\ShareLinks;
 use PDO;
 
 final class AlbumsModule
@@ -292,6 +293,7 @@ final class AlbumsModule
             if ($statement->rowCount() !== 1) {
                 throw new HttpError(409, '请先移走或删除相册内的图片和子相册，再删除相册');
             }
+            ShareLinks::deleteForTarget($this->app->db, 'album', $album['id']);
             $this->app->db->commit();
         } catch (\Throwable $error) {
             if ($this->app->db->inTransaction()) {

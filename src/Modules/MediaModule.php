@@ -13,6 +13,7 @@ use Gallery\MediaPolicy;
 use Gallery\SearchIndex;
 use Gallery\Storage\StorageManager;
 use Gallery\UploadService;
+use Gallery\Webhooks;
 use PDO;
 
 final class MediaModule
@@ -338,8 +339,19 @@ final class MediaModule
             }
             throw $error;
         }
-        if ($action === 'delete' && $queued > 0) {
-            $this->cleanupAfterDelete(min(300, max(5, $queued + 2)));
+        if ($action === 'delete') {
+            if ($queued > 0) {
+                $this->cleanupAfterDelete(min(300, max(5, $queued + 2)));
+            }
+            Webhooks::dispatch($this->app, 'image.deleted', [
+                'image_id' => count($ids) === 1 ? $ids[0] : '',
+                'image_ids' => $ids,
+                'count' => count($ids),
+                'permanent' => !$trashed,
+                'trashed' => $trashed,
+                'actor_id' => $user['id'],
+                'actor_username' => $user['username'] ?? '',
+            ]);
         }
         $response = [
             'ok' => true,
@@ -449,6 +461,15 @@ final class MediaModule
                 }
                 throw $error;
             }
+            Webhooks::dispatch($this->app, 'image.deleted', [
+                'image_id' => $row['id'],
+                'image_ids' => [$row['id']],
+                'count' => 1,
+                'permanent' => false,
+                'trashed' => true,
+                'actor_id' => $this->app->user['id'],
+                'actor_username' => $this->app->user['username'] ?? '',
+            ]);
             $this->app->json([
                 'ok' => true,
                 'trashed' => true,
@@ -474,6 +495,15 @@ final class MediaModule
             throw $error;
         }
         $this->cleanupAfterDelete(max(5, $queued + 2));
+        Webhooks::dispatch($this->app, 'image.deleted', [
+            'image_id' => $row['id'],
+            'image_ids' => [$row['id']],
+            'count' => 1,
+            'permanent' => true,
+            'trashed' => false,
+            'actor_id' => $this->app->user['id'] ?? null,
+            'actor_username' => $this->app->user['username'] ?? 'guest',
+        ]);
         $this->app->json(['ok' => true, 'trashed' => false]);
     }
 
@@ -640,6 +670,7 @@ final class MediaModule
             if (!$this->app->apiAuthenticated) {
                 throw new HttpError(401, '请提供有效的 X-API-Key、Bearer 或 key 参数');
             }
+            $this->app->requireApiScope('upload');
             $this->app->authorizeMutation();
             $format = $input['format'] ?? $_GET['format'] ?? 'json';
             if (!is_string($format) || !in_array($format, ['json', 'txt', 'redirect'], true)) {
