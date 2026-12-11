@@ -23,6 +23,7 @@ function iconSvg(name) {
     timeline: ['M3 5h18v14H3z', 'M8 2v4', 'M16 2v4', 'M3 10h18', 'M8 14h3', 'M13 14h3'],
     link: ['M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71', 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'],
     webhook: ['M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2', 'm6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06', 'm12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8'],
+    sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({
@@ -508,6 +509,16 @@ export function createCommandPalette({
             path: '/manage/webhooks',
             icon: 'webhook',
             keywords: 'webhook feishu telegram discord notify 推送 通知 飞书',
+          });
+        }
+        if (state.user.role === 'admin' && state.features.ai_tagging) {
+          navRoutes.push({
+            id: 'nav-ai',
+            title: t('AI 识图与 OCR'),
+            subtitle: '/manage/ai',
+            path: '/manage/ai',
+            icon: 'sparkles',
+            keywords: 'ai vision ocr caption tag 识图 识别 文字',
           });
         }
       }

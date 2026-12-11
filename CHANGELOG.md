@@ -2,6 +2,64 @@
 
 All notable changes to **PageNest Gallery** are documented in this file.
 
+## [3.0.0] - 2026-12-11
+
+### Phase 1 — `schema 8` Foundation, Recycle Bin, Quotas & Audit Governance
+- **Explicit Reversible `schema 8` Migration**:
+  - Added ordered additive migrations under `schema/008-v3/` (`10-lifecycle-governance.sql`, `20-fts-timeline.sql`, `30-shares-tokens-webhooks.sql`, `40-ai-jobs.sql`) wired into `Gallery\Schema8` and `Gallery\Database::open()`.
+  - Added `bin/migrate.php` supporting `--check`, `--backup-only` (verified `VACUUM INTO` snapshot + `PRAGMA integrity_check`), and transactional `--execute` upgrades.
+- **Soft-Delete Recycle Bin (`回收站`)**:
+  - Added soft-delete retention (`deleted_at`, `deleted_by`, `purge_after`, configurable `trash_retention_days`, default 30 days) to single and bulk image deletion (`?permanent=1` / `permanent: true` for explicit hard purge).
+  - Enforced strict exclusion of soft-deleted records across public discovery, `/media/:id/:variant`, albums, FTS5 search, timeline, ZIP exports, and share links.
+  - Added `GET /api/trash`, `POST /api/trash/restore`, `GET/HEAD /api/trash/:id/thumb`, `DELETE /api/trash/:id`, `DELETE /api/trash`, automatic purge integration in `bin/media-expiry.php`, and `/trash` UI (`public/assets/ui/trash-ui.js`).
+- **Storage Quotas, Duplicate Governance & Audit Trail**:
+  - Added per-user storage quotas (`users.quota_bytes`) and site-wide default quotas enforced atomically in `UploadService` & `ChunkUploads`, with `/settings/storage` personal breakdown and `/manage/storage` admin analytics (`Gallery\StorageQuota`, `Gallery\StorageGovernance`).
+  - Added safe same-owner SHA-256 duplicate merger (`POST /api/manage/storage/dedupe`) that migrates album covers, tags, aliases, and share links while preserving physical objects referenced elsewhere.
+  - Added structured tamper-resistant `audit_logs` (`Gallery\AuditLog`) and filterable `/manage/audit` viewer (`public/assets/ui/audit-ui.js`).
+
+### Phase 2 — SQLite FTS5 Search Engine, Timeline View & Streaming ZIP Export
+- **SQLite FTS5 Trigram Search (`Gallery\SearchIndex`)**:
+  - Added `images_fts` (`tokenize='trigram'`) synchronized on upload, edit, tag updates, soft-delete, restore, permanent purge, and AI completion, plus `bin/rebuild-search-index.php` for index rebuild and EXIF `captured_at` backfill.
+  - Refactored `SearchModule` to query `images_fts` with indexed SQL pre-filters and safe `LIKE` fallback for 1–2 character CJK/ASCII terms; extended `SearchQuery` with `camera:`, `mime:`, `panorama:`, and `album:` operators.
+- **Chronological Timeline View (`/timeline` & `GET /api/timeline`)**:
+  - Extracted `captured_at` from EXIF `DateTimeOriginal` on upload (honoring `exif_mode=remove`) and built `/timeline` (`public/assets/ui/timeline-ui.js`) with sticky month headers, media-type filters (`all` / `image` / `video` / `panorama`), and zero-CLS Justified Grid rendering.
+- **ACL-Checked Streaming ZIP Export (`POST /api/export/zip`)**:
+  - Added `Gallery\ZipStreamer` & `ExportModule` enforcing item count and total byte ceilings, per-item ACL validation, and streaming ZIP output without buffering entire archives in RAM; integrated into Album headers and bulk selection toolbars.
+
+### Phase 3 — Revocable Share Links, Scoped API Tokens & Async Webhooks
+- **Revocable Multi-Link Share Links (`Gallery\ShareLinks`, `Gallery\Modules\ShareLinksModule`)**:
+  - Added independent share tokens per image or album (`GET/POST /api/shares`, `PATCH/DELETE /api/shares/:id`) with custom labels, optional expiry, optional password protection, `allow_download` toggle, view counters, and instant revocation/restoration.
+  - Added distraction-free zero-sidebar `/s/:token` Showcase route (`GET /api/s/:token`, `POST /api/s/:token/unlock`, `GET/HEAD /s/:token/media/:id/:variant`) plus `/shares` overview and Lightbox/Album Share Manager modal (`public/assets/ui/shares-ui.js`).
+- **Scoped API Tokens**:
+  - Extended `api_keys` with explicit scopes (`upload`, `read`, `manage`), optional pinned `album_id`, optional `expires_at`, and `last_used_at` / `last_used_ip` tracking enforced on Bearer authentication (`App::enforceApiScope()`).
+- **Async Webhook Notification System (`Gallery\Webhooks`, `Gallery\Modules\WebhooksModule`)**:
+  - Added `/manage/webhooks` (`public/assets/ui/webhooks-ui.js`) supporting **Feishu/Lark**, **Telegram**, **Discord**, and **Custom HMAC-SHA256** signed webhooks for `image.uploaded`, `image.deleted`, `image.moderated`, `share.created`, and `quota.warning`.
+  - Encrypted URLs and signing secrets at rest via `Gallery\Secrets` (AES-256-GCM), enforced strict SSRF guards, and added `bin/webhook-deliver.php` + `deploy/systemd/gallery-img-webhook.{service,timer}.example` with 5-attempt exponential backoff.
+
+### Phase 4 — Upload Compression / HEIC, Writing Tool Configs, PWA & Node 22 CLI / MCP Server
+- **Client-Side Upload Compression & HEIC Support (`public/assets/ui/upload-compress.js`)**:
+  - Added pre-upload client compression controls (Original / WebP / server-gated AVIF, max edge `1920` / `2560` / `3840` / unlimited, quality `75` / `85` / `92`) with negative-optimization fallback, automatic GIF/SVG/video passthrough, byte-savings badges, and HEIC/HEIF handling (Safari native decode + optional server-side `heic_server_transcode => false` bounded `heif-convert` / `magick`).
+- **Writing Tool Config Generators (`/api-v1` & `public/assets/ui/tool-configs-ui.js`)**:
+  - Added copy/download config templates for **PicGo / PicList**, **Typora**, **Obsidian**, **uPic**, **Raycast**, and **ShareX** synchronized with the active origin, Scoped API Token, and optional target album.
+- **PWA & Mobile Web Share Target**:
+  - Added `public/manifest.webmanifest` (with `share_target` -> `/upload`) and `public/sw.js` (immutable `/assets/releases/*` shell caching only; never caches `/api/*` or `/media/*`), wired into `AssetDelivery::serveRootAsset()` and `upload-flow.js`.
+- **Zero-Dependency Node.js 22 CLI & MCP Server (`integrations/mcp-cli/`)**:
+  - Added standalone `pagenest-cli.mjs` (`upload`, `search`, `albums`, `share`) and STDIO JSON-RPC 2.0 `pagenest-mcp.mjs` exposing `upload_image`, `search_images`, `list_albums`, and `create_share_link` with zero `npm` dependencies.
+
+### Phase 5 — Optional Async AI Vision & Screenshot OCR Pipeline, Docs & Release Prep
+- **Optional Async OpenAI-Compatible AI Vision & OCR (`Gallery\AiVision`, `Gallery\Modules\AiModule`, `bin/ai-worker.php`)**:
+  - Added default-OFF (`config/features.php` `'ai_tagging' => false`) multimodal Vision & OCR pipeline supporting OpenAI, Gemini-compatible endpoints, SiliconFlow, and local Ollama/vLLM.
+  - Added admin endpoints (`GET/PATCH /api/manage/ai`, `POST /api/manage/ai/backfill`, `GET /api/manage/ai/jobs`) registered before `ManagementModule`, manual trigger `POST /api/images/:id/ai-analyze` (owner/admin, non-trashed image MIME, rate-limited), and non-blocking `auto_on_upload` enqueueing in `UploadService`.
+  - Encrypted API keys at rest via `Gallery\Secrets` (never returned in API/audit logs), enforced strict SSRF guards (always blocking `169.254.169.254`, link-local, and RFC1918 networks; loopback `127.0.0.1` / `::1` / `localhost` permitted only when admin explicitly enables `allow_loopback`), bounded preview image reading (`medium`/`thumb` <= 4 MiB), sanitized JSON parsing (max 10 normalized deduped tags), immediate `SearchIndex::syncImage()` FTS5 updates for `ai_caption` & `ocr_text`, and 5-attempt exponential backoff with redacted errors.
+  - Added 2-column `/manage/ai` admin console (`public/assets/ui/ai-ui.js`), Lightbox Split Inspector AI Caption / OCR display & `#viewer-ai-analyze` trigger (`public/assets/ui/lightbox-viewer.js`), and `deploy/systemd/gallery-img-ai.{service,timer}.example`.
+- **Testing & Documentation**:
+  - Added `tests/v3-ai-ocr.py` (registered in `scripts/run-ci-tests.sh`) and `tests/ux-v3-phase5-browser.mjs`, plus complete `v3.0.0` updates across `AGENTS.md`, `README.md`, `README_zh-CN.md`, `docs/API-CONTRACT.md`, `docs/DEPLOYMENT.md`, and `docs/RELEASE-v3.0.0.md`.
+
+### Upgrade & Security Notes (`v2.0.0` → `v3.0.0`)
+- **Database Migration**: Run `php bin/migrate.php --backup-only`, then `php bin/migrate.php --execute` (`schema 7` → `schema 8`), followed by `php bin/rebuild-search-index.php` to populate `images_fts` and backfill `captured_at`.
+- **Static Assets**: Run `php bin/build-assets.php` (handled automatically by `./scripts/deploy.sh`) to generate immutable content-hashed assets including `ai-ui.js` and updated locales.
+- **Default-OFF Privacy**: `ai_tagging`, `heic_server_transcode`, and active webhook destinations remain inactive until explicitly enabled and configured by an administrator.
+
 ## [v2.0.0] - 2026-12-10
 
 ### Highlights — Editorial UX v2 Redesign (Zero Backend / Zero Schema Breakage)

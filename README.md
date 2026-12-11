@@ -14,7 +14,7 @@ A standalone, zero-dependency image hosting and media gallery built with **PHP 8
 [![Release](https://img.shields.io/github/v/release/wzf2000/pagenest-gallery?color=355848)](https://github.com/wzf2000/pagenest-gallery/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-355848.svg)](LICENSE)
 [![PHP 8.2+](https://img.shields.io/badge/PHP-8.2%2B-777BB4?logo=php&logoColor=white)](src/bootstrap.php)
-[![SQLite WAL](https://img.shields.io/badge/SQLite-WAL%20Schema%207-003B57?logo=sqlite&logoColor=white)](schema)
+[![SQLite WAL](https://img.shields.io/badge/SQLite-WAL%20Schema%208-003B57?logo=sqlite&logoColor=white)](schema)
 [![Zero Build](https://img.shields.io/badge/Dependencies-Zero%20Composer%20%2F%20Bundler-355848)](README.md)
 
 **English** · [简体中文](README_zh-CN.md) · [API Contract](docs/API-CONTRACT.md) · [Integrations](docs/INTEGRATIONS.md) · [Deployment](docs/DEPLOYMENT.md) · [Changelog](CHANGELOG.md)
@@ -25,10 +25,10 @@ A standalone, zero-dependency image hosting and media gallery built with **PHP 8
 
 ## Why PageNest Gallery?
 
-- **Zero Composer, Zero Frontend Bundler**: Pure PHP 8.2 backend and modular native ES modules frontend (`public/assets/styles/*` & `public/assets/ui/*`) with deterministic content-hashed static asset releases (`bin/build-assets.php`).
-- **Editorial UX v2 Workbench**: Warm Paper & Forest Pine Light / Slate-Pine Dark themes with zero-flash switching, adaptive dual-mode shell (collapsible `200px` workspace sidebar + automatic zero-sidebar Showcase mode), zero-CLS Justified Image Wall, 1-click hover copy, `⌘K` Command Palette, dual-pane Lightbox with `340px` Split Inspector, global drag/paste uploads, and grouped 2-column Settings & Admin.
-- **Private-by-Default Security**: `public/` is the sole web document root; SQLite databases, sessions, encryption keys, and credentials live outside `public/`. Every media read checks image and ancestor album ACLs before issuing short-lived method-bound signed URLs (`60s` default) or proxying.
-- **Production-Ready Ops**: Atomic `releases/<version>` + `current` symlink deployments, hardlinked historical static asset retention, verified GitHub Release tarballs, isolated staging regression scripts, and a portable Playwright E2E suite (`tests/ux-v2-browser.mjs`).
+- **Zero Composer, Zero Frontend Bundler**: Pure PHP 8.2 backend, modular native ES modules frontend (`public/assets/styles/*` & `public/assets/ui/*`), deterministic content-hashed static asset releases (`bin/build-assets.php`), and a zero-dependency Node.js 22 companion CLI + MCP Server (`integrations/mcp-cli/`).
+- **Editorial UX v2/v3 Workbench**: Warm Paper & Forest Pine Light / Slate-Pine Dark themes with zero-flash switching, adaptive dual-mode shell (collapsible `200px` workspace sidebar + automatic zero-sidebar Showcase mode), zero-CLS Justified Image Wall, Chronological Timeline (`/timeline`), 1-click hover copy, `⌘K` Command Palette backed by SQLite FTS5 trigram search, dual-pane Lightbox with `340px` Split Inspector, global drag/paste & client-compressed uploads, and grouped 2-column Settings & Admin.
+- **Private-by-Default Security**: `public/` is the sole web document root; SQLite databases (`schema 8`), sessions, encryption keys, and credentials live outside `public/`. Every media read, ZIP export, FTS5 search, and revocable share token enforces image and ancestor album ACLs before issuing short-lived method-bound signed URLs (`60s` default) or proxying.
+- **Production-Ready Ops & Integrations**: Atomic `releases/<version>` + `current` symlink deployments, hardlinked historical static asset retention, verified `schema 7 → schema 8` backups (`bin/migrate.php`), async encrypted Webhooks, optional async AI Vision/OCR (`ai_tagging => false` by default), and portable Playwright E2E suites.
 
 ---
 
@@ -37,18 +37,20 @@ A standalone, zero-dependency image hosting and media gallery built with **PHP 8
 ### 1. Gallery, Viewer & Upload Experience
 | Capability | Description |
 | :--- | :--- |
-| **Justified & Square Image Wall** | Zero-CLS DP-balanced Justified Grid and `1:1` Square Grid toggle, **1-Click Hover Copy** (`Markdown` / `URL` / `HTML` / `BBCode`), remembered preferences, 24-item pagination, and **`⌘K` / `Ctrl+K` Command Palette** for live search & quick actions. |
-| **Dual-Pane Lightbox & 360° Viewer** | Always-dark `<dialog>` stage with zoom/pan, keyboard shortcuts (`←`/`→`/`Esc`/`c`/`i`/`+`/`-`/`0`), mobile swipe, collapsible `340px` **Split Inspector** (bottom sheet on mobile), **0** extra list fetches on close, Top-Layer toasts, and interactive 360° panorama viewer. |
-| **Zero-Friction Uploads** | Full-viewport drag-and-drop overlay, global `Cmd/Ctrl+V` clipboard paste (input-safe), remembered album/visibility/EXIF defaults, completion **Batch Copy Bar**, resumable chunked uploads (`/api/uploads`), SSRF-guarded remote URL fetch, embeddable widget (`/upload-plugin`), and `/api/1/upload` + ShareX export. |
-| **Media Intelligence** | Safe EXIF allowlist reading & lossless privacy stripping (JPEG/PNG/WebP), opt-in owner deduplication, sensitive content blur/hide preferences, upload expiration, and video poster frame extraction via bounded `ffmpeg`/`ffprobe`. |
+| **Justified Wall, Timeline & FTS5 Search** | Zero-CLS DP-balanced Justified Grid and `1:1` Square Grid toggle, **Chronological Timeline** (`/timeline`) with EXIF `captured_at` month grouping, **SQLite FTS5 Trigram Search** (with 1–2 char CJK/ASCII `LIKE` fallback and `camera:` / `mime:` / `panorama:` / `album:` operators), **1-Click Hover Copy** (`Markdown` / `URL` / `HTML` / `BBCode`), and **`⌘K` Command Palette**. |
+| **Dual-Pane Lightbox, 360° & AI/OCR Card** | Always-dark `<dialog>` stage with zoom/pan, keyboard shortcuts (`←`/`→`/`Esc`/`c`/`i`/`+`/`-`/`0`), mobile swipe, collapsible `340px` **Split Inspector** (bottom sheet on mobile), AI Caption & OCR text card (when populated or triggered), and interactive 360° panorama viewer. |
+| **Zero-Friction Uploads, Compression & PWA** | Full-viewport drag-and-drop, global `Cmd/Ctrl+V` clipboard paste, client-side WebP/AVIF pre-upload compression with size-reduction guard, HEIC handling (Safari native decode + optional server transcode), resumable chunked uploads (`/api/uploads`), SSRF-guarded remote URL fetch, PWA (`manifest.webmanifest` + shell-only `sw.js` + Web Share Target), embeddable widget (`/upload-plugin`), and `/api/1/upload`. |
+| **Writing Tool Generators, CLI & MCP** | Ready-to-copy/download uploader configs on `/api-v1` for **PicGo / PicList**, **Typora**, **Obsidian**, **uPic**, **Raycast**, and **ShareX**, plus a **zero-dependency Node.js 22 CLI & STDIO MCP Server** (`integrations/mcp-cli/`). |
+| **Media Intelligence & Optional AI/OCR** | Safe EXIF allowlist reading & lossless stripping, opt-in owner deduplication, sensitive content controls, bounded `ffmpeg`/`ffprobe` video support, and **default-OFF** optional async OpenAI-compatible Vision & screenshot OCR pipeline (`bin/ai-worker.php`) feeding directly into FTS5 search. |
 
-### 2. Accounts, Albums & Access Control
+### 2. Accounts, Governance, Sharing & Access Control
 | Capability | Description |
 | :--- | :--- |
-| **Editorial Gate & Showcase Albums** | Redesigned `380px` editorial Auth Gate (honoring optional `auth_background`), explicit read-only exceptions for `unlisted` shared albums (`PrivateSiteShare`) in distraction-free zero-sidebar Showcase mode, plus customizable home modes. |
-| **Nested & Protected Albums** | Public, unlisted, private, and password-protected albums with nested sub-albums, custom covers with bounded fallback framing, batch selection actions, and entity tags. |
-| **Identity & 2FA** | Local accounts with Argon2id password upgrades, optional email confirmation & encrypted mail outbox (SMTP / Brevo), GitHub OAuth, TOTP 2FA with recovery codes, and personal Bearer API keys. |
-| **2-Column Settings & Moderation** | Grouped 2-column Account Settings & Site Administration with sticky dirty-save/revert bar, moderation queue with keyboard shortcuts (`j`/`k`/`x`/`a`/`r`), CIDR/rate-limit rules, optional Turnstile/hCaptcha/reCAPTCHA v3, Markdown pages, watermarks, and consent controls. |
+| **Recycle Bin & Streaming ZIP Export** | Soft-delete **Recycle Bin** (`/trash`, default 30-day retention, instant restore, permanent purge, and `bin/media-expiry.php` auto-cleanup) plus **ACL-checked streaming ZIP export** (`POST /api/export/zip`) for albums and selected items. |
+| **Revocable Multi-Link Shares (`/s/:token`)** | Multiple independent share links per image or album with custom labels, optional password lock, expiry, `allow_download` control, view counters, instant revoke/restore, and zero-sidebar Showcase view. |
+| **Quotas, Duplicate Governance & Audit Log** | Per-user & site-default storage quotas, personal `/settings/storage` & admin `/manage/storage` analytics, safe same-owner SHA-256 duplicate merge, and tamper-resistant `audit_logs` (`/manage/audit`). |
+| **Identity, Scoped Tokens & 2FA** | Local accounts with Argon2id, optional encrypted mail outbox (SMTP / Brevo), GitHub OAuth, TOTP 2FA with recovery codes, and **Scoped API Tokens** (`upload` / `read` / `manage`, pinned album, expiry, last-used audit). |
+| **Webhooks, Moderation & Policy** | Async encrypted **Webhooks** (`/manage/webhooks` + `bin/webhook-deliver.php`) for Feishu/Lark, Telegram, Discord, and Custom HMAC-SHA256; moderation queue (`j`/`k`/`x`/`a`/`r`), CIDR/rate-limit rules, optional Turnstile/hCaptcha/reCAPTCHA v3, Markdown pages, watermarks, and consent controls. |
 
 ### 3. Private Object Storage & Delivery
 | Capability | Description |
@@ -63,7 +65,7 @@ A standalone, zero-dependency image hosting and media gallery built with **PHP 8
 
 - **PHP 8.2+** with extensions: `pdo_sqlite`, `gd`, `fileinfo`, `mbstring`, `curl`, `openssl`
 - **Python 3.10+** (CLI maintenance helpers & integration test suite)
-- **Node.js 20+** (ESM syntax checks & optional Playwright browser tests)
+- **Node.js 22+** (ESM syntax checks, zero-dependency companion CLI/MCP server, and optional Playwright browser tests)
 - **Optional**: `/usr/bin/ffmpeg` and `/usr/bin/ffprobe` for video uploads and poster extraction
 
 ---
@@ -110,8 +112,9 @@ Run the deterministic local CI suite (PHP/Python/JS syntax checks, PHP unit test
 # Extended headless regression suite (same command run by GitHub Actions CI)
 ./scripts/run-ci-tests.sh --full
 
-# Portable Playwright E2E suite across all 5 UX v2 surfaces (1440 / 1024 / 390, Light & Dark)
+# Portable Playwright E2E suites (v2 baseline + v3 Phase 1–5 suites)
 node tests/ux-v2-browser.mjs
+node tests/ux-v3-phase5-browser.mjs
 ```
 
 ---
@@ -125,7 +128,7 @@ Production deployments use immutable release tarballs from **GitHub Releases** (
 ./scripts/sync-staging.sh --full
 
 # 2. Deploy a verified GitHub Release tag
-./scripts/deploy.sh --from-release v2.0.0 --confirm-production
+./scripts/deploy.sh --from-release v3.0.0 --confirm-production
 
 # 3. Instant atomic rollback (code/assets only; never overwrites SQLite data)
 ./scripts/deploy.sh --rollback --confirm-production
@@ -139,12 +142,13 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and sanitized server templates unde
 
 ```text
 .
-├── bin/                # Dev server, asset manifest builder, admin & cleanup CLIs
+├── bin/                # Dev server, asset builder, schema 8 migrator, search & AI/webhook CLIs
 ├── config/             # Feature flags, site defaults, and *.example templates
 ├── deploy/             # Sanitized Nginx, PHP-FPM, systemd, and deploy.env templates
-├── docs/               # API contract, integrations, deployment, and site-assets v1 spec
-├── public/             # Sole webroot (index.php, shell.html, native ESM assets)
-├── schema/             # Explicit SQLite schema definitions (schema 7)
+├── docs/               # API contract, integrations, deployment, v3 architecture & release notes
+├── integrations/       # Zero-dependency Node.js 22 CLI & STDIO MCP Server (mcp-cli/)
+├── public/             # Sole webroot (index.php, shell.html, manifest.webmanifest, sw.js, ESM)
+├── schema/             # Explicit SQLite schema definitions (schema 7 base + schema/008-v3/)
 ├── scripts/            # CI runner, remote staging sync, and atomic deploy/rollback
 ├── src/                # PHP 8.2 application modules, storage drivers, ACL & delivery
 └── tests/              # PHP unit tests, Python HTTP integration suites, browser specs

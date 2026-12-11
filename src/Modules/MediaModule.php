@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Gallery\Modules;
 
+use Gallery\AiVision;
 use Gallery\App;
 use Gallery\AlbumAccess;
 use Gallery\AuditLog;
@@ -10,6 +11,7 @@ use Gallery\ContentMetadata;
 use Gallery\HttpError;
 use Gallery\MediaDetails;
 use Gallery\MediaPolicy;
+use Gallery\Roles;
 use Gallery\SearchIndex;
 use Gallery\Storage\StorageManager;
 use Gallery\UploadService;
@@ -57,7 +59,12 @@ final class MediaModule
                 if (!$this->app->imageVisible($row)) {
                     throw new HttpError(404, '未找到该图片');
                 }
-                $this->app->json(['image' => $this->app->imageView($row)]);
+                $view = $this->app->imageView($row);
+                if (($this->app->features['ai_tagging'] ?? false) && $this->app->user !== null
+                    && ($row['user_id'] === $this->app->user['id'] || Roles::current($this->app) === 'admin')) {
+                    $view['ai_job'] = AiVision::latestJobForImage($this->app->db, $row['id']);
+                }
+                $this->app->json(['image' => $view]);
             }
             if ($method === 'PATCH') {
                 $this->edit($row);

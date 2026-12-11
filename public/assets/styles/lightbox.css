@@ -668,6 +668,79 @@ h1.viewer-heading {
   padding-top: 4px;
 }
 
+/* Phase 5: Split Inspector AI Caption & OCR Card */
+.inspector-ai-card {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-surface-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.inspector-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.inspector-ai-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--pg-accent);
+}
+.inspector-ai-title .inspector-section-title {
+  margin: 0;
+}
+.inspector-ai-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.inspector-ai-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.inspector-ai-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pg-ink-muted);
+}
+.inspector-ai-caption {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--pg-ink);
+  overflow-wrap: anywhere;
+}
+.inspector-ai-ocr {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 170px;
+  overflow: auto;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface);
+  color: var(--pg-ink-secondary);
+  font-family: var(--pg-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.inspector-ai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .viewer-panels .embed-format { width: 100%; margin-bottom: 10px; font-size: 12px; }
 .viewer-panels .code-output,
 .viewer-panels input {

@@ -1,0 +1,12 @@
+[Unit]
+Description=Run PageNest Gallery Async AI Vision & OCR Worker every 30s
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=5s
+Persistent=true
+Unit=gallery-img-ai.service
+
+[Install]
+WantedBy=timers.target

@@ -4,7 +4,7 @@ WordPress site asset protocol v1 is defined in [SITE-ASSETS-CONTRACT.md](SITE-AS
 
 Current version: 0.5.0. Existing routes remain compatible; new response fields are additive.
 
-Standalone PHP 8.2 implementation in namespace `Gallery` using SQLite (`schema 7`). Public document root is `public/`; database and original/derived media live outside `public/` under `APP_VAR_DIR` (default `var/`).
+Standalone PHP 8.2 implementation in namespace `Gallery` using SQLite (`schema 8`). Public document root is `public/`; database and original/derived media live outside `public/` under `APP_VAR_DIR` (default `var/`).
 
 `src/bootstrap.php` autoloads `Gallery\\*` from `src/`. `App` owns PDO `$db`, array `$config`, array `$features`, nullable array `$user`, bool `$apiAuthenticated`. Modules implement constructor `(App $app)` and `handle(string $method, string $path): bool`. A handled response terminates using `$app->json(array $body, int $status=200): never`. Return false for unmatched route. Throw `HttpError($status, $message)` for client errors.
 
@@ -200,3 +200,80 @@ Published pages include `format` and server-owned `rendered_html`. Raw HTML inpu
 Public `site.presentation` carries safe routes/language metadata; `site.display` carries safe rendered banners, Cookie choice and public analytics options. Fixed official CAPTCHA providers may add only required CSP sources when configured. Analytics only extends validated `connect-src`, never executes third-party scripts, defaults off and waits for explicit signed consent. The age-consent gate uses451 for protected APIs/media and does not supersede401/private ACL. Necessary auth/recovery/configuration repair endpoints remain reachable.
 
 This contract does not cover arbitrary raw HTML/CommonMark, full EXIF writeback, full-site translation/SEO, or live third-party CAPTCHA/analytics service testing.
+
+## Version 3.0.0 (Schema 8) additions
+
+All `v3.0.0` routes and database columns (`schema/008-v3/*.sql`, `PRAGMA user_version = 8`) preserve full backward compatibility with v1/v2 endpoints, storage fingerprints, and ACL invariants.
+
+### Feature Flags (`config/features.php` / `APP_FEATURES`)
+
+| Flag | Default | Scope |
+| --- | --- | --- |
+| `trash` | `true` | Soft-delete Recycle Bin (`/api/trash*`, `/trash`), configurable `trash_retention_days` (`1..3650`, default `30`) |
+| `zip_export` | `true` | ACL-checked streaming ZIP archive export (`POST /api/export/zip`) |
+| `timeline` | `true` | Chronological Timeline API & view (`GET /api/timeline`, `/timeline`) |
+| `share_links` | `true` | Revocable multi-link sharing (`/api/shares*`, `/s/:token*`) |
+| `webhooks` | `true` | Admin async Webhook registry, delivery logs, and `bin/webhook-deliver.php` |
+| `ai_tagging` | `false` | Optional async OpenAI-compatible AI Vision & screenshot OCR pipeline (`/api/manage/ai*`, `/api/images/:id/ai-analyze`, `bin/ai-worker.php`) |
+| `heic_server_transcode` | `false` | Optional bounded server-side HEIC/HEIF transcode (`heif-convert` / `magick`) |
+
+### Phase 1 — Recycle Bin, Quotas, Duplicate Governance & Audit Log
+
+| Route | Contract |
+| --- | --- |
+| `DELETE /api/images/:id`, `POST /api/images/bulk` (`action:"delete"`) | Moves owned items to Recycle Bin (`deleted_at`, `deleted_by`, `purge_after`) when `trash` enabled unless `?permanent=1` or `permanent:true`. Soft-deleted rows are excluded from public discovery, `/media/:id/:variant`, search, timeline, ZIP exports, and share links. |
+| `GET /api/trash` | Authenticated browser/API user (`?q=&page=1&scope=mine|all`; `scope=all` requires `admin`). Returns `{items,page,pages,total,total_bytes,retention_days,scope}` with private `thumb_url` (`/api/trash/:id/thumb`). |
+| `POST /api/trash/restore` | `{ids:[1..100]}` -> restores trashed items, clears missing album refs if deleted, re-syncs `images_fts`, records `image.restore` audit log. |
+| `DELETE /api/trash/:id`, `DELETE /api/trash` | Permanently deletes trashed item(s), queues unreferenced objects in `storage_cleanup`, records `image.purge` / `trash.empty`. |
+| `GET/HEAD /api/trash/:id/thumb` | Owner or admin read of trashed thumbnail only; never uses public `/media/`. |
+| `GET /api/account/storage` | Personal quota, active/trash byte counts, `by_album`, `by_type`, `by_month`, `largest_files`, and `duplicate_groups`. |
+| `GET /api/manage/storage` | Admin browser -> `{storage, analytics}` (totals, top users, duplicate groups, storage profile reference counts; no credentials/paths). |
+| `POST /api/manage/storage/dedupe` | Admin browser + CSRF + `{sha256, user_id?, keep_id?}` -> safely merges duplicate rows for one owner, reassigns covers/tags/aliases/share links, queues physical deletion only if unreferenced. |
+| `PATCH /api/manage/users/:id/quota` | Admin browser + CSRF + `{quota_bytes: null | >=0}` -> updates per-user storage cap and writes `user.quota_update` audit event. |
+| `GET /api/manage/audit` | Admin browser -> `{items,actions,page,per_page,pages,total}` supporting `?action=&actor=&q=&page=&per_page=`. |
+
+### Phase 2 — FTS5 Search, Timeline & Streaming ZIP Export
+
+- `GET /api/search`: `type=images` queries `images_fts` (`tokenize='trigram'`) across `title`, `description`, `filename`, `tags_text`, `ai_caption`, and `ocr_text` (with indexed SQL `LIKE` fallback for 1–2 char queries), plus extended operators `camera:`, `mime:`, `panorama:`, and `album:`.
+- `GET /api/timeline`: `?scope=public|mine&media=all|image|video|panorama&month=YYYY-MM&page=1&per_page=24` -> `{items,months,page,per_page,pages,total,scope,media,month}` ordered by `COALESCE(captured_at, created_at) DESC, id DESC`.
+- `POST /api/export/zip`: `{album_id}` or `{image_ids:[...]}` (mutually exclusive) -> streams `application/zip` with `Content-Disposition: attachment`, enforcing `zip_export_max_files` / `zip_export_max_bytes` and per-item ACL checks.
+
+### Phase 3 — Revocable Share Links, Scoped API Tokens & Webhooks
+
+| Route | Contract |
+| --- | --- |
+| `GET/POST /api/shares` | Owner lists (`?target_type=&target_id=`) or creates share links `{target_type:"image"\|"album",target_id,label?,password?,allow_download?,expires_at?\|expires_in?}` -> `{share}` 201 (`token` unique random URL capability). |
+| `PATCH/DELETE /api/shares/:id` | Owner updates `label`, `allow_download`, `password`/`clear_password`, `expires_at`/`expires_in`, `revoked:bool`, or permanently deletes share link. |
+| `GET /api/s/:token` | Visitor read (`X-Robots-Tag: noindex, nofollow`, `Referrer-Policy: no-referrer`); locked shares return `{locked:true,items:[],target:null}` with zero target/owner leaks. |
+| `POST /api/s/:token/unlock` | Browser + CSRF + `{password}` unlocks share token in session (also aliased at `/api/shares/:token/unlock`). |
+| `GET/HEAD /s/:token/media/:id/:variant` | Token-scoped media stream; rejects `?download=1` with `403` when `allow_download=0`; confines access strictly to target image or album images. |
+| `GET/POST /api/keys` | Extended with `scopes` subset of `["upload","read","manage"]`, optional `album_id` pinning, `expires_days`/`expires_at`, and `last_used_at` / `last_used_ip`. `App::enforceApiScope()` enforces scopes on Bearer requests. |
+| `GET/POST /api/manage/webhooks`, `PATCH/DELETE /api/manage/webhooks/:id` | Admin browser + CSRF; `provider` in `custom|feishu|telegram|discord`; `url` and `secret` encrypted via `Gallery\Secrets` (never returned in plaintext, only `url_masked` + `has_secret`); strict SSRF validation. |
+| `POST /api/manage/webhooks/:id/test`, `GET /api/manage/webhooks/deliveries` | Enqueues `webhook.test` delivery (`201`) or inspects paginated delivery outbox (`?state=&webhook_id=&event=`). |
+
+### Phase 4 — Capabilities, PWA & Companion CLI/MCP
+
+- `GET /api/features` and `GET /api/session` include `media_capabilities` (`webp`, `avif`, `heic_server_transcode`, etc.) used to gate client compression options.
+- `GET/HEAD /manifest.webmanifest` and `GET/HEAD /sw.js` served at webroot via `AssetDelivery::serveRootAsset()`; Service Worker caches `/assets/releases/*` immutable files only (never `/api/*` or `/media/*`) and forwards Web Share Target POST payloads cleanly into `/upload?shared=1`.
+- Companion zero-dependency Node.js 22 CLI (`integrations/mcp-cli/pagenest-cli.mjs`) and STDIO MCP Server (`integrations/mcp-cli/pagenest-mcp.mjs`) expose `upload_image`, `search_images`, `list_albums`, and `create_share_link` over existing scoped Bearer APIs.
+
+### Phase 5 — Optional Async AI Vision & Screenshot OCR (`ai_tagging`)
+
+All `/api/manage/ai*` routes and `/api/images/:id/ai-analyze` return `403` when `ai_tagging` is `false` (default).
+
+| Route | Contract |
+| --- | --- |
+| `GET /api/manage/ai` | Admin browser -> `{config:{endpoint_url,model,has_api_key,auto_on_upload,allow_loopback,tasks,timeout_seconds,configured}, stats:{pending,processing,done,failed,total,unanalyzed_images}, recent_jobs, available_tasks}`. Never returns plaintext API key. |
+| `PATCH /api/manage/ai` | Admin browser + CSRF -> updates `endpoint_url`, `model`, encrypted `api_key` / `clear_api_key`, `auto_on_upload`, `allow_loopback`, `tasks` (subset of `["caption","tags","ocr"]`), `timeout_seconds` (`2..120`). Enforces SSRF policy (permanently blocks `169.254.169.254`, link-local, RFC1918, non-HTTP(S); permits `127.0.0.1` / `::1` / `localhost` only when `allow_loopback:true`). |
+| `POST /api/manage/ai/backfill` | Admin browser + CSRF + `{limit?: 1..500, tasks?}` -> enqueues active unanalyzed image rows into `ai_jobs` without duplicating `pending`/`processing`/`done` items. |
+| `GET /api/manage/ai/jobs` | Admin browser (`?page=&per_page=&state=&image_id=`) -> paginated `ai_jobs` records with sanitized errors. |
+| `POST /api/images/:id/ai-analyze` | Enabled `ai_tagging` + logged-in owner or admin + CSRF + rate limit -> enqueues `ai_jobs` (`201`, or `200` with `already_queued:true` if already active). Rejects soft-deleted, expired, or non-image MIME items. |
+
+- `imageView()` adds `captured_at`, `ai_caption`, and `ocr_text` (and `GET /api/images/:id` adds `ai_job` for owner/admin when `ai_tagging` is enabled).
+
+### Schema 8 CLI Workers (`bin/`)
+
+- `bin/migrate.php [--check | --backup-only | --execute] [--var=/abs/dir]`
+- `bin/rebuild-search-index.php [--dry-run | --execute] [--var=/abs/dir]`
+- `bin/webhook-deliver.php [--var=/abs/dir] [--limit=20] [--dry-run | --execute]`
+- `bin/ai-worker.php [--var=/abs/dir] [--limit=10] [--dry-run | --execute]` (returns `{ok:true,enabled:false}` when `ai_tagging` is off; processes due jobs with 5-attempt exponential backoff and immediate `SearchIndex::syncImage()` FTS5 sync).

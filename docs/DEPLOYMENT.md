@@ -44,14 +44,14 @@ Configure local gitignored `ops/deploy.env` (see `deploy/deploy.env.example`), t
 Create a tagged release via Git + GitHub Actions:
 
 ```sh
-git tag -a v1.0.0 -m "Release v1.0.0"
-git push origin v1.0.0
+git tag -a v3.0.0 -m "Release v3.0.0"
+git push origin v3.0.0
 ```
 
 Once `.github/workflows/release.yml` finishes publishing the verified tarball and `SHA256SUMS.txt`:
 
 ```sh
-./scripts/deploy.sh --from-release v1.0.0 --confirm-production
+./scripts/deploy.sh --from-release v3.0.0 --confirm-production
 ```
 
 ### 3. Deploy Directly from Clean Local Git HEAD
@@ -66,4 +66,41 @@ Atomically flip `current` back to the previous retained code release and reload 
 
 ```sh
 ./scripts/deploy.sh --rollback --confirm-production
+```
+
+### 5. Upgrading Existing `schema 7` Databases to `v3.0.0` (`schema 8`)
+
+Before switching production traffic (or right after deploying the `v3.0.0` release before opening public requests), back up and migrate the SQLite database explicitly with `APP_VAR_DIR` pointing to the private runtime directory:
+
+```sh
+# 1. Inspect current schema version and integrity (read-only)
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/migrate.php --check
+
+# 2. Create a verified timestamped backup via VACUUM INTO under <APP_VAR_DIR>/backups/
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/migrate.php --backup-only
+
+# 3. Apply additive schema 8 migration inside BEGIN IMMEDIATE and verify integrity_check
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/migrate.php --execute
+
+# 4. Backfill EXIF captured_at and populate the SQLite FTS5 search index
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/rebuild-search-index.php
+```
+
+### 6. Background Workers & Optional systemd Timers
+
+Install the maintenance unit templates from `deploy/systemd/` as needed:
+
+- **Core Maintenance (`gallery-img-maintain.timer`)**: runs `bin/media-expiry.php --execute` (including soft-delete Recycle Bin purge) and `bin/storage-cleanup.php` + `bin/uploads-cleanup.php`.
+- **Async Webhooks (`deploy/systemd/gallery-img-webhook.{service,timer}.example`)**: runs `bin/webhook-deliver.php --limit=50` every 30s when `webhooks` is enabled.
+- **Optional AI Vision & OCR (`deploy/systemd/gallery-img-ai.{service,timer}.example`)**: runs `bin/ai-worker.php --limit=10` every 30s (exits immediately as a no-op unless `ai_tagging => true`).
+
+```sh
+sudo cp deploy/systemd/gallery-img-webhook.service.example /etc/systemd/system/gallery-img-webhook.service
+sudo cp deploy/systemd/gallery-img-webhook.timer.example /etc/systemd/system/gallery-img-webhook.timer
+sudo cp deploy/systemd/gallery-img-ai.service.example /etc/systemd/system/gallery-img-ai.service
+sudo cp deploy/systemd/gallery-img-ai.timer.example /etc/systemd/system/gallery-img-ai.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now gallery-img-webhook.timer
+# Enable AI worker only if APP_FEATURES enables ai_tagging:
+sudo systemctl enable --now gallery-img-ai.timer
 ```

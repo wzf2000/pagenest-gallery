@@ -230,6 +230,7 @@ final class UploadService
             throw $error;
         }
         $this->dispatchUploadWebhooks($items);
+        AiVision::enqueueOnUpload($this->app, $items);
         return ['items' => $items, 'delete_tokens' => $tokens];
     }
 

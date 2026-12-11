@@ -31,6 +31,7 @@ use Gallery\Modules\TrashModule;
 use Gallery\Modules\TimelineModule;
 use Gallery\Modules\ExportModule;
 use Gallery\Modules\ShareLinksModule;
+use Gallery\Modules\AiModule;
 use Gallery\Modules\WebhooksModule;
 use Gallery\Migration\LegacyRoutes;
 use PDO;
@@ -225,7 +226,7 @@ final class App
             }
             $this->json(['public' => ['images' => $publicImages], 'mine' => $mine]);
         }
-        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, SharingModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
+        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, SharingModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
             $module = new $moduleClass($this);
             if ($module->handle($method, $path)) {
                 return;
@@ -624,6 +625,8 @@ final class App
         }
         return $view + (new ContentMetadata($this))->view($row) + (new MediaDetails($this))->view($row) + [
             'captured_at' => ($row['exif_mode'] ?? 'preserve') === 'preserve' ? ($row['captured_at'] ?? null) : null,
+            'ai_caption' => (string) ($row['ai_caption'] ?? ''),
+            'ocr_text' => (string) ($row['ocr_text'] ?? ''),
             'url' => $base . '/media/' . $id . '/original',
             'url_viewer' => $base . (new SiteRoutes($this))->viewer('image', $row['id'], $row['title']),
             'thumb_url' => $base . '/media/' . $id . '/thumb',

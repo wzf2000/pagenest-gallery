@@ -45,6 +45,9 @@ final class AuditLog
         'webhook.update',
         'webhook.delete',
         'webhook.test',
+        'ai.settings_update',
+        'ai.backfill',
+        'ai.analyze',
     ];
 
     public static function available(PDO $db): bool

@@ -21,6 +21,7 @@ function viewerIcon(name) {
     download: ['M12 3v12', 'm7 10 5 5 5-5', 'M4 19h16'],
     prev: ['m15 18-6-6 6-6'],
     next: ['m9 18 6-6-6-6'],
+    sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({
@@ -1318,6 +1319,102 @@ export function createLightboxViewer({
       about.append(capture, el('p', 'muted form-hint', '按需读取此图片的拍摄信息，不会批量下载整个图库。'));
     }
 
+    const aiCard = el('section', 'inspector-ai-card');
+    aiCard.id = 'viewer-ai-card';
+    const syncAiCard = (item) => {
+      const caption = typeof item.ai_caption === 'string' ? item.ai_caption.trim() : '';
+      const ocrText = typeof item.ocr_text === 'string' ? item.ocr_text.trim() : '';
+      const canAnalyze = Boolean(
+        state.features.ai_tagging
+        && state.user
+        && (item.owned || state.user.role === 'admin')
+        && !isVideoMedia(item)
+      );
+      const jobState = item.ai_job?.state || '';
+      if (!caption && !ocrText && !canAnalyze) {
+        aiCard.replaceChildren();
+        aiCard.hidden = true;
+        return;
+      }
+      aiCard.hidden = false;
+
+      const head = el('div', 'inspector-ai-head');
+      const titleWrap = el('div', 'inspector-ai-title');
+      titleWrap.append(viewerIcon('sparkles'), el('h3', 'inspector-section-title', t('AI 描述 / 识别文字')));
+      head.append(titleWrap);
+
+      const statusBadge = el('span', 'pg-badge');
+      statusBadge.id = 'viewer-ai-status';
+      if (jobState === 'pending') {
+        statusBadge.className = 'pg-badge is-warn';
+        statusBadge.textContent = t('排队分析中');
+      } else if (jobState === 'processing') {
+        statusBadge.className = 'pg-badge is-accent';
+        statusBadge.textContent = t('正在分析');
+      } else if (jobState === 'failed') {
+        statusBadge.className = 'pg-badge is-danger';
+        statusBadge.textContent = t('分析失败');
+      } else if (caption || ocrText || jobState === 'done') {
+        statusBadge.className = 'pg-badge is-ok';
+        statusBadge.textContent = t('已完成');
+      } else {
+        statusBadge.hidden = true;
+      }
+      head.append(statusBadge);
+
+      const nodes = [head];
+      if (caption) {
+        const capBlock = el('div', 'inspector-ai-block');
+        const capText = el('p', 'inspector-ai-caption', caption);
+        capText.id = 'viewer-ai-caption';
+        capBlock.append(el('div', 'inspector-ai-label', t('AI 画面描述')), capText);
+        nodes.push(capBlock);
+      }
+      if (ocrText) {
+        const ocrBlock = el('div', 'inspector-ai-block');
+        const ocrHead = el('div', 'inspector-ai-label-row');
+        ocrHead.append(
+          el('span', 'inspector-ai-label', t('识别文字 (OCR)')),
+          makeButton(t('复制文字'), 'ghost small', () => copyText(ocrText))
+        );
+        const ocrPre = el('pre', 'inspector-ai-ocr', ocrText);
+        ocrPre.id = 'viewer-ai-ocr';
+        ocrBlock.append(ocrHead, ocrPre);
+        nodes.push(ocrBlock);
+      }
+      if (canAnalyze) {
+        const actionRow = el('div', 'inspector-ai-actions');
+        const btnLabel = (caption || ocrText) ? t('重新 AI 分析 / 提取文字') : t('AI 分析 / 提取文字');
+        const analyzeBtn = makeButton(btnLabel, 'secondary small', async () => {
+          analyzeBtn.disabled = true;
+          try {
+            const res = await api(`/api/images/${encodeURIComponent(item.id)}/ai-analyze`, { method: 'POST', body: {} });
+            if (!aiCard.isConnected || version !== state.routeVersion) return;
+            const nextJob = res?.job || { state: 'pending' };
+            item.ai_job = nextJob;
+            activeImage.ai_job = nextJob;
+            syncAiCard(activeImage);
+            notify(res?.already_queued ? t('该图片已在 AI 分析队列中') : t('已加入 AI 分析队列，等待后台 Worker 处理'));
+          } catch (error) {
+            if (aiCard.isConnected && version === state.routeVersion) {
+              notify(error.message || t('无法提交 AI 分析任务'), 'error');
+            }
+          } finally {
+            if (analyzeBtn.isConnected) {
+              analyzeBtn.disabled = (activeImage.ai_job?.state === 'pending' || activeImage.ai_job?.state === 'processing');
+            }
+          }
+        });
+        analyzeBtn.id = 'viewer-ai-analyze';
+        analyzeBtn.disabled = jobState === 'pending' || jobState === 'processing';
+        actionRow.append(analyzeBtn);
+        nodes.push(actionRow);
+      }
+      aiCard.replaceChildren(...nodes);
+    };
+    syncAiCard(activeImage);
+    about.append(aiCard);
+
     const embed = el('section', 'viewer-tab-panel');
     embed.dataset.panel = 'embed';
     embed.hidden = true;
@@ -1388,6 +1485,7 @@ export function createLightboxViewer({
       if (visibilityDd) visibilityDd.textContent = privacyName[effectivePrivacy(updated)];
       if (coverBtn) coverBtn.hidden = !updated.album_id;
       syncOembedBlock(updated);
+      syncAiCard(updated);
       updateNeighbors();
       syncQuickCopyUI();
     };
