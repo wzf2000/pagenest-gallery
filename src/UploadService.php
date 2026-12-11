@@ -412,6 +412,7 @@ final class UploadService
             'expires_at' => $options['expires_at'],
             'exif_mode' => $options['exif_mode'],
             'exif_json' => json_encode($options['exif_mode'] === 'remove' ? new \stdClass() : (object) ($capture['exif'] ?? []), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+            'captured_at' => $options['exif_mode'] === 'preserve' ? ImageMetadata::normalizeCapturedAt($capture['exif']['captured_at'] ?? null) : null,
             'is_panorama' => (int) ($options['is_panorama'] ?? ($capture['panorama'] ?? false)),
             'visibility' => $visibility,
             'original_path' => $original,
@@ -426,7 +427,8 @@ final class UploadService
         $columns = array_keys($row);
         $query = $this->app->db->prepare('INSERT INTO images (' . implode(', ', $columns) . ') VALUES (' . implode(', ', array_fill(0, count($columns), '?')) . ')');
         $query->execute(array_values($row));
-        $this->metadata->apply($row['id'], $input, true);
+        $this->metadata->apply($row['id'], $input, true, false);
+        SearchIndex::syncImage($this->app->db, $row['id'], true);
         // Metadata and defaults are persisted by their respective modules; use
         // the stored row for the immediate upload response as well.
         $query = $this->app->db->prepare('SELECT * FROM images WHERE id = ?');

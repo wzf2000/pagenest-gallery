@@ -1,5 +1,5 @@
 // Small, session-scoped read cache. Responses never leave this page's memory.
-const READ_PATH = /^\/api\/(?:images(?:\/[a-f0-9]{20})?|albums(?:\/[a-f0-9]{20})?|users\/[A-Za-z0-9_-]{3,32}|library|search)$/;
+const READ_PATH = /^\/api\/(?:images(?:\/[a-f0-9]{20})?|albums(?:\/[a-f0-9]{20})?|users\/[A-Za-z0-9_-]{3,32}|library|search|timeline)$/;
 
 export function isCacheableRead(path) {
   return typeof path === 'string' && path.length <= 4096 && !/[\\#\u0000-\u001f\u007f]/.test(path)

@@ -271,11 +271,13 @@ final class StorageGovernance
                 $retainedByImage[$asset['image_id']][] = $asset;
             }
 
+            SearchIndex::removeMany($db, $dupIds);
             $deleteStmt = $db->prepare("DELETE FROM images WHERE id IN ($marks) AND user_id = ? AND deleted_at IS NULL");
             $deleteStmt->execute([...$dupIds, $userId]);
             if ($deleteStmt->rowCount() !== count($dupIds)) {
                 throw new HttpError(409, '重复图片状态已变化，请刷新后重试');
             }
+            SearchIndex::syncImage($db, $canonicalId);
 
             foreach ($duplicates as $dup) {
                 $counts = $storage->queueRemovalIfUnreferenced($dup, $retainedByImage[$dup['id']] ?? []);

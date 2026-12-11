@@ -9,6 +9,7 @@ use Gallery\HttpError;
 use Gallery\MediaDelivery;
 use Gallery\MediaPolicy;
 use Gallery\Roles;
+use Gallery\SearchIndex;
 use Gallery\Storage\StorageManager;
 use PDO;
 
@@ -92,6 +93,7 @@ final class TrashModule
 
         $app->db->prepare("DELETE FROM legacy_aliases WHERE target_id IN ($marks) AND kind IN ('image', 'media')")->execute($ids);
         $app->db->prepare("UPDATE albums SET cover_image_id = NULL WHERE cover_image_id IN ($marks)")->execute($ids);
+        SearchIndex::removeMany($app->db, $ids);
         $deleteStmt = $app->db->prepare("DELETE FROM images WHERE id IN ($marks)");
         $deleteStmt->execute($ids);
 
@@ -252,6 +254,7 @@ final class TrashModule
                 "UPDATE images SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL, updated_at = ? WHERE id IN ($marks) AND deleted_at IS NOT NULL"
             );
             $restoreStmt->execute([$now, ...$ids]);
+            SearchIndex::syncMany($this->app->db, $ids);
             AuditLog::record($this->app, 'image.restore', 'image', count($ids) === 1 ? $ids[0] : '', [
                 'ids' => $ids,
                 'count' => count($ids),

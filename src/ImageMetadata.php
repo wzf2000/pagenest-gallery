@@ -58,6 +58,50 @@ final class ImageMetadata
         return $result;
     }
 
+    /** Validate EXIF DateTimeOriginal/ModifyDate strings and normalize to ISO-8601 UTC. */
+    public static function normalizeCapturedAt(mixed $raw): ?string
+    {
+        if (!is_string($raw)) {
+            return null;
+        }
+        $value = trim($raw);
+        if ($value === '' || strlen($value) > 64) {
+            return null;
+        }
+        if (!preg_match('/^(\d{4})[:\-](\d{2})[:\-](\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(Z|[+-]\d{2}:?\d{2})?$/D', $value, $m)) {
+            return null;
+        }
+        $year = (int) $m[1];
+        $month = (int) $m[2];
+        $day = (int) $m[3];
+        $hour = (int) $m[4];
+        $minute = (int) $m[5];
+        $second = (int) $m[6];
+        if ($year < 1900 || $year > 2100 || !checkdate($month, $day, $year)
+            || $hour > 23 || $minute > 59 || $second > 59) {
+            return null;
+        }
+        $tzStr = $m[7] ?? '';
+        if ($tzStr === '') {
+            $tz = new \DateTimeZone('UTC');
+        } else {
+            if (preg_match('/^([+-]\d{2})(\d{2})$/', $tzStr, $tzM)) {
+                $tzStr = $tzM[1] . ':' . $tzM[2];
+            }
+            try {
+                $tz = new \DateTimeZone($tzStr);
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+        $isoLocal = sprintf('%04d-%02d-%02dT%02d:%02d:%02d', $year, $month, $day, $hour, $minute, $second);
+        $dt = \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s', $isoLocal, $tz);
+        if (!$dt || $dt->format('Y-m-d\TH:i:s') !== $isoLocal) {
+            return null;
+        }
+        return $dt->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z');
+    }
+
     /** Unsupported formats fail explicitly instead of retaining metadata silently. */
     public static function strip(string $source, string $destination, string $mime): void
     {

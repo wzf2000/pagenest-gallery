@@ -68,6 +68,7 @@ PY_TESTS=(
   tests/ux12-static-assets.py
   tests/schema8-migration.py
   tests/v3-trash-quota-audit.py
+  tests/v3-fts5-timeline-zip.py
 )
 if [[ "$MODE" == "--full" ]]; then
   PY_TESTS+=(

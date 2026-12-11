@@ -28,6 +28,8 @@ use Gallery\Modules\PresentationRoutesModule;
 use Gallery\Modules\SitePresentationModule;
 use Gallery\Modules\StorageGovernanceModule;
 use Gallery\Modules\TrashModule;
+use Gallery\Modules\TimelineModule;
+use Gallery\Modules\ExportModule;
 use Gallery\Migration\LegacyRoutes;
 use PDO;
 
@@ -120,9 +122,9 @@ final class App
         }
         if ((new AccessConsent($this))->gate($method, $path)) return;
         $this->contentReadCache = $method === 'GET'
-            && (bool) preg_match('#^/api/(?:images|albums|users|library|tags|categories|search)(?:/|$)#D', $path);
+            && (bool) preg_match('#^/api/(?:images|albums|users|library|tags|categories|search|timeline)(?:/|$)#D', $path);
         $this->albumRows = $this->managerReads = $this->imageOwnerRows = [];
-        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|upload|login|signup|api-v1|plugin|trash|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|storage)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
+        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|timeline|upload|login|signup|api-v1|plugin|trash|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|storage)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
         $isPage = $isPage || ($legacyAlias !== null && $legacyAlias['kind'] !== 'media');
         if ($this->config['site']['private'] && $this->user === null) {
             $sharedRead = (new PrivateSiteShare($this))->permits($method, $path, $legacyAlias);
@@ -130,7 +132,7 @@ final class App
                 header('X-Robots-Tag: noindex, nofollow');
                 header('Referrer-Policy: no-referrer');
             }
-            if (!$sharedRead && ($path === '/api/library' || preg_match('#^/api/(?:images|albums|users|account|tags|categories|pages|uploads|search|trash)(?:/|$)#D', $path))) {
+            if (!$sharedRead && ($path === '/api/library' || preg_match('#^/api/(?:images|albums|users|account|tags|categories|pages|uploads|search|trash|timeline|export)(?:/|$)#D', $path))) {
                 throw new HttpError(401, '请先登录以访问本站内容');
             }
             if (!$sharedRead && $isPage && !in_array($path, ['/consent', '/login', '/signup', '/account/password-forgot', '/account/password-reset', '/account/email-confirm', '/account/email-pending', '/account/two-factor'], true)) {
@@ -202,7 +204,7 @@ final class App
             }
             $this->json(['public' => ['images' => $publicImages], 'mine' => $mine]);
         }
-        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, SharingModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
+        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, SharingModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
             $module = new $moduleClass($this);
             if ($module->handle($method, $path)) {
                 return;
@@ -523,6 +525,7 @@ final class App
             $effective = 'unlisted';
         }
         return $view + (new ContentMetadata($this))->view($row) + (new MediaDetails($this))->view($row) + [
+            'captured_at' => ($row['exif_mode'] ?? 'preserve') === 'preserve' ? ($row['captured_at'] ?? null) : null,
             'url' => $base . '/media/' . $id . '/original',
             'url_viewer' => $base . (new SiteRoutes($this))->viewer('image', $row['id'], $row['title']),
             'thumb_url' => $base . '/media/' . $id . '/thumb',

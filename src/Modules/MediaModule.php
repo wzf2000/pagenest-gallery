@@ -10,6 +10,7 @@ use Gallery\ContentMetadata;
 use Gallery\HttpError;
 use Gallery\MediaDetails;
 use Gallery\MediaPolicy;
+use Gallery\SearchIndex;
 use Gallery\Storage\StorageManager;
 use Gallery\UploadService;
 use PDO;
@@ -299,6 +300,7 @@ final class MediaModule
                         . 'WHERE id IN (' . $placeholders . ') AND user_id = ? AND deleted_at IS NULL'
                     );
                     $query->execute([$now, $user['id'], $purgeAfter, $now, ...$ids, $user['id']]);
+                    SearchIndex::removeMany($this->app->db, $ids);
                     AuditLog::record($this->app, 'image.bulk_trash', 'image', count($ids) === 1 ? $ids[0] : '', [
                         'ids' => $ids,
                         'count' => count($ids),
@@ -390,7 +392,8 @@ final class MediaModule
         try {
             $query = $this->app->db->prepare('UPDATE images SET ' . implode(', ', $assignments) . ' WHERE id = ?');
             $query->execute([...array_values($updates), $row['id']]);
-            $metadata->apply($row['id'], $input);
+            $metadata->apply($row['id'], $input, false, false);
+            SearchIndex::syncImage($this->app->db, $row['id']);
             $this->app->db->commit();
         } catch (\Throwable $error) {
             if ($this->app->db->inTransaction()) {
@@ -434,6 +437,7 @@ final class MediaModule
                 if ($stmt->rowCount() !== 1) {
                     throw new HttpError(404, '未找到可删除的图片');
                 }
+                SearchIndex::remove($this->app->db, $row['id']);
                 AuditLog::record($this->app, 'image.trash', 'image', $row['id'], [
                     'size' => (int) $row['size'],
                     'purge_after' => $purgeAfter,

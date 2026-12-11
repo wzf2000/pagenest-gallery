@@ -447,12 +447,34 @@ const ENGLISH = {
   "保存配额": "Save quota",
   "请输入非负有效配额数值。": "Enter a valid non-negative quota number.",
   "用户配额已更新": "User quota updated",
-  "更新配额失败": "Failed to update quota"
+  "更新配额失败": "Failed to update quota",
+  "时间轴": "Timeline",
+  "时间轴功能已关闭": "Timeline is disabled",
+  "全部": "All",
+  "视频": "Videos",
+  "全景": "Panoramas",
+  "全部月份": "All months",
+  "公开图库": "Public gallery",
+  "按拍摄与上传时间归档浏览": "Chronological timeline by capture and upload date",
+  "正在读取时间轴…": "Loading timeline…",
+  "无法读取时间轴内容。": "Unable to load timeline.",
+  "还没有符合条件的照片": "No matching photos yet",
+  "更换媒体筛选条件或先上传一张图片。": "Try another media filter or upload an image first.",
+  "清除筛选": "Clear filters",
+  "打包下载 ZIP": "Download ZIP",
+  "正在打包…": "Creating ZIP…",
+  "ZIP 归档已开始下载": "ZIP archive download started",
+  "打包导出失败": "Failed to export ZIP archive",
+  "请选择至少一张图片": "Select at least one image",
+  "浏览最新图片": "Browse recent images",
+  "内容范围": "Scope",
+  "媒体筛选": "Media filter",
+  "分页导航": "Pagination"
 };
 
 const KINDS = ['image', 'album', 'user'];
 const PREFIX = /^[a-z][a-z0-9-]{0,31}$/;
-const RESERVED = new Set(['api', 'auth', 'assets', 'media', 'profile-media', 'brand-assets', 'upload', 'uploads', 'upload-plugin', 'login', 'signup', 'settings', 'account', 'manage', 'consent', 'json', 'plugin', 'api-v1', 'explore', 'search', 'mine', 'albums', 'trash', 'modules', 'page', 'tag', 'category', 'favicon', 'favicon.ico', 'robots.txt', 'sitemap.xml', 'logout', 'oembed', 'tags', 'categories', 'pages', 'system', 'admin', 'health', 'metrics']);
+const RESERVED = new Set(['api', 'auth', 'assets', 'media', 'profile-media', 'brand-assets', 'upload', 'uploads', 'upload-plugin', 'login', 'signup', 'settings', 'account', 'manage', 'consent', 'json', 'plugin', 'api-v1', 'explore', 'search', 'mine', 'albums', 'timeline', 'trash', 'modules', 'page', 'tag', 'category', 'favicon', 'favicon.ico', 'robots.txt', 'sitemap.xml', 'logout', 'oembed', 'tags', 'categories', 'pages', 'system', 'admin', 'health', 'metrics']);
 const ID = /^[a-f0-9]{20}$/;
 const USERNAME = /^[A-Za-z0-9_-]{3,32}$/;
 

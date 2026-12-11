@@ -20,6 +20,7 @@ function iconSvg(name) {
     arrow: ['M5 12h14', 'm13 6 6 6-6 6'],
     close: ['M18 6 6 18', 'm6 6 12 12'],
     play: ['M8 5l11 7-11 7Z'],
+    timeline: ['M3 5h18v14H3z', 'M8 2v4', 'M16 2v4', 'M3 10h18', 'M8 14h3', 'M13 14h3'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({
@@ -421,6 +422,16 @@ export function createCommandPalette({
         keywords: 'images gallery mine explore 图片 全部 最新 图库',
       },
     ];
+    if (state.features.timeline) {
+      navRoutes.push({
+        id: 'nav-timeline',
+        title: t('时间轴'),
+        subtitle: '/timeline',
+        path: '/timeline',
+        icon: 'timeline',
+        keywords: 'timeline history date capture 时间轴 时间线 拍摄时间',
+      });
+    }
     if (state.features.albums) {
       navRoutes.push({
         id: 'nav-albums',

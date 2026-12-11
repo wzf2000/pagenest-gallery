@@ -131,10 +131,14 @@ final class MediaDetails
             $capture = ImageMetadata::read($file['path'], $row['mime']);
             if (!$capture['available']) throw new HttpError(422, '图片拍摄信息结构无效');
             $value = json_encode((object) $capture['exif'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-            $q = $this->app->db->prepare("UPDATE images SET exif_json=? WHERE id=? AND sha256=? AND exif_mode='preserve'");
-            $q->execute([$value, $id, $row['sha256']]);
+            $capturedAt = ImageMetadata::normalizeCapturedAt($capture['exif']['captured_at'] ?? null);
+            $q = $this->app->db->prepare("UPDATE images SET exif_json=?, captured_at=COALESCE(?, captured_at) WHERE id=? AND sha256=? AND exif_mode='preserve'");
+            $q->execute([$value, $capturedAt, $id, $row['sha256']]);
             if ($q->rowCount() !== 1) throw new HttpError(409, '图片已变化，请刷新页面后重试');
             $row['exif_json'] = $value;
+            if ($capturedAt !== null) {
+                $row['captured_at'] = $capturedAt;
+            }
             return $row;
         } finally {
             if ($file['temporary'] && is_file($file['path'])) @unlink($file['path']);

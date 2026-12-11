@@ -5,11 +5,15 @@ namespace Gallery\Modules;
 
 use Gallery\AlbumAccess;
 use Gallery\App;
+use Gallery\ContentMetadata;
 use Gallery\EntityTags;
 use Gallery\HttpError;
 use Gallery\MediaPolicy;
 use Gallery\ProfileMedia;
+use Gallery\SearchIndex;
 use Gallery\SearchQuery;
+use Gallery\VisibleImages;
+use PDO;
 
 /** ACL-filtered search and album/profile tag editing. */
 final class SearchModule
@@ -70,19 +74,21 @@ final class SearchModule
     private function search(): never
     {
         $query = new SearchQuery($_GET);
-        if ($query->type === 'albums') $this->app->requireFeature('albums');
+        if ($query->type === 'albums' || $query->uses('album')) $this->app->requireFeature('albums');
         if ($query->type === 'users') $this->app->requireFeature('accounts');
         if ($query->uses('tag')) $this->app->requireFeature('tags');
         if ($query->uses('category')) $this->app->requireFeature('categories');
         if ($query->mine) $this->app->requireUser();
+        if ($query->type === 'images') {
+            $this->searchImages($query);
+        }
         $this->loadMetadata();
-        $table = match ($query->type) { 'images' => 'images', 'albums' => 'albums', 'users' => 'users' };
+        $table = $query->type === 'albums' ? 'albums' : 'users';
         $found = [];
         $policy = new MediaPolicy($this->app);
-        foreach ($this->app->db->query('SELECT * FROM ' . $table . ($table === 'images' ? ' WHERE deleted_at IS NULL' : '')) as $row) {
+        foreach ($this->app->db->query('SELECT * FROM ' . $table) as $row) {
             $ownerId = $query->type === 'users' ? $row['id'] : $row['user_id'];
             if ($query->mine && $ownerId !== $this->app->user['id']) continue;
-            if ($query->type === 'images' && !$this->app->imageVisible($row, !$query->mine)) continue;
             if ($query->type === 'albums' && !$this->app->albumVisible($row, !$query->mine)) continue;
             if ($query->type === 'users') {
                 if (($row['status'] ?? 'active') !== 'active' || !$policy->profileVisible($row)) continue;
@@ -92,11 +98,7 @@ final class SearchModule
             }
             $owner = $ownerId === null ? null : ($this->owners[$ownerId] ?? null);
             $ownerVisible = $owner !== null && $policy->profileVisible($owner);
-            $tags = match ($query->type) {
-                'images' => $this->imageTags[$row['id']] ?? [],
-                'albums' => $this->albumTags[$row['id']] ?? [],
-                'users' => $this->userTags[$row['id']] ?? [],
-            };
+            $tags = $query->type === 'albums' ? ($this->albumTags[$row['id']] ?? []) : ($this->userTags[$row['id']] ?? []);
             $context = ['username' => $ownerVisible ? $owner['username'] : '', 'tags' => $tags,
                 'category' => $this->categories[$row['category_id'] ?? ''] ?? [],
                 'visibility' => $query->type === 'users' ? ((bool) $row['profile_private'] ? 'private' : 'public') : $row['visibility']];
@@ -106,14 +108,233 @@ final class SearchModule
         $total = count($found);
         $items = [];
         foreach (array_slice($found, ($query->page - 1) * $query->perPage, $query->perPage) as $row) {
-            $items[] = match ($query->type) {
-                'images' => $this->app->imageView($row),
-                'albums' => $this->albumView($row, !$query->mine),
-                'users' => $this->userView($row),
-            };
+            $items[] = $query->type === 'albums' ? $this->albumView($row, !$query->mine) : $this->userView($row);
         }
         $this->app->json(['type' => $query->type, 'items' => $items, 'total' => $total,
             'page' => $query->page, 'per_page' => $query->perPage, 'pages' => max(1, (int) ceil($total / $query->perPage)), 'query' => $query->query]);
+    }
+
+    private function searchImages(SearchQuery $query): never
+    {
+        $discovery = !$query->mine;
+        $visibility = new VisibleImages($this->app);
+        [$visibleSql, $params] = $visibility->predicate('i', $discovery);
+        $clauses = ['(' . $visibleSql . ')'];
+
+        if ($query->mine) {
+            $clauses[] = 'i.user_id = ?';
+            $params[] = $this->app->user['id'];
+        }
+
+        $ftsParts = [];
+        $needsAlbumJoin = false;
+        $isManager = $this->app->isManager();
+        $viewerId = $this->app->user['id'] ?? '';
+        $tagsEnabled = (bool) ($this->app->features['tags'] ?? false);
+
+        foreach ($query->terms() as [$field, $value]) {
+            switch ($field) {
+                case 'text':
+                    if (SearchIndex::canUseFts($value)) {
+                        $ftsParts[] = SearchIndex::phrase($value);
+                    } else {
+                        $like = '%' . self::escapeLike($value) . '%';
+                        $tagClause = $tagsEnabled
+                            ? " OR EXISTS (SELECT 1 FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE it.image_id = i.id AND t.name LIKE ? ESCAPE '\\')"
+                            : '';
+                        $clauses[] = "(i.title LIKE ? ESCAPE '\\' OR i.description LIKE ? ESCAPE '\\' OR i.filename LIKE ? ESCAPE '\\' OR i.ai_caption LIKE ? ESCAPE '\\' OR i.ocr_text LIKE ? ESCAPE '\\'{$tagClause})";
+                        array_push($params, $like, $like, $like, $like, $like);
+                        if ($tagClause !== '') {
+                            $params[] = $like;
+                        }
+                    }
+                    break;
+                case 'title':
+                    if (SearchIndex::canUseFts($value)) {
+                        $ftsParts[] = 'title : ' . SearchIndex::phrase($value);
+                    } else {
+                        $clauses[] = "i.title LIKE ? ESCAPE '\\'";
+                        $params[] = '%' . self::escapeLike($value) . '%';
+                    }
+                    break;
+                case 'description':
+                    if (SearchIndex::canUseFts($value)) {
+                        $ftsParts[] = 'description : ' . SearchIndex::phrase($value);
+                    } else {
+                        $clauses[] = "i.description LIKE ? ESCAPE '\\'";
+                        $params[] = '%' . self::escapeLike($value) . '%';
+                    }
+                    break;
+                case 'user':
+                    if ($isManager) {
+                        $clauses[] = 'EXISTS (SELECT 1 FROM users su WHERE su.id = i.user_id AND su.username = ?)';
+                        $params[] = $value;
+                    } else {
+                        $clauses[] = 'EXISTS (SELECT 1 FROM users su WHERE su.id = i.user_id AND su.username = ? AND (su.id = ? OR (su.profile_private = 0 AND su.content_blocked = 0)))';
+                        $params[] = $value;
+                        $params[] = $viewerId;
+                    }
+                    break;
+                case 'tag':
+                    $clauses[] = 'EXISTS (SELECT 1 FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE it.image_id = i.id AND (t.id = ? OR t.name_key = ?))';
+                    $params[] = $value;
+                    $params[] = SearchIndex::fold($value);
+                    break;
+                case 'category':
+                    $clauses[] = 'EXISTS (SELECT 1 FROM categories c WHERE c.id = i.category_id AND (c.id = ? OR c.name_key = ?))';
+                    $params[] = $value;
+                    $params[] = SearchIndex::fold($value);
+                    break;
+                case 'visibility':
+                    $clauses[] = 'i.visibility = ?';
+                    $params[] = $value;
+                    break;
+                case 'after':
+                    $clauses[] = 'i.created_at >= ?';
+                    $params[] = $value;
+                    break;
+                case 'before':
+                    $clauses[] = 'i.created_at < ?';
+                    $params[] = $value;
+                    break;
+                case 'min_size':
+                    $clauses[] = 'i.size >= ?';
+                    $params[] = $value;
+                    break;
+                case 'max_size':
+                    $clauses[] = 'i.size <= ?';
+                    $params[] = $value;
+                    break;
+                case 'min_width':
+                    $clauses[] = 'i.width >= ?';
+                    $params[] = $value;
+                    break;
+                case 'max_width':
+                    $clauses[] = 'i.width <= ?';
+                    $params[] = $value;
+                    break;
+                case 'min_height':
+                    $clauses[] = 'i.height >= ?';
+                    $params[] = $value;
+                    break;
+                case 'max_height':
+                    $clauses[] = 'i.height <= ?';
+                    $params[] = $value;
+                    break;
+                case 'camera':
+                    $like = '%' . self::escapeLike($value) . '%';
+                    $clauses[] = "(COALESCE(i.exif_mode, 'preserve') = 'preserve' AND json_valid(i.exif_json) = 1 AND ("
+                        . "COALESCE(json_extract(i.exif_json, '$.make'), '') LIKE ? ESCAPE '\\' "
+                        . "OR COALESCE(json_extract(i.exif_json, '$.model'), '') LIKE ? ESCAPE '\\' "
+                        . "OR (COALESCE(json_extract(i.exif_json, '$.make'), '') || ' ' || COALESCE(json_extract(i.exif_json, '$.model'), '')) LIKE ? ESCAPE '\\'"
+                        . '))';
+                    array_push($params, $like, $like, $like);
+                    break;
+                case 'mime':
+                    if ($value === 'image' || $value === 'video') {
+                        $clauses[] = "i.mime LIKE '" . $value . "/%'";
+                    } else {
+                        $clauses[] = 'i.mime = ?';
+                        $params[] = $value;
+                    }
+                    break;
+                case 'panorama':
+                    $clauses[] = 'i.is_panorama = ?';
+                    $params[] = $value ? 1 : 0;
+                    break;
+                case 'album':
+                    $needsAlbumJoin = true;
+                    $clauses[] = "(i.album_id = ? OR COALESCE(a.title, '') LIKE ? ESCAPE '\\')";
+                    $params[] = $value;
+                    $params[] = '%' . self::escapeLike($value) . '%';
+                    break;
+            }
+        }
+
+        if ($ftsParts !== []) {
+            if (!SearchIndex::available($this->app->db)) {
+                throw new HttpError(503, '全文检索索引尚未就绪');
+            }
+            $clauses[] = 'i.id IN (SELECT image_id FROM images_fts WHERE images_fts MATCH ?)';
+            $params[] = implode(' AND ', $ftsParts);
+        }
+
+        if ($query->sort === 'title') {
+            $this->app->db->sqliteCreateCollation(
+                'GALLERY_FOLD',
+                static fn (string $a, string $b): int => strcmp(SearchIndex::fold($a), SearchIndex::fold($b))
+            );
+        }
+        $orderBy = match ($query->sort) {
+            'oldest' => 'i.created_at ASC, i.id ASC',
+            'size' => 'i.size DESC, i.id DESC',
+            'title' => 'i.title COLLATE GALLERY_FOLD ASC, i.id ASC',
+            default => 'i.created_at DESC, i.id DESC',
+        };
+
+        $join = $needsAlbumJoin ? ' LEFT JOIN albums a ON a.id = i.album_id' : '';
+        $from = ' FROM images i' . $join . ' WHERE ' . implode(' AND ', $clauses);
+        $limit = $query->perPage;
+        $offset = ($query->page - 1) * $limit;
+
+        $transaction = !$this->app->db->inTransaction();
+        if ($transaction) {
+            $this->app->db->beginTransaction();
+        }
+        try {
+            $countStmt = $this->app->db->prepare('SELECT COUNT(*)' . $from);
+            $countStmt->execute($params);
+            $total = (int) $countStmt->fetchColumn();
+            $countStmt->closeCursor();
+
+            $idStmt = $this->app->db->prepare('SELECT i.id' . $from . ' ORDER BY ' . $orderBy . ' LIMIT ' . $limit . ' OFFSET ' . $offset);
+            $idStmt->execute($params);
+            $ids = $idStmt->fetchAll(PDO::FETCH_COLUMN);
+            $idStmt->closeCursor();
+
+            $rows = [];
+            if ($ids !== []) {
+                $marks = implode(',', array_fill(0, count($ids), '?'));
+                $rowStmt = $this->app->db->prepare("SELECT * FROM images WHERE id IN ($marks)");
+                $rowStmt->execute($ids);
+                foreach ($rowStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                    $rows[$row['id']] = $row;
+                }
+                $rowStmt->closeCursor();
+            }
+
+            ContentMetadata::prime($this->app, array_values($rows));
+            $items = [];
+            foreach ($ids as $id) {
+                $row = $rows[$id] ?? null;
+                if ($row !== null && $this->app->imageVisible($row, $discovery)) {
+                    $items[] = $this->app->imageView($row);
+                }
+            }
+            if ($transaction) {
+                $this->app->db->commit();
+            }
+        } catch (\Throwable $error) {
+            if ($transaction && $this->app->db->inTransaction()) {
+                $this->app->db->rollBack();
+            }
+            throw $error;
+        }
+
+        $this->app->json([
+            'type' => 'images',
+            'items' => $items,
+            'total' => $total,
+            'page' => $query->page,
+            'per_page' => $query->perPage,
+            'pages' => max(1, (int) ceil($total / $query->perPage)),
+            'query' => $query->query,
+        ]);
+    }
+
+    private static function escapeLike(string $value): string
+    {
+        return strtr($value, ['\\' => '\\\\', '%' => '\\%', '_' => '\\_']);
     }
 
     private function loadMetadata(): void

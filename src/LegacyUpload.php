@@ -281,6 +281,7 @@ final class LegacyUpload
         $this->app->db->beginTransaction();
         try {
             $storage = new StorageManager($this->app); $storage->queueRemoval($row);
+            SearchIndex::remove($this->app->db, $row['id']);
             $q = $this->app->db->prepare('DELETE FROM images WHERE id=? AND user_id IS ? AND delete_hash IS ?');
             $q->execute([$row['id'], $row['user_id'], $row['delete_hash']]);
             if ($q->rowCount() !== 1) throw new HttpError(409, '图片已变化，请刷新后重试');

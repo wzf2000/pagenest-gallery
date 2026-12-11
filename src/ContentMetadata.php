@@ -52,7 +52,7 @@ final class ContentMetadata
      * $createdUpload is trusted caller context for a newly inserted guest upload.
      * Never obtain this flag from request input. Existing guest content is immutable.
      */
-    public function apply(string $imageId, array $input, bool $createdUpload = false): void
+    public function apply(string $imageId, array $input, bool $createdUpload = false, bool $syncSearch = true): void
     {
         $fields = $this->validateInput($input);
         if ($fields === []) {
@@ -93,6 +93,9 @@ final class ContentMetadata
                 }
                 $query = $this->app->db->prepare('UPDATE images SET updated_at = ? WHERE id = ?');
                 $query->execute([$this->app->now(), $imageId]);
+                if ($syncSearch) {
+                    SearchIndex::syncImage($this->app->db, $imageId);
+                }
             }
             if ($transaction) {
                 $this->app->db->commit();

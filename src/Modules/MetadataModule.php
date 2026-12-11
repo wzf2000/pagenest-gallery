@@ -7,6 +7,7 @@ use Gallery\App;
 use Gallery\ContentMetadata;
 use Gallery\EntityTags;
 use Gallery\HttpError;
+use Gallery\SearchIndex;
 use PDOException;
 
 final class MetadataModule
@@ -40,10 +41,23 @@ final class MetadataModule
             $this->update($type, $id);
         }
         if ($id !== null && $method === 'DELETE') {
-            $query = $this->app->db->prepare('DELETE FROM ' . $type . ' WHERE id = ?');
-            $query->execute([$id]);
-            if ($query->rowCount() !== 1) {
-                throw new HttpError(404, '未找到该标签或分类');
+            $affectedIds = $type === 'tags' ? SearchIndex::imageIdsForTag($this->app->db, $id) : [];
+            $this->app->db->beginTransaction();
+            try {
+                $query = $this->app->db->prepare('DELETE FROM ' . $type . ' WHERE id = ?');
+                $query->execute([$id]);
+                if ($query->rowCount() !== 1) {
+                    throw new HttpError(404, '未找到该标签或分类');
+                }
+                if ($affectedIds !== []) {
+                    SearchIndex::syncMany($this->app->db, $affectedIds);
+                }
+                $this->app->db->commit();
+            } catch (\Throwable $error) {
+                if ($this->app->db->inTransaction()) {
+                    $this->app->db->rollBack();
+                }
+                throw $error;
             }
             $this->app->json(['ok' => true]);
         }
@@ -179,11 +193,24 @@ final class MetadataModule
         if ($query->fetchColumn() === false) {
             throw new HttpError(404, '未找到该标签或分类');
         }
+        $this->app->db->beginTransaction();
         try {
             $query = $this->app->db->prepare('UPDATE ' . $type . ' SET ' . implode(', ', array_map(static fn (string $key): string => $key . ' = ?', array_keys($fields))) . ' WHERE id = ?');
             $query->execute([...array_values($fields), $id]);
+            if ($type === 'tags' && array_key_exists('name', $fields)) {
+                SearchIndex::syncByTagId($this->app->db, $id);
+            }
+            $this->app->db->commit();
         } catch (PDOException $error) {
+            if ($this->app->db->inTransaction()) {
+                $this->app->db->rollBack();
+            }
             $this->duplicate($error);
+        } catch (\Throwable $error) {
+            if ($this->app->db->inTransaction()) {
+                $this->app->db->rollBack();
+            }
+            throw $error;
         }
         $this->app->json(['ok' => true]);
     }

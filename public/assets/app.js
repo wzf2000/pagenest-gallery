@@ -27,6 +27,7 @@ const state = {
   density: 'comfortable', previewUrls: new Map(), routeController: null, library: null,
   site: { name: 'PageNest Gallery', private: true, home_mode: 'landing' },
   uploadReturnPath: '/', listingView: 'justified', albumTarget: null,
+  pageCleanups: [],
 };
 
 const currentLanguage = () => state.site?.presentation?.language === 'en' ? 'en' : 'zh-CN';
@@ -239,7 +240,7 @@ function rememberListing(key, result, items = result.items, loadedPage = result.
 
 function setGalleryContext(params, result, endpoint = '/api/images') {
   const query = new URLSearchParams(params); const first = Number(query.get('page') || result.page || 1);
-  const context = { owner: cacheOwner(), endpoint, query, pages: Math.max(1, Number(result.pages) || 1), pageSize: 24, total: Number(result.total) || 0,
+  const context = { owner: cacheOwner(), endpoint, query, pages: Math.max(1, Number(result.pages) || 1), pageSize: Math.max(1, Number(result?.per_page) || 24), total: Number(result.total) || 0,
     pageMap: new Map(), pending: new Map(), notify: null, returnPath: location.pathname + location.search };
   for (let offset = 0; offset < result.items.length; offset += context.pageSize) context.pageMap.set(first + offset / context.pageSize, result.items.slice(offset, offset + context.pageSize));
   if (!result.items.length) context.pageMap.set(first, []);
@@ -404,7 +405,7 @@ function safeReturnPath(value, fallback = '/') {
     const url = new URL(value, location.origin);
     const path = canonicalPath(url.pathname, state.site).replace(/\/$/, '') || '/';
     if (url.origin !== location.origin || ['/login', '/signup', '/account/password-forgot', '/account/two-factor', '/account/password-reset', '/account/email-confirm', '/account/email-pending'].includes(path)) return fallback;
-    const accepted = /^\/(?:api-v1|plugin|trash|explore(?:\/(?:recent|albums|tags|categories))?|search\/(?:images|albums|users)|upload|settings\/(?:api|modules|profile|password|connections|security|media|storage)|user\/[A-Za-z0-9_-]{3,32}(?:\/albums)?|manage(?:\/[A-Za-z0-9_-]+)?|consent|page\/[A-Za-z0-9_-]+|tag\/[a-f0-9]{20}|category\/[a-f0-9]{20}|mine|albums|modules|image\/[a-f0-9]{20}|album\/[a-f0-9]{20})?$/;
+    const accepted = /^\/(?:api-v1|plugin|trash|timeline|explore(?:\/(?:recent|albums|tags|categories))?|search\/(?:images|albums|users)|upload|settings\/(?:api|modules|profile|password|connections|security|media|storage)|user\/[A-Za-z0-9_-]{3,32}(?:\/albums)?|manage(?:\/[A-Za-z0-9_-]+)?|consent|page\/[A-Za-z0-9_-]+|tag\/[a-f0-9]{20}|category\/[a-f0-9]{20}|mine|albums|modules|image\/[a-f0-9]{20}|album\/[a-f0-9]{20})?$/;
     return accepted.test(path) ? preferredPath(path + url.search + url.hash, state.site) : fallback;
   } catch { return fallback; }
 }
@@ -1065,6 +1066,12 @@ async function renderRouteContent() {
     await renderTrashView(uiContext(), $('#view'), version);
     return;
   }
+  if (path === '/timeline') {
+    const { renderTimelineView } = await import('./ui/timeline-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderTimelineView(uiContext(), $('#view'), version);
+    return;
+  }
   if (path === '/settings/media') { await renderMediaSettings(version); return; }
   if (path === '/settings/storage') {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
@@ -1304,6 +1311,96 @@ async function renderAccountSettings(mode, version) {
   });
 }
 
+function parseZipFilename(headerValue) {
+  if (typeof headerValue !== 'string' || !headerValue) return 'pagenest-export.zip';
+  const utf8Match = headerValue.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim()).replace(/[\\/\x00-\x1f\x7f]+/g, '_');
+      if (decoded) return decoded;
+    } catch {}
+  }
+  const basicMatch = headerValue.match(/filename="([^"]+)"/i) || headerValue.match(/filename=([^;\s]+)/i);
+  if (basicMatch) {
+    const clean = basicMatch[1].trim().replace(/^["']|["']$/g, '').replace(/[\\/\x00-\x1f\x7f]+/g, '_');
+    if (clean) return clean;
+  }
+  return 'pagenest-export.zip';
+}
+
+async function exportZip({ albumId = null, imageIds = null, button = null } = {}) {
+  if (button?.dataset.zipBusy === 'true') return;
+  const payload = {};
+  if (albumId) {
+    payload.album_id = albumId;
+  } else {
+    const ids = [...(imageIds || [])].filter((id) => typeof id === 'string' && /^[a-f0-9]{20}$/.test(id));
+    if (!ids.length) {
+      notify(t('请选择至少一张图片'), 'error');
+      return;
+    }
+    payload.image_ids = ids;
+  }
+  const originalText = button ? button.textContent : '';
+  if (button) {
+    button.dataset.zipBusy = 'true';
+    button.disabled = true;
+    button.textContent = t('正在打包…');
+  }
+  try {
+    const response = await fetch('/api/export/zip', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': state.csrf || '',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      if (response.status === 451 && location.pathname !== '/consent') {
+        requestAccessConsent();
+        return;
+      }
+      throw new Error(data?.error?.message || `${t('打包导出失败')}（${response.status}）`);
+    }
+    const blob = await response.blob();
+    const filename = parseZipFilename(response.headers.get('Content-Disposition'));
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    link.style.display = 'none';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+    notify(t('ZIP 归档已开始下载'));
+  } catch (error) {
+    notify(error?.message || t('打包导出失败'), 'error');
+  } finally {
+    if (button) {
+      delete button.dataset.zipBusy;
+      if (button.isConnected) {
+        button.textContent = originalText;
+        button.disabled = button.hasAttribute('data-requires-selection') ? !state.selected.size : false;
+      }
+    }
+  }
+}
+
+function arrangeListingGrids({ updatePreviews = true, onlySquare = false, nextView = null } = {}) {
+  const grids = [$('#listing-grid'), ...$$('.pg-timeline-grid')].filter(Boolean);
+  for (const grid of grids) {
+    if (nextView && !grid.classList.contains('album-grid')) grid.dataset.view = nextView;
+    if (onlySquare && grid.dataset.view !== 'square' && !grid.classList.contains('album-grid')) continue;
+    if (grid.classList.contains('pg-timeline-grid')) grid._arrange?.({ updatePreviews });
+    else if (!grid.classList.contains('album-grid') || onlySquare) arrangeGrid(grid, { updatePreviews });
+  }
+}
+
 function applyGridMode(mode) {
   const next = normalizeGridMode(mode);
   preferences.setGridMode(next);
@@ -1315,11 +1412,7 @@ function applyGridMode(mode) {
   });
   const colSelect = $('#gallery-columns');
   if (colSelect) colSelect.hidden = next === 'justified';
-  const grid = $('#listing-grid');
-  if (grid && !grid.classList.contains('album-grid')) {
-    grid.dataset.view = next;
-    arrangeGrid(grid, { updatePreviews: true });
-  }
+  arrangeListingGrids({ updatePreviews: true, nextView: next });
 }
 function listingBar(title, { mine = false, album = null, albums = false, search = false, profile = null } = {}) {
   const showcaseAlbum = Boolean(album && !album.owned);
@@ -1552,6 +1645,11 @@ async function renderGallery(version, { mine = false, album = null, search = fal
       owner.append(eyebrow);
     }
     actions.append(makeButton(t('分享'), 'secondary small', () => copyText(location.href)));
+    if (state.features.zip_export && Number(album.image_count) > 0) {
+      const zipBtn = makeButton(t('打包下载 ZIP'), 'secondary small', () => exportZip({ albumId: album.id, button: zipBtn }));
+      zipBtn.id = 'album-zip-export';
+      actions.append(zipBtn);
+    }
     const first = el('div', 'album-owner-row'); first.append(owner, actions);
     const details = el('div', 'album-details');
     const statPill = el('span', 'album-stat-pill');
@@ -1616,7 +1714,7 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   setGalleryContext(params, result); grid.replaceChildren(); grid.removeAttribute('aria-busy');
   listing.title.textContent = album && !album.owned ? `共 ${result.total} 张图片` : `${title} (${result.total})`;
   listing.title.title = `${title} (${result.total})`;
-  if (!result.items.length) { const empty = emptyState(state.query ? '没有找到匹配的图片' : '这里还没有图片', state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
+  if (!result.items.length) { $('#album-zip-export')?.remove(); const empty = emptyState(state.query ? '没有找到匹配的图片' : '这里还没有图片', state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
   fillGrid(grid, result.items);
   if (result.items.some((item) => item.owned)) {
     const choose = makeButton(t(state.selectionMode ? '完成选择' : '选择'), 'ghost small selection-toggle', () => { state.selectionMode = !state.selectionMode; state.selected.clear(); renderBulkToolbar(); }); choose.id = 'selection-toggle'; listing.tools.append(choose); renderBulkToolbar();
@@ -1625,7 +1723,7 @@ async function renderGallery(version, { mine = false, album = null, search = fal
 }
 function renderBulkToolbar() {
   const toolbar = $('#bulk-toolbar'); if (!toolbar) return;
-  $('#listing-grid')?.classList.toggle('selecting', state.selectionMode);
+  $$('.image-grid').forEach((grid) => grid.classList.toggle('selecting', state.selectionMode));
   const toggle = $('#selection-toggle'); if (toggle) toggle.textContent = t(state.selectionMode ? '完成选择' : '选择');
   $$('.image-card').forEach((card) => { const selected = state.selected.has(card.dataset.id); card.classList.toggle('selected', selected); const input = $('input', card); if (input) input.checked = selected; });
   if (!state.selectionMode) {
@@ -1647,12 +1745,19 @@ function renderBulkToolbar() {
     }
     const clear = makeButton('清空', 'ghost small', () => { state.selected.clear(); renderBulkToolbar(); }); clear.id = 'bulk-clear-selection';
     const exit = makeButton('退出选择', 'ghost small', () => { state.selectionMode = false; state.selected.clear(); renderBulkToolbar(); });
-    actions.append(summary, menu); toolbar.append(actions, clear, exit);
+    actions.append(summary, menu);
+    if (state.features.zip_export) {
+      const zip = makeButton(t('打包下载 ZIP'), 'secondary small', () => exportZip({ imageIds: selected().map(image => image.id), button: zip }));
+      zip.id = 'bulk-zip-export'; zip.dataset.requiresSelection = '';
+      toolbar.append(actions, zip, clear, exit);
+    } else {
+      toolbar.append(actions, clear, exit);
+    }
   }
   const owned = state.galleryItems.filter(image => image.owned), all = $('#gallery-select-all', toolbar);
   all.checked = owned.length > 0 && owned.every(image => state.selected.has(image.id)); all.indeterminate = state.selected.size > 0 && !all.checked;
   const count = $('#bulk-selection-count', toolbar), text = `全选 · ${state.selected.size} 项`; if (count.textContent !== text) count.textContent = text;
-  $$('[data-requires-selection]', toolbar).forEach(button => { button.disabled = !state.selected.size; });
+  $$('[data-requires-selection]', toolbar).forEach(button => { button.disabled = !state.selected.size || button.dataset.zipBusy === 'true'; });
 }
 async function renderAlbumsPage(version, mine, profile = null) {
   if (!state.features.albums) { renderDisabled('相册功能已关闭'); return; }
@@ -1794,8 +1899,7 @@ function wireShell() {
     }
     if (event.key === 'columnsDesktop' || event.key === 'columnsMobile') {
       syncColumnControl();
-      const grid = $('#listing-grid');
-      if (grid && (grid.dataset.view === 'square' || grid.classList.contains('album-grid'))) arrangeGrid(grid);
+      arrangeListingGrids({ updatePreviews: false, onlySquare: true });
       return;
     }
     if (event.key === 'pagination') {
@@ -1821,7 +1925,7 @@ function wireShell() {
   uploadFlow.bindGlobalEvents();
   window.addEventListener('popstate', handleBrowserHistory);
   document.addEventListener('visibilitychange', refreshVisibleSession); window.addEventListener('pagehide', () => { releaseUploadPreviews(); state.siteDisplay?.destroy(); state.uploadChallenge?.destroy(); state.languageCleanup?.remove(); });
-  let resize; window.addEventListener('resize', () => { clearTimeout(resize); resize = setTimeout(() => { syncColumnControl(); const grid = $('#listing-grid'); if (grid && $('.image-card', grid) && (grid.dataset.view === 'square' || grid.classList.contains('album-grid'))) arrangeGrid(grid); }, 100); });
+  let resize; window.addEventListener('resize', () => { clearTimeout(resize); resize = setTimeout(() => { syncColumnControl(); arrangeListingGrids({ updatePreviews: false, onlySquare: true }); }, 100); });
 }
 function safeBrandAsset(value, kind) {
   if (typeof value !== 'string' || !['logo', 'favicon'].includes(kind)) return null;
@@ -1956,7 +2060,7 @@ function refreshSiteChrome() {
   state.siteDisplay?.refresh(state.site.display); applyLanguage(document, currentLanguage());
 }
 function uiContext() {
-  return { canonicalPath: value => canonicalPath(value, state.site), onLanguageChange: async () => { updateAccount(); refreshSiteChrome(); await renderRoute(); }, refreshSite, refreshMediaPreferences, onSiteUpdate: (site) => { if (site) applySite(site); }, api: contextApi, el, t, state, preferences, notify, navigate, routeLink, makeButton, copyText, updateAccount, settingsFrame, managementFrame, attachDirtyBar: (form, options = {}) => attachDirtySaveBar(form, { ctx: uiContext(), ...options }), errorArea, setBusy, dateText, bytes, safeReturnPath, redirectGitHub, oauthErrorMessage, imageCard, fillGrid, arrangeGrid, mountCardCopy, mountPreviewRecovery, setGalleryContext, emptyState, siteTitle, stopVideos, coverSensitive, refreshUploadLimits };
+  return { canonicalPath: value => canonicalPath(value, state.site), onLanguageChange: async () => { updateAccount(); refreshSiteChrome(); await renderRoute(); }, refreshSite, refreshMediaPreferences, onSiteUpdate: (site) => { if (site) applySite(site); }, api: contextApi, el, t, state, preferences, notify, navigate, routeLink, makeButton, copyText, updateAccount, settingsFrame, managementFrame, attachDirtyBar: (form, options = {}) => attachDirtySaveBar(form, { ctx: uiContext(), ...options }), errorArea, setBusy, dateText, bytes, safeReturnPath, redirectGitHub, oauthErrorMessage, imageCard, fillGrid, arrangeGrid, updateCardPreview, columnCount, applyGridMode, mountCardCopy, mountPreviewRecovery, setGalleryContext, renderBulkToolbar, exportZip, emptyState, siteTitle, stopVideos, coverSensitive, refreshUploadLimits, currentLanguage, svgIcon, canUpload, openUpload, registerCleanup: (fn) => { if (typeof fn === 'function') state.pageCleanups.push(fn); } };
 }
 function redirectGitHub(value) {
   const url = new URL(value, location.origin);
@@ -2045,6 +2149,9 @@ function stopPageEnhancements() {
   state.viewerCleanup?.(); state.viewerCleanup = null;
   state.listingObserver?.disconnect(); state.listingObserver = null;
   state.panoramaCleanup?.(); state.panoramaCleanup = null;
+  while (state.pageCleanups.length) {
+    try { state.pageCleanups.pop()?.(); } catch {}
+  }
   justifiedGrid.disconnect();
 }
 async function refreshMediaPreferences() {

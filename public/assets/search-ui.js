@@ -137,8 +137,8 @@ export async function renderSearch(ctx, root, version = ctx.state?.routeVersion)
   const submit = el('button', 'button primary', '搜索'); submit.type = 'submit';
   form.append(input, sort, scope, submit); content.append(form);
   const help = el('details'); const summary = el('summary', 'muted', '高级搜索说明');
-  help.append(summary, el('p', 'muted form-hint', '多个条件取交集，带空格的值请加双引号。例如：title:"海边 日落" user:alice tag:旅行 after:2026-01-01。'));
-  help.append(el('p', 'muted form-hint', '支持 title、description、user、tag、category、after、before、min_size、max_size、min_width、max_width、min_height、max_height、visibility。大小单位为字节；相册和用户只支持适用的条件。'));
+  help.append(summary, el('p', 'muted form-hint', '多个条件取交集，带空格的值请加双引号。例如：title:"海边 日落" camera:Sony mime:image/webp panorama:1 album:旅行。'));
+  help.append(el('p', 'muted form-hint', '支持 title、description、user、tag、category、album、camera、mime、panorama、after、before、min_size、max_size、min_width、max_width、min_height、max_height、visibility。大小单位为字节；相册和用户只支持适用的条件。'));
   content.append(help);
   const results = el('div'); results.setAttribute('aria-live', 'polite'); results.append(el('div', 'loading', '正在搜索…')); content.append(results);
   root.replaceChildren(bar, content);
