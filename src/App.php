@@ -11,6 +11,7 @@ use Gallery\Modules\OAuthModule;
 use Gallery\Modules\TwoFactorModule;
 use Gallery\Modules\MetadataModule;
 use Gallery\Modules\ManagementModule;
+use Gallery\Modules\DiagnosticsModule;
 use Gallery\Modules\MapModule;
 use Gallery\Modules\SharingModule;
 use Gallery\Modules\RemoteUploadModule;
@@ -231,7 +232,7 @@ final class App
             }
             $this->json(['public' => ['images' => $publicImages], 'mine' => $mine]);
         }
-        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, MapModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, EmbedModule::class, FeedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
+        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, MapModule::class, DiagnosticsModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, EmbedModule::class, FeedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
             $module = new $moduleClass($this);
             if ($module->handle($method, $path)) {
                 return;

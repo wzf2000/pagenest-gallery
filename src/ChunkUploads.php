@@ -17,7 +17,8 @@ final class ChunkUploads
         $filename = $input['filename'] ?? null; $size = $input['size'] ?? null; $hash = $input['sha256'] ?? null;
         if (!is_string($filename) || $filename === '' || !mb_check_encoding($filename, 'UTF-8') || mb_strlen($filename) > 180
             || preg_match('/[\\\\\/\p{Cc}]/u', $filename) || in_array($filename, ['.', '..'], true)) throw new HttpError(422, '文件名无效');
-        if (!is_int($size) || $size < 1 || $size > min($this->app->config['max_upload_bytes'], 10 * self::CHUNK_SIZE)) throw new HttpError(413, '分片上传文件为空或超过大小限制');
+        $maxChunkedBytes = min((int) $this->app->config['max_upload_bytes'], 256 * self::CHUNK_SIZE);
+        if (!is_int($size) || $size < 1 || $size > $maxChunkedBytes) throw new HttpError(413, '分片上传文件为空或超过大小限制');
         if (!is_string($hash) || !preg_match('/^[a-f0-9]{64}$/D', $hash)) throw new HttpError(422, '请提供完整文件的 SHA256');
         $fields = $input['fields'] ?? [];
         if (!is_array($fields) || (array_is_list($fields) && $fields !== [])
@@ -301,7 +302,7 @@ final class ChunkUploads
         foreach (new \DirectoryIterator($directory) as $entry) {
             if ($entry->isDot()) continue;
             $name = $entry->getFilename();
-            if (!preg_match('/^(?:[1-9][0-9]?\.part|\.[a-f0-9]{24}\.tmp)$/D', $name) || ($entry->isDir() && !$entry->isLink())) { $ok = false; continue; }
+            if (!preg_match('/^(?:[1-9][0-9]{0,2}\.part|\.[a-f0-9]{24}\.tmp)$/D', $name) || ($entry->isDir() && !$entry->isLink())) { $ok = false; continue; }
             if (!unlink($entry->getPathname())) $ok = false;
         }
         return $ok && rmdir($directory);

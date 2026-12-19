@@ -26,6 +26,7 @@ function iconSvg(name) {
     sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z'],
     map: ['M12 21s-6-5.2-6-10a6 6 0 1 1 12 0c0 4.8-6 10-6 10Z', 'M12 13a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z'],
     chart: ['M3 3v18h18', 'M7 16v-4', 'M12 16V8', 'M17 16v-6'],
+    activity: ['M22 12h-4l-3 9L9 3l-3 9H2'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({
@@ -558,6 +559,16 @@ export function createCommandPalette({
           icon: 'shield',
           keywords: 'manage admin moderation 管理 审核',
         });
+        if (state.user.role === 'admin') {
+          navRoutes.push({
+            id: 'nav-diagnostics',
+            title: t('系统诊断'),
+            subtitle: '/manage/diagnostics',
+            path: '/manage/diagnostics',
+            icon: 'activity',
+            keywords: 'diagnostics health queue sqlite disk php 诊断 健康 队列 数据库 磁盘 自检',
+          });
+        }
         if (state.user.role === 'admin' && state.features.webhooks) {
           navRoutes.push({
             id: 'nav-webhooks',

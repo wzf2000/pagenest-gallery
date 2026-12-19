@@ -1325,7 +1325,7 @@ async function renderRouteContent() {
   if (/^\/manage(?:\/[A-Za-z0-9_-]+)?$/.test(path)) {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
     if (!state.features.management || !['admin', 'manager'].includes(state.user.role)) { renderDisabled('没有内容管理权限'); return; }
-    if (['/manage/storage', '/manage/audit', '/manage/webhooks', '/manage/ai', '/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
+    if (['/manage/storage', '/manage/audit', '/manage/diagnostics', '/manage/webhooks', '/manage/ai', '/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
       await renderSharedAdministration(path, version); return;
     }
     const { mountManagement } = await import('./management-ui.js'); if (version !== state.routeVersion) return;
@@ -2795,6 +2795,7 @@ function managementFrame(mode) {
       { id: 'settings', label: '设置', path: '/manage/settings', icon: 'sliders' },
       { id: 'storage', label: '存储治理', path: '/manage/storage', icon: 'database' },
       { id: 'audit', label: '审计日志', path: '/manage/audit', icon: 'audit' },
+      { id: 'diagnostics', label: '系统诊断', path: '/manage/diagnostics', icon: 'activity' },
       { id: 'branding', label: '品牌与水印', path: '/manage/branding', icon: 'brand' },
     ];
     if (state.features.webhooks) siteItems.push({ id: 'webhooks', label: 'Webhook 通知', path: '/manage/webhooks', icon: 'activity' });
@@ -2827,6 +2828,7 @@ async function renderSharedAdministration(path, version) {
   if ((mode === 'pages' || mode === 'pages-editor') && !state.features.custom_pages) { content.append(el('p', 'notice', '自定义页面功能已关闭。')); return; }
   if (mode === 'storage') { siteTitle(t('存储治理')); const { renderAdminStorage } = await import('./ui/storage-ui.js'); if (version === state.routeVersion) await renderAdminStorage(uiContext(), content, version); return; }
   if (mode === 'audit') { siteTitle(t('审计日志')); const { renderAuditAdmin } = await import('./ui/audit-ui.js'); if (version === state.routeVersion) await renderAuditAdmin(uiContext(), content, version); return; }
+  if (mode === 'diagnostics') { siteTitle(t('系统诊断')); const { renderDiagnosticsAdmin } = await import('./ui/diagnostics-ui.js'); if (version === state.routeVersion) await renderDiagnosticsAdmin(uiContext(), content, version); return; }
   if (mode === 'webhooks') { siteTitle(t('Webhook 通知')); const { renderWebhooksAdmin } = await import('./ui/webhooks-ui.js'); if (version === state.routeVersion) await renderWebhooksAdmin(uiContext(), content, version); return; }
   if (mode === 'ai') { siteTitle(t('AI 识图与 OCR')); const { renderAiAdmin } = await import('./ui/ai-ui.js'); if (version === state.routeVersion) await renderAiAdmin(uiContext(), content, version); return; }
   if (mode === 'abuse') { siteTitle(t('防滥用')); const { renderAbuseAdmin } = await import('./abuse-ui.js'); if (version === state.routeVersion) await renderAbuseAdmin(uiContext(), content, version); return; }

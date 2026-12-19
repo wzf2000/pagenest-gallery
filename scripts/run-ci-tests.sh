@@ -85,6 +85,7 @@ PY_TESTS=(
   tests/v35-embed-theme.py
   tests/v36-gps-map-stats.py
   tests/v37-rss-exporter.py
+  tests/v38-ops-upload.py
 )
 if [[ "$MODE" == "--full" ]]; then
   PY_TESTS+=(

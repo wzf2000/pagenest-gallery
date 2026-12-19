@@ -55,6 +55,9 @@ final class AuditLog
         'ai.settings_update',
         'ai.backfill',
         'ai.analyze',
+        'diagnostics.check',
+        'tag.merge',
+        'tag.prune_unused',
     ];
 
     public static function available(PDO $db): bool
