@@ -20,7 +20,7 @@ const listingSnapshots = new Map();
 let routeRestoreScroll = null;
 const state = {
   uploadChallenge: null, uploadChallengeReady: null, uploadChallengeError: null, uploadChallengeVersion: null, siteDisplay: null, languageCleanup: null,
-  mediaPreferences: { sensitive_mode: 'blur', exif_preference: 'preserve' }, listingObserver: null, panoramaCleanup: null, pendingConsentPath: null, consentRedirectQueued: false, booted: false,
+  mediaPreferences: { sensitive_mode: 'blur', exif_preference: 'preserve', profile_private: false, store_location: false }, listingObserver: null, panoramaCleanup: null, pendingConsentPath: null, consentRedirectQueued: false, booted: false,
   chunkResume: null, user: null, csrf: '', features: {}, limits: {}, mediaCapabilities: { webp: true, avif: false, heic_server_transcode: false }, page: 1, query: '', providers: {}, twoFactorPending: false,
   album: null, uploadFiles: [], uploadResults: [], deleteTokens: new Map(), uploadCompressMap: new WeakMap(), uploadCompressRevision: 0,
   currentImage: null, routeVersion: 0, uploadBusy: false, imageReturnPath: '/',
@@ -54,7 +54,7 @@ const dateText = (value) => {
   return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleDateString('zh-CN');
 };
 const privacyName = { public: '公开', unlisted: '仅链接可见', private: '私密' };
-const featureNames = { chunked_uploads: '断点续传', video_uploads: '视频上传', remote_uploads: '网址上传', oembed: 'oEmbed 分享', github_login: 'GitHub 登录', two_factor: '双重验证', profile_media: '头像与封面', tags: '标签', categories: '分类', management: '内容管理', moderation: '上传审核', watermarks: '图片水印', upload_limits: '上传限流', ip_bans: 'IP 封禁', custom_pages: '自定义页面', accounts: '账号与登录', uploads: '图片上传', guest_uploads: '访客上传', albums: '相册管理', search: '图片搜索', api_v1: '上传 API v1', api_keys: 'API 密钥', trash: '回收站', zip_export: 'ZIP 批量导出', timeline: '时间线浏览', share_links: '独立分享链接', webhooks: 'Webhook 事件通知', ai_tagging: 'AI 识图与 OCR', heic_server_transcode: 'HEIC 服务端转码' };
+const featureNames = { chunked_uploads: '断点续传', video_uploads: '视频上传', remote_uploads: '网址上传', oembed: 'oEmbed 分享', github_login: 'GitHub 登录', two_factor: '双重验证', profile_media: '头像与封面', tags: '标签', categories: '分类', management: '内容管理', moderation: '上传审核', watermarks: '图片水印', upload_limits: '上传限流', ip_bans: 'IP 封禁', custom_pages: '自定义页面', accounts: '账号与登录', uploads: '图片上传', guest_uploads: '访客上传', albums: '相册管理', search: '图片搜索', api_v1: '上传 API v1', api_keys: 'API 密钥', trash: '回收站', zip_export: 'ZIP 批量导出', timeline: '时间线浏览', share_links: '独立分享链接', webhooks: 'Webhook 事件通知', ai_tagging: 'AI 识图与 OCR', heic_server_transcode: 'HEIC 服务端转码', photo_map: '私密足迹地图' };
 const featureDescriptions = {
   chunked_uploads: '登录后大文件分片上传，失败后可继续传输', video_uploads: '上传本机 MP4、MOV、WebM 视频并生成预览', remote_uploads: '通过公开图片网址上传并整理到图库', oembed: '公开图片的标准嵌入信息', github_login: '通过 GitHub 授权登录或关联已有账户', two_factor: '身份验证器动态码与一次性恢复码', profile_media: '个人头像和封面的安全上传', tags: '添加标签并按标签浏览图片', categories: '分类管理与分类图库', management: '管理员及内容管理者的管理入口', moderation: '可配置上传后先审核再公开', watermarks: '上传图片的可选水印处理', upload_limits: '可配置上传频率限制', ip_bans: '按来源 IP 设置访问限制', custom_pages: '发布帮助或说明页面',
   accounts: '注册、登录与个人内容管理', uploads: '原图、缩略图与中等尺寸预览',
@@ -68,6 +68,7 @@ const featureDescriptions = {
   webhooks: '在上传、删除与审核事件后推送签名 Webhook 回调',
   ai_tagging: '可选后台异步生成图片描述、智能标签与截图 OCR 文字',
   heic_server_transcode: '可选通过受控固定路径工具将 HEIC/HEIF 自动转码为 JPEG/WebP',
+  photo_map: '仅所有者可见的离线矢量世界足迹地图，默认不保存拍摄位置',
 };
 
 function storedTheme() {
@@ -1262,6 +1263,12 @@ async function renderRouteContent() {
     await renderTimelineView(uiContext(), $('#view'), version);
     return;
   }
+  if (path === '/map') {
+    const { renderMapView } = await import('./ui/map-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderMapView(uiContext(), $('#view'), version);
+    return;
+  }
   if (path === '/smart-albums') {
     const { renderSmartAlbumsList } = await import('./ui/smart-albums-ui.js');
     if (version !== state.routeVersion) return;
@@ -1288,7 +1295,15 @@ async function renderRouteContent() {
     if (version === state.routeVersion) await renderSharesOverview(uiContext(), target, version, { standalone: path === '/shares' });
     return;
   }
-  if (path === '/settings/media') { await renderMediaSettings(version); return; }
+  if (path === '/settings/media' || path === '/settings/preferences') { await renderMediaSettings(version); return; }
+  if (path === '/settings/stats') {
+    if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
+    const body = settingsFrame('stats');
+    siteTitle(t('摄影统计'));
+    const { renderPhotoStats } = await import('./ui/photo-stats-ui.js');
+    if (version === state.routeVersion) await renderPhotoStats(uiContext(), body, version);
+    return;
+  }
   if (path === '/settings/storage') {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
     const body = settingsFrame('storage');
@@ -1407,7 +1422,8 @@ async function renderUserPage(username, albums, version) {
 }
 function settingsFrame(mode) {
   const prefItems = [
-    { id: 'media', label: '展示与上传', path: '/settings/media', icon: 'sliders' },
+    { id: 'media', activeWhen: ['preferences'], label: '展示与上传', path: '/settings/media', icon: 'sliders' },
+    { id: 'stats', label: '摄影统计', path: '/settings/stats', icon: 'chart' },
     { id: 'storage', label: '存储与配额', path: '/settings/storage', icon: 'database' },
   ];
   if (state.features.github_login) prefItems.push({ id: 'connections', label: '关联账户', path: '/settings/connections', icon: 'link' });
@@ -2276,7 +2292,7 @@ async function openBulkEditDialog(options = {}) {
     choices.push(['add_tags', t('追加标签')], ['remove_tags', t('移除标签')], ['replace_tags', t('替换标签')]);
   }
   if (state.features.categories) choices.push(['category', t('设置分类')]);
-  choices.push(['visibility', t('调整可见范围')], ['sensitive', t('敏感内容标记')]);
+  choices.push(['visibility', t('调整可见范围')], ['sensitive', t('敏感内容标记')], ['strip_exif', t('批量清除 EXIF / GPS')]);
   if (state.features.ai_tagging) choices.push(['ai_analyze', t('批量入队 AI 分析')]);
 
   const optionsHtml = choices.map(([val, label]) => `<option value="${val}">${label}</option>`).join('');
@@ -2287,6 +2303,7 @@ async function openBulkEditDialog(options = {}) {
       <div class="field" id="bulk-edit-category-wrap" hidden><label for="bulk-edit-category">${t('目标分类')}</label><select id="bulk-edit-category"><option value="">${t('未分类（清空）')}</option></select></div>
       <div class="field" id="bulk-edit-visibility-wrap" hidden><label for="bulk-edit-visibility">${t('可见范围')}</label><select id="bulk-edit-visibility"><option value="public">${t('公开')}</option><option value="unlisted">${t('仅链接可见')}</option><option value="private">${t('私密')}</option></select></div>
       <div class="field" id="bulk-edit-sensitive-wrap" hidden><label for="bulk-edit-sensitive">${t('敏感内容标记')}</label><select id="bulk-edit-sensitive"><option value="true">${t('标记为敏感内容')}</option><option value="false">${t('取消敏感标记')}</option></select></div>
+      <p class="muted form-hint" id="bulk-edit-strip-exif-hint" hidden>${t('将安全剥离所选静态图原图中的 EXIF、GPS 位置、IPTC、XMP 与注释，并清空记录的拍摄时间与坐标（不可撤销；视频将自动跳过）。')}</p>
       <p class="muted form-hint" id="bulk-edit-ai-hint" hidden>${t('将为所选非视频图片异步入队 AI 识图与 OCR 任务，已在队列中的图片自动跳过。')}</p>
       <div class="error-box" data-error hidden></div>
       <div class="form-actions"><button type="submit" class="button primary" id="bulk-edit-submit">${t('应用更改')}</button></div>
@@ -2298,6 +2315,7 @@ async function openBulkEditDialog(options = {}) {
   const catWrap = $('#bulk-edit-category-wrap', form);
   const visWrap = $('#bulk-edit-visibility-wrap', form);
   const sensWrap = $('#bulk-edit-sensitive-wrap', form);
+  const stripHint = $('#bulk-edit-strip-exif-hint', form);
   const aiHint = $('#bulk-edit-ai-hint', form);
   const actor = state.user.id;
 
@@ -2307,6 +2325,7 @@ async function openBulkEditDialog(options = {}) {
     catWrap.hidden = act !== 'category';
     visWrap.hidden = act !== 'visibility';
     sensWrap.hidden = act !== 'sensitive';
+    stripHint.hidden = act !== 'strip_exif';
     aiHint.hidden = act !== 'ai_analyze';
   };
   actionSelect.addEventListener('change', syncFields);
@@ -2351,6 +2370,8 @@ async function openBulkEditDialog(options = {}) {
       if (!options.ids) state.selected.clear();
       if (action === 'ai_analyze') {
         notify(`${t('已入队')} ${Number(res.queued || 0)} ${t('张待分析图片')}${res.skipped ? `（${t('跳过')} ${res.skipped}）` : ''}`);
+      } else if (action === 'strip_exif') {
+        notify(`${t('已清除')} ${Number(res.stripped || 0)} ${t('张图片的隐私元数据')}${res.skipped ? `（${t('跳过')} ${res.skipped}）` : ''}`);
       } else {
         notify(`${res.count} ${t('张图片已更新')}`);
       }
@@ -2827,7 +2848,7 @@ function refreshSiteChrome() {
   state.siteDisplay?.refresh(state.site.display); applyLanguage(document, currentLanguage());
 }
 function uiContext() {
-  return { canonicalPath: value => canonicalPath(value, state.site), onLanguageChange: async () => { updateAccount(); refreshSiteChrome(); await renderRoute(); }, refreshSite, refreshMediaPreferences, onSiteUpdate: (site) => { if (site) applySite(site); }, api: contextApi, el, t, state, preferences, notify, navigate, routeLink, makeButton, copyText, updateAccount, settingsFrame, managementFrame, attachDirtyBar: (form, options = {}) => attachDirtySaveBar(form, { ctx: uiContext(), ...options }), errorArea, setBusy, dateText, bytes, safeReturnPath, redirectGitHub, oauthErrorMessage, imageCard, fillGrid, arrangeGrid, updateCardPreview, columnCount, applyGridMode, mountCardCopy, mountPreviewRecovery, setGalleryContext, renderBulkToolbar, exportZip, emptyState, siteTitle, stopVideos, coverSensitive, refreshUploadLimits, currentLanguage, svgIcon, canUpload, openUpload, registerCleanup: (fn) => { if (typeof fn === 'function') state.pageCleanups.push(fn); } };
+  return { canonicalPath: value => canonicalPath(value, state.site), onLanguageChange: async () => { updateAccount(); refreshSiteChrome(); await renderRoute(); }, refreshSite, refreshMediaPreferences, onSiteUpdate: (site) => { if (site) applySite(site); }, api: contextApi, el, t, state, preferences, notify, navigate, openListingViewer, routeLink, makeButton, copyText, updateAccount, settingsFrame, managementFrame, attachDirtyBar: (form, options = {}) => attachDirtySaveBar(form, { ctx: uiContext(), ...options }), errorArea, setBusy, dateText, bytes, safeReturnPath, redirectGitHub, oauthErrorMessage, imageCard, fillGrid, arrangeGrid, updateCardPreview, columnCount, applyGridMode, mountCardCopy, mountPreviewRecovery, setGalleryContext, renderBulkToolbar, exportZip, emptyState, siteTitle, stopVideos, coverSensitive, refreshUploadLimits, currentLanguage, svgIcon, canUpload, openUpload, registerCleanup: (fn) => { if (typeof fn === 'function') state.pageCleanups.push(fn); } };
 }
 function redirectGitHub(value) {
   const url = new URL(value, location.origin);
@@ -2923,7 +2944,7 @@ function stopPageEnhancements() {
 }
 async function refreshMediaPreferences() {
   const actor = state.user?.id;
-  state.mediaPreferences = { sensitive_mode: 'blur', exif_preference: 'preserve' };
+  state.mediaPreferences = { sensitive_mode: 'blur', exif_preference: 'preserve', profile_private: false, store_location: false };
   if (!actor || !state.features.accounts) return;
   try { const result = await api('/api/account/media-preferences'); if (state.user?.id === actor && result.preferences) state.mediaPreferences = result.preferences; }
   catch { /* Keep the conservative display defaults until preferences can be read. */ }
@@ -2974,6 +2995,12 @@ function appendMediaInformation(about, image) {
   if (image.sensitive) about.append(el('p', 'notice', '此图片带有敏感内容标记。'));
   if (image.expires_at) about.append(el('p', 'muted', '到期时间：' + new Date(image.expires_at).toLocaleString('zh-CN')));
   if (image.is_panorama) about.append(el('p', 'muted', '360全景图片 · 可拖动查看，方向键转动，滚轮缩放。'));
+  if (image.has_location === true) {
+    const locNote = el('p', 'viewer-location-note');
+    locNote.id = 'viewer-location-badge';
+    locNote.append(document.createTextNode(t('包含拍摄位置（仅自己可见）') + ' · '), routeLink(t('在足迹地图查看'), '/map'));
+    about.append(locNote);
+  }
   const labels = { make: '相机厂商', model: '相机型号', software: '处理软件', captured_at: '拍摄时间', exposure_time: '曝光时间', f_number: '光圈', iso: 'ISO', focal_length: '焦距', lens_model: '镜头', exposure_bias: '曝光补偿', flash: '闪光灯', white_balance: '白平衡', focal_length_35mm: '等效35mm焦距' };
   const entries = Object.entries(image.exif || {}).filter(([key, value]) => labels[key] && typeof value === 'string' && value.length < 2000);
   if (entries.length) { const section = el('section', 'exif-information'); section.append(el('h3', '', '拍摄信息')); const list = el('dl', 'viewer-info'); for (const [key, value] of entries) list.append(el('dt', '', labels[key]), el('dd', '', value)); section.append(list); about.append(section); }
@@ -3076,6 +3103,8 @@ async function renderMediaSettings(version) {
   form.append(el('p', 'muted form-hint', '展示偏好不会改变图片本身或相册的访问权限；单次上传可另选拍摄信息处理方式。'));
   checkField(form, 'preference-profile-private', '隐藏个人主页', response.preferences.profile_private === true);
   form.append(el('p', 'muted form-hint', '隐藏主页和资料发现，不更改已有图片及相册的可见范围。'));
+  checkField(form, 'preference-store-location', t('保存个人拍摄位置（仅自己可见，绝不公开）'), response.preferences.store_location === true);
+  form.append(el('p', 'muted form-hint', t('默认关闭。开启后，仅在上传且保留拍摄信息时解析 JPEG GPS 坐标；坐标永不写入公开 exif_json、分享链接或嵌入页，仅在本人足迹地图 /map 中可见。')));
   const layoutRow = el('div', 'form-grid');
   selectField(layoutRow, 'preference-columns-desktop', '桌面每行列数', [['auto', '自动'], ...Array.from({ length: 8 }, (_, i) => [String(i + 1), `${i + 1}列`])], preferences.getColumns(false));
   selectField(layoutRow, 'preference-columns-mobile', '手机每行列数', [['auto', '自动'], ['1', '1列'], ['2', '2列'], ['3', '3列']], preferences.getColumns(true));
@@ -3095,7 +3124,7 @@ async function renderMediaSettings(version) {
     event.preventDefault(); if (!form.reportValidity() || actor !== state.user?.id || version !== state.routeVersion) return;
     failure.hidden = true; setBusy(form, true); dirtyBar?.setBusy(true);
     try {
-      const result = await api('/api/account/media-preferences', { method: 'PATCH', body: { sensitive_mode: $('#preference-sensitive-mode', form).value, exif_preference: $('#preference-exif', form).value, profile_private: $('#preference-profile-private', form).checked } });
+      const result = await api('/api/account/media-preferences', { method: 'PATCH', body: { sensitive_mode: $('#preference-sensitive-mode', form).value, exif_preference: $('#preference-exif', form).value, profile_private: $('#preference-profile-private', form).checked, store_location: $('#preference-store-location', form).checked } });
       if (actor !== state.user?.id || version !== state.routeVersion) return;
       state.mediaPreferences = result.preferences;
       preferences.setColumns(false, $('#preference-columns-desktop', form).value);

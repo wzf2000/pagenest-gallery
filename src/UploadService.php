@@ -375,6 +375,7 @@ final class UploadService
         $cleanOriginal = null;
         $image = null;
         $visual = VisualIndex::emptyFields();
+        $location = null;
         try {
             $isHeic = MediaCapabilities::isHeicBytes(
                 $source,
@@ -423,6 +424,10 @@ final class UploadService
                 $capture = $isVideo ? ['exif' => [], 'orientation' => 1, 'panorama' => false] : ImageMetadata::read($source, $mime);
             } catch (\UnexpectedValueException) {
                 throw new HttpError(415, '图片的拍摄信息结构无效，请检查文件后重新上传');
+            }
+            if (!$isVideo && $this->app->user !== null && $options['exif_mode'] === 'preserve'
+                && ($this->details->preferences()['store_location'] ?? false) === true) {
+                $location = ImageMetadata::readLocation($source, $mime);
             }
             if ($isVideo) {
                 $video = (new VideoService($this->app))->decodeFrame($source, $mime);
@@ -536,6 +541,8 @@ final class UploadService
             'exif_mode' => $options['exif_mode'],
             'exif_json' => json_encode($options['exif_mode'] === 'remove' ? new \stdClass() : (object) ($capture['exif'] ?? []), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
             'captured_at' => $options['exif_mode'] === 'preserve' ? ImageMetadata::normalizeCapturedAt($capture['exif']['captured_at'] ?? null) : null,
+            'gps_lat' => ($options['exif_mode'] === 'preserve' && $location !== null) ? $location['lat'] : null,
+            'gps_lng' => ($options['exif_mode'] === 'preserve' && $location !== null) ? $location['lng'] : null,
             'is_panorama' => (int) ($options['is_panorama'] ?? ($capture['panorama'] ?? false)),
             'visibility' => $visibility,
             'original_path' => $original,

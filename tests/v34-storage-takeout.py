@@ -317,7 +317,7 @@ def test_takeout_roundtrip() -> None:
             assert forbidden not in manifest_raw, f'Sensitive field leaked in manifest.json: {forbidden}'
 
         manifest = json.loads(manifest_raw)
-        assert manifest['format'] == 'pagenest-takeout-v1' and manifest['schema_version'] == 9, manifest
+        assert manifest['format'] == 'pagenest-takeout-v1' and manifest['schema_version'] >= 9, manifest
         assert len(manifest['albums']) == 2 and len(manifest['smart_albums']) == 1 and len(manifest['images']) == 2
         for entry in manifest['images']:
             exported_file = archive_dir / 'media' / entry['relative_file']

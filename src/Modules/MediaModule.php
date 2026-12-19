@@ -9,6 +9,7 @@ use Gallery\AlbumAccess;
 use Gallery\AuditLog;
 use Gallery\ContentMetadata;
 use Gallery\HttpError;
+use Gallery\ImageMetadata;
 use Gallery\MediaDetails;
 use Gallery\MediaPolicy;
 use Gallery\Roles;
@@ -61,6 +62,12 @@ final class MediaModule
                 throw new HttpError(405, '设置视频封面需要 POST 请求');
             }
             $this->videoPoster($this->find($matches[1]));
+        }
+        if (preg_match('#^/api/images/([a-f0-9]{20})/strip-exif$#D', $path, $matches)) {
+            if ($method !== 'POST') {
+                throw new HttpError(405, '清除 EXIF/GPS 需要 POST 请求');
+            }
+            $this->stripExif($this->find($matches[1]));
         }
         if (preg_match('#^/api/images/([a-f0-9]{20})/similar$#D', $path, $matches)) {
             if ($method !== 'GET') {
@@ -316,7 +323,7 @@ final class MediaModule
         $input = $this->app->input();
         $action = $input['action'] ?? null;
         $ids = $input['ids'] ?? null;
-        $allowedActions = ['delete', 'move', 'visibility', 'add_tags', 'remove_tags', 'replace_tags', 'category', 'sensitive', 'ai_analyze'];
+        $allowedActions = ['delete', 'move', 'visibility', 'add_tags', 'remove_tags', 'replace_tags', 'category', 'sensitive', 'ai_analyze', 'strip_exif'];
         if (!is_string($action) || !in_array($action, $allowedActions, true)) {
             throw new HttpError(422, '批量操作类型无效');
         }
@@ -382,6 +389,9 @@ final class MediaModule
             }
             $aiCfg = (new AiVision($this->app))->config();
             $aiTasksJson = json_encode(array_values($aiCfg['tasks']), JSON_THROW_ON_ERROR);
+        }
+        if ($action === 'strip_exif') {
+            $this->bulkStripExif($ids, $user);
         }
         $placeholders = implode(', ', array_fill(0, count($ids), '?'));
         $items = [];
@@ -895,6 +905,384 @@ final class MediaModule
             'poster_at' => round($posterAt, 3),
             'image' => $view,
         ]);
+    }
+
+    private function stripExif(array $row): never
+    {
+        $this->app->requireFeature('uploads');
+        $this->app->authorizeMutation();
+        $user = $this->app->requireUser();
+        $isOwner = $row['user_id'] !== null && hash_equals((string) $row['user_id'], (string) $user['id']);
+        $isAdmin = Roles::current($this->app) === 'admin';
+        if ((!$isOwner && !$isAdmin) || ($row['deleted_at'] ?? null) !== null) {
+            throw new HttpError(404, '未找到可处理的文件');
+        }
+        $mime = (string) ($row['mime'] ?? '');
+        if (str_starts_with($mime, 'video/')) {
+            throw new HttpError(422, '仅支持清除静态图片的 EXIF / GPS 元数据');
+        }
+
+        $storage = new StorageManager($this->app);
+        $prepared = $this->prepareStrippedOriginal($row, $storage);
+        $now = $this->app->now();
+        $oldRef = null;
+        $txOpen = false;
+        try {
+            $this->app->db->exec('BEGIN IMMEDIATE');
+            $txOpen = true;
+            $currentStmt = $this->app->db->prepare('SELECT * FROM images WHERE id = ?');
+            $currentStmt->execute([$row['id']]);
+            $current = $currentStmt->fetch();
+            $currentStmt->closeCursor();
+            $stillOwner = $current && $current['user_id'] !== null && hash_equals((string) $current['user_id'], (string) $user['id']);
+            if (!$current || ($current['deleted_at'] ?? null) !== null || (!$stillOwner && !$isAdmin)
+                || str_starts_with((string) ($current['mime'] ?? ''), 'video/')) {
+                throw new HttpError(404, '未找到可处理的文件');
+            }
+            $oldRef = [
+                'id' => (string) $current['id'],
+                'profile' => (string) ($current['storage_profile'] ?? 'local'),
+                'fingerprint' => (string) ($current['storage_fingerprint'] ?? ''),
+                'key' => (string) ($current['original_path'] ?? ''),
+            ];
+            $hadLocation = $current['gps_lat'] !== null && $current['gps_lng'] !== null;
+            $update = $this->app->db->prepare(
+                "UPDATE images SET original_path = ?, size = ?, sha256 = ?, source_sha256 = ?, "
+                . "exif_mode = 'remove', exif_json = '{}', gps_lat = NULL, gps_lng = NULL, captured_at = NULL, updated_at = ? "
+                . 'WHERE id = ?'
+            );
+            $update->execute([
+                $prepared['key'],
+                $prepared['size'],
+                $prepared['sha256'],
+                $prepared['sha256'],
+                $now,
+                $row['id'],
+            ]);
+            SearchIndex::syncImage($this->app->db, (string) $row['id']);
+            AuditLog::record($this->app, 'image.strip_exif', 'image', (string) $row['id'], [
+                'old_sha256' => (string) ($current['sha256'] ?? ''),
+                'new_sha256' => $prepared['sha256'],
+                'old_size' => (int) ($current['size'] ?? 0),
+                'new_size' => $prepared['size'],
+                'had_location' => $hadLocation,
+                'method' => $prepared['method'],
+            ]);
+            $this->app->db->exec('COMMIT');
+            $txOpen = false;
+        } catch (\Throwable $error) {
+            if ($txOpen) {
+                try {
+                    $this->app->db->exec('ROLLBACK');
+                } catch (\Throwable) {
+                }
+            }
+            try {
+                $storage->enqueueKeyIfUnreferenced('', $prepared['profile'], $prepared['fingerprint'], $prepared['key']);
+                $this->cleanupAfterDelete(2);
+            } catch (\Throwable) {
+                error_log('Gallery: failed to enqueue rolled-back stripped original cleanup.');
+            }
+            throw $error;
+        }
+
+        if ($oldRef !== null && $oldRef['key'] !== '' && $oldRef['key'] !== $prepared['key']) {
+            try {
+                if ($storage->enqueueKeyIfUnreferenced($oldRef['id'], $oldRef['profile'], $oldRef['fingerprint'], $oldRef['key'])) {
+                    $this->cleanupAfterDelete(4);
+                }
+            } catch (\Throwable) {
+                error_log('Gallery: deferred stripped old original cleanup failed to enqueue.');
+            }
+        }
+
+        $this->app->json([
+            'ok' => true,
+            'method' => $prepared['method'],
+            'old_size' => $prepared['old_size'],
+            'new_size' => $prepared['size'],
+            'image' => $this->app->imageView($this->find((string) $row['id'])),
+        ]);
+    }
+
+    /** @param array<int, string> $ids */
+    private function bulkStripExif(array $ids, array $user): never
+    {
+        $placeholders = implode(', ', array_fill(0, count($ids), '?'));
+        $query = $this->app->db->prepare('SELECT * FROM images WHERE id IN (' . $placeholders . ') AND user_id = ? AND deleted_at IS NULL');
+        $query->execute([...$ids, $user['id']]);
+        $rows = [];
+        foreach ($query->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $rows[(string) $row['id']] = $row;
+        }
+        $query->closeCursor();
+        if (count($rows) !== count($ids)) {
+            throw new HttpError(404, '所选图片中存在无权操作或已删除的图片');
+        }
+
+        $storage = new StorageManager($this->app);
+        $preparedById = [];
+        $skipped = 0;
+        try {
+            foreach ($ids as $id) {
+                $row = $rows[$id];
+                if (str_starts_with((string) ($row['mime'] ?? ''), 'video/')) {
+                    ++$skipped;
+                    continue;
+                }
+                $preparedById[$id] = $this->prepareStrippedOriginal($row, $storage);
+            }
+        } catch (\Throwable $error) {
+            foreach ($preparedById as $prep) {
+                try {
+                    $storage->enqueueKeyIfUnreferenced('', $prep['profile'], $prep['fingerprint'], $prep['key']);
+                } catch (\Throwable) {
+                }
+            }
+            if ($preparedById !== []) {
+                $this->cleanupAfterDelete(min(300, max(4, count($preparedById) + 2)));
+            }
+            throw $error;
+        }
+
+        $now = $this->app->now();
+        $oldRefs = [];
+        $strippedIds = array_keys($preparedById);
+        $txOpen = false;
+        if ($strippedIds !== []) {
+            try {
+                $this->app->db->exec('BEGIN IMMEDIATE');
+                $txOpen = true;
+                $checkStmt = $this->app->db->prepare('SELECT * FROM images WHERE id = ? AND user_id = ? AND deleted_at IS NULL');
+                $updateStmt = $this->app->db->prepare(
+                    "UPDATE images SET original_path = ?, size = ?, sha256 = ?, source_sha256 = ?, "
+                    . "exif_mode = 'remove', exif_json = '{}', gps_lat = NULL, gps_lng = NULL, captured_at = NULL, updated_at = ? "
+                    . 'WHERE id = ? AND user_id = ? AND deleted_at IS NULL'
+                );
+                foreach ($preparedById as $id => $prep) {
+                    $checkStmt->execute([$id, $user['id']]);
+                    $current = $checkStmt->fetch(PDO::FETCH_ASSOC);
+                    $checkStmt->closeCursor();
+                    if (!$current || str_starts_with((string) ($current['mime'] ?? ''), 'video/')) {
+                        throw new HttpError(404, '所选图片中存在已变更或已删除的图片');
+                    }
+                    $oldRefs[] = [
+                        'id' => $id,
+                        'profile' => (string) ($current['storage_profile'] ?? 'local'),
+                        'fingerprint' => (string) ($current['storage_fingerprint'] ?? ''),
+                        'key' => (string) ($current['original_path'] ?? ''),
+                        'new_key' => $prep['key'],
+                    ];
+                    $hadLocation = $current['gps_lat'] !== null && $current['gps_lng'] !== null;
+                    $updateStmt->execute([$prep['key'], $prep['size'], $prep['sha256'], $prep['sha256'], $now, $id, $user['id']]);
+                    AuditLog::record($this->app, 'image.strip_exif', 'image', $id, [
+                        'old_sha256' => (string) ($current['sha256'] ?? ''),
+                        'new_sha256' => $prep['sha256'],
+                        'old_size' => (int) ($current['size'] ?? 0),
+                        'new_size' => $prep['size'],
+                        'had_location' => $hadLocation,
+                        'method' => $prep['method'],
+                        'bulk' => true,
+                    ]);
+                }
+                SearchIndex::syncMany($this->app->db, $strippedIds);
+                $this->app->db->exec('COMMIT');
+                $txOpen = false;
+            } catch (\Throwable $error) {
+                if ($txOpen) {
+                    try {
+                        $this->app->db->exec('ROLLBACK');
+                    } catch (\Throwable) {
+                    }
+                }
+                foreach ($preparedById as $prep) {
+                    try {
+                        $storage->enqueueKeyIfUnreferenced('', $prep['profile'], $prep['fingerprint'], $prep['key']);
+                    } catch (\Throwable) {
+                    }
+                }
+                $this->cleanupAfterDelete(min(300, max(4, count($preparedById) + 2)));
+                throw $error;
+            }
+
+            $queued = 0;
+            try {
+                foreach ($oldRefs as $ref) {
+                    if ($ref['key'] !== '' && $ref['key'] !== $ref['new_key']
+                        && $storage->enqueueKeyIfUnreferenced($ref['id'], $ref['profile'], $ref['fingerprint'], $ref['key'])) {
+                        ++$queued;
+                    }
+                }
+            } catch (\Throwable) {
+                error_log('Gallery: deferred bulk strip old original cleanup failed to enqueue.');
+            }
+            if ($queued > 0) {
+                $this->cleanupAfterDelete(min(300, max(4, $queued + 2)));
+            }
+        }
+
+        $items = [];
+        if ($strippedIds !== []) {
+            $sMarks = implode(', ', array_fill(0, count($strippedIds), '?'));
+            $freshStmt = $this->app->db->prepare("SELECT * FROM images WHERE id IN ($sMarks)");
+            $freshStmt->execute($strippedIds);
+            $items = $freshStmt->fetchAll(PDO::FETCH_ASSOC);
+            $freshStmt->closeCursor();
+            ContentMetadata::prime($this->app, $items);
+        }
+        $this->app->json([
+            'ok' => true,
+            'count' => count($ids),
+            'stripped' => count($strippedIds),
+            'skipped' => $skipped,
+            'ids' => $ids,
+            'items' => array_map(fn (array $r): array => $this->app->imageView($r), $items),
+        ]);
+    }
+
+    /**
+     * Strip EXIF/GPS/IPTC/XMP/COM metadata to a brand-new storage key without mutating the old object.
+     *
+     * @return array{key:string,size:int,sha256:string,old_size:int,profile:string,fingerprint:string,method:string}
+     */
+    private function prepareStrippedOriginal(array $row, StorageManager $storage): array
+    {
+        $mime = (string) ($row['mime'] ?? '');
+        $extMap = [
+            'image/jpeg' => 'jpg',
+            'image/png' => 'png',
+            'image/gif' => 'gif',
+            'image/webp' => 'webp',
+            'image/bmp' => 'bmp',
+            'image/avif' => 'avif',
+        ];
+        if (!isset($extMap[$mime])) {
+            throw new HttpError(422, '当前图片格式暂不支持清除元数据');
+        }
+        $extension = $extMap[$mime];
+        $profileId = (string) ($row['storage_profile'] ?? 'local');
+        $fingerprint = (string) ($row['storage_fingerprint'] ?? '');
+        $asset = null;
+        $tmpClean = null;
+        $tmpGd = null;
+        $gdImage = null;
+        $uploadedKey = null;
+
+        try {
+            $asset = $storage->materialize($row, 'original');
+            $oldSize = (int) (filesize($asset['path']) ?: 0);
+            $incoming = $this->app->config['var_dir'] . '/incoming';
+            if (is_link($incoming) || (!is_dir($incoming) && !mkdir($incoming, 0700, true) && !is_dir($incoming))) {
+                throw new \RuntimeException('Unable to create incoming working directory.');
+            }
+            $tmpClean = tempnam($incoming, 'strip-exif-');
+            if ($tmpClean === false) {
+                throw new \RuntimeException('Unable to allocate temporary metadata stripping file.');
+            }
+            @chmod($tmpClean, 0600);
+
+            $method = 'lossless';
+            $stripped = false;
+            if (in_array($mime, ['image/jpeg', 'image/png', 'image/webp'], true)) {
+                try {
+                    ImageMetadata::strip($asset['path'], $tmpClean, $mime);
+                    $stripped = true;
+                } catch (\UnexpectedValueException) {
+                    $stripped = false;
+                }
+            }
+            if (!$stripped) {
+                $method = 'gd_reencode';
+                $rawBytes = file_get_contents($asset['path']);
+                $gdImage = $rawBytes === false ? false : @imagecreatefromstring($rawBytes);
+                unset($rawBytes);
+                if (!$gdImage instanceof \GdImage) {
+                    throw new HttpError(422, '无法解析此图片以安全清除元数据');
+                }
+                $meta = ImageMetadata::read($asset['path'], $mime);
+                $orientation = (int) ($meta['orientation'] ?? 1);
+                if ($orientation > 1) {
+                    $gdImage = UploadService::orientImage($gdImage, $orientation);
+                }
+                if ($mime === 'image/jpeg') {
+                    $tmpGd = tempnam($incoming, 'strip-gd-');
+                    if ($tmpGd === false) {
+                        throw new \RuntimeException('Unable to allocate temporary GD file.');
+                    }
+                    @chmod($tmpGd, 0600);
+                    if (!imagejpeg($gdImage, $tmpGd, 92)) {
+                        throw new \RuntimeException('Unable to re-encode JPEG.');
+                    }
+                    ImageMetadata::stripJpegExif($tmpGd, $tmpClean);
+                } elseif ($mime === 'image/png') {
+                    imagesavealpha($gdImage, true);
+                    if (!imagepng($gdImage, $tmpClean, 6)) {
+                        throw new \RuntimeException('Unable to re-encode PNG.');
+                    }
+                } elseif ($mime === 'image/webp') {
+                    if (!function_exists('imagewebp') || !imagewebp($gdImage, $tmpClean, 90)) {
+                        throw new HttpError(422, '当前环境不支持重编码 WebP 以清除元数据');
+                    }
+                } elseif ($mime === 'image/gif') {
+                    if (!imagegif($gdImage, $tmpClean)) {
+                        throw new \RuntimeException('Unable to re-encode GIF.');
+                    }
+                } elseif ($mime === 'image/bmp') {
+                    if (!function_exists('imagebmp') || !imagebmp($gdImage, $tmpClean)) {
+                        throw new HttpError(422, '当前环境不支持重编码 BMP 以清除元数据');
+                    }
+                } elseif ($mime === 'image/avif') {
+                    if (!function_exists('imageavif') || !imageavif($gdImage, $tmpClean, 85)) {
+                        throw new HttpError(422, '当前环境不支持重编码 AVIF 以清除元数据');
+                    }
+                }
+            }
+
+            clearstatcache(true, $tmpClean);
+            $newSize = filesize($tmpClean);
+            if ($newSize === false || $newSize < 1 || $newSize > $this->app->config['max_upload_bytes']) {
+                throw new HttpError(413, '处理后的图片体积超出限制');
+            }
+            $newSha256 = hash_file('sha256', $tmpClean);
+            if (!is_string($newSha256)) {
+                throw new \RuntimeException('Unable to hash stripped image.');
+            }
+            $newKey = gmdate('Y/m/d') . '/' . $this->app->id() . '.' . $extension;
+            $storage->putObjectFile($row, $newKey, $tmpClean, $mime);
+            $uploadedKey = $newKey;
+
+            return [
+                'key' => $newKey,
+                'size' => (int) $newSize,
+                'sha256' => $newSha256,
+                'old_size' => $oldSize,
+                'profile' => $profileId,
+                'fingerprint' => $fingerprint,
+                'method' => $method,
+            ];
+        } catch (\Throwable $error) {
+            if ($uploadedKey !== null) {
+                try {
+                    $storage->enqueueKeyIfUnreferenced('', $profileId, $fingerprint, $uploadedKey);
+                    $this->cleanupAfterDelete(2);
+                } catch (\Throwable) {
+                }
+            }
+            throw $error;
+        } finally {
+            if ($gdImage instanceof \GdImage) {
+                imagedestroy($gdImage);
+            }
+            if (is_string($tmpGd) && is_file($tmpGd)) {
+                @unlink($tmpGd);
+            }
+            if (is_string($tmpClean) && is_file($tmpClean)) {
+                @unlink($tmpClean);
+            }
+            if ($asset !== null && $asset['temporary'] && is_file($asset['path'])) {
+                @unlink($asset['path']);
+            }
+        }
     }
 
     private function similar(array $row): never

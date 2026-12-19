@@ -37,4 +37,6 @@ return [
     'smart_albums' => true,
     // v3.5.0 feature switches
     'embed_widgets' => true,
+    // v3.6.0 feature switches
+    'photo_map' => true,
 ];

@@ -58,6 +58,35 @@ final class ImageMetadata
         return $result;
     }
 
+    /**
+     * Opt-in GPS extraction strictly from JPEG APP1 EXIF GPS IFD (0x8825).
+     * Never called by read(), so exif_json remains permanently GPS-free.
+     *
+     * @return array{lat:float,lng:float}|null
+     */
+    public static function readLocation(string $path, string $mime): ?array
+    {
+        if ($mime !== 'image/jpeg') {
+            return null;
+        }
+        $location = null;
+        try {
+            self::walk($path, null, static function (int $marker, string $data) use (&$location): bool {
+                if ($location !== null || $marker !== 0xE1 || !str_starts_with($data, "Exif\0\0")) {
+                    return true;
+                }
+                $parsed = self::tiffGps(substr($data, 6));
+                if ($parsed !== null) {
+                    $location = $parsed;
+                }
+                return true;
+            });
+        } catch (\UnexpectedValueException) {
+            return null;
+        }
+        return $location;
+    }
+
     /** Validate EXIF DateTimeOriginal/ModifyDate strings and normalize to ISO-8601 UTC. */
     public static function normalizeCapturedAt(mixed $raw): ?string
     {
@@ -240,6 +269,132 @@ final class ImageMetadata
         $first = $integer(4, 4);
         if ($first !== null) $ifd($first);
         return [$fields, $orientation];
+    }
+
+    /**
+     * Safely parse TIFF GPS IFD (0x8825) supporting Little-Endian ('II') and Big-Endian ('MM').
+     * Enforces strict bounds checks, non-zero denominators, and [-90, 90] / [-180, 180] ranges.
+     *
+     * @return array{lat:float,lng:float}|null
+     */
+    private static function tiffGps(string $data): ?array
+    {
+        $size = strlen($data);
+        if ($size < 8 || !in_array(substr($data, 0, 2), ['II', 'MM'], true)) {
+            return null;
+        }
+        $little = substr($data, 0, 2) === 'II';
+        $integer = static function (int $offset, int $bytes) use ($data, $size, $little): ?int {
+            if ($offset < 0 || $offset > $size - $bytes) {
+                return null;
+            }
+            $unpacked = unpack($bytes === 2 ? ($little ? 'v' : 'n') : ($little ? 'V' : 'N'), substr($data, $offset, $bytes));
+            return $unpacked === false ? null : (int) $unpacked[1];
+        };
+        if ($integer(2, 2) !== 42) {
+            return null;
+        }
+        $firstIfd = $integer(4, 4);
+        if ($firstIfd === null || $firstIfd < 8 || $firstIfd > $size - 2) {
+            return null;
+        }
+        $ifd0Count = $integer($firstIfd, 2);
+        if ($ifd0Count === null || $ifd0Count > 256 || $ifd0Count * 12 > $size - $firstIfd - 2) {
+            return null;
+        }
+        $gpsOffset = null;
+        for ($i = 0; $i < $ifd0Count; ++$i) {
+            $entry = $firstIfd + 2 + $i * 12;
+            $tag = $integer($entry, 2);
+            $type = $integer($entry + 2, 2);
+            $items = $integer($entry + 4, 4);
+            if ($tag === 0x8825 && $type === 4 && $items === 1) {
+                $gpsOffset = $integer($entry + 8, 4);
+                break;
+            }
+        }
+        if ($gpsOffset === null || $gpsOffset === $firstIfd || $gpsOffset < 8 || $gpsOffset > $size - 2) {
+            return null;
+        }
+        $gpsCount = $integer($gpsOffset, 2);
+        if ($gpsCount === null || $gpsCount > 256 || $gpsCount * 12 > $size - $gpsOffset - 2) {
+            return null;
+        }
+        $readRationalTriple = static function (int $offset) use ($integer, $size): ?float {
+            if ($offset < 0 || $offset > $size - 24) {
+                return null;
+            }
+            $parts = [];
+            for ($k = 0; $k < 3; ++$k) {
+                $num = $integer($offset + $k * 8, 4);
+                $den = $integer($offset + $k * 8 + 4, 4);
+                if ($num === null || $den === null || $num < 0 || $den <= 0) {
+                    return null;
+                }
+                $val = $num / $den;
+                if (!is_finite($val) || $val < 0.0) {
+                    return null;
+                }
+                $parts[] = $val;
+            }
+            $degrees = $parts[0] + ($parts[1] / 60.0) + ($parts[2] / 3600.0);
+            return is_finite($degrees) ? $degrees : null;
+        };
+
+        $latRef = null;
+        $lngRef = null;
+        $latAbs = null;
+        $lngAbs = null;
+        for ($i = 0; $i < $gpsCount; ++$i) {
+            $entry = $gpsOffset + 2 + $i * 12;
+            $tag = $integer($entry, 2);
+            $type = $integer($entry + 2, 2);
+            $items = $integer($entry + 4, 4);
+            if ($tag === null || $type === null || $items === null || $items < 1) {
+                continue;
+            }
+            if (($tag === 0x0001 || $tag === 0x0003) && $type === 2 && $items <= 16) {
+                $valueOffset = $items <= 4 ? $entry + 8 : $integer($entry + 8, 4);
+                if ($valueOffset === null || $valueOffset < 0 || $valueOffset > $size - $items) {
+                    continue;
+                }
+                $raw = strtoupper(trim(explode("\0", substr($data, $valueOffset, $items), 2)[0]));
+                if ($tag === 0x0001 && in_array($raw, ['N', 'S'], true)) {
+                    $latRef = $raw;
+                } elseif ($tag === 0x0003 && in_array($raw, ['E', 'W'], true)) {
+                    $lngRef = $raw;
+                }
+            } elseif (($tag === 0x0002 || $tag === 0x0004) && $type === 5 && $items === 3) {
+                $valueOffset = $integer($entry + 8, 4);
+                if ($valueOffset === null) {
+                    continue;
+                }
+                $val = $readRationalTriple($valueOffset);
+                if ($val === null) {
+                    return null;
+                }
+                if ($tag === 0x0002) {
+                    $latAbs = $val;
+                } else {
+                    $lngAbs = $val;
+                }
+            }
+        }
+        if ($latRef === null || $lngRef === null || $latAbs === null || $lngAbs === null) {
+            return null;
+        }
+        if ($latAbs > 90.0 || $lngAbs > 180.0) {
+            return null;
+        }
+        $lat = $latRef === 'S' ? -$latAbs : $latAbs;
+        $lng = $lngRef === 'W' ? -$lngAbs : $lngAbs;
+        if (!is_finite($lat) || !is_finite($lng) || $lat < -90.0 || $lat > 90.0 || $lng < -180.0 || $lng > 180.0) {
+            return null;
+        }
+        return [
+            'lat' => round($lat, 6),
+            'lng' => round($lng, 6),
+        ];
     }
 
     private static function orientationSegment(int $orientation): string

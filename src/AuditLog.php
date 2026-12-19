@@ -19,6 +19,7 @@ final class AuditLog
         'image.purge',
         'image.expiry_purge',
         'image.video_poster',
+        'image.strip_exif',
         'image.favorite',
         'album.reorder',
         'smart_album.create',

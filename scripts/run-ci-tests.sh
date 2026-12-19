@@ -73,6 +73,7 @@ PY_TESTS=(
   tests/ux12-static-assets.py
   tests/schema8-migration.py
   tests/schema9-migration.py
+  tests/schema10-migration.py
   tests/v3-trash-quota-audit.py
   tests/v3-fts5-timeline-zip.py
   tests/v3-shares-tokens-webhooks.py
@@ -82,6 +83,7 @@ PY_TESTS=(
   tests/v33-visual-smart-albums.py
   tests/v34-storage-takeout.py
   tests/v35-embed-theme.py
+  tests/v36-gps-map-stats.py
 )
 if [[ "$MODE" == "--full" ]]; then
   PY_TESTS+=(

@@ -16,13 +16,14 @@ final class MediaDetails
     {
         self::$preferences ??= new \WeakMap();
         if (isset(self::$preferences[$this->app])) return self::$preferences[$this->app];
-        $value = ['sensitive_mode' => 'blur', 'exif_preference' => 'preserve', 'profile_private' => false];
+        $value = ['sensitive_mode' => 'blur', 'exif_preference' => 'preserve', 'profile_private' => false, 'store_location' => false];
         if ($this->app->user !== null) {
-            $q = $this->app->db->prepare('SELECT sensitive_mode,exif_preference,profile_private FROM users WHERE id=?');
+            $q = $this->app->db->prepare('SELECT sensitive_mode,exif_preference,profile_private,store_location FROM users WHERE id=?');
             $q->execute([$this->app->user['id']]);
             $value = $q->fetch() ?: $value;
         }
-        $value['profile_private'] = (bool) $value['profile_private'];
+        $value['profile_private'] = (bool) ($value['profile_private'] ?? false);
+        $value['store_location'] = (bool) ($value['store_location'] ?? false);
         self::$preferences[$this->app] = $value;
         return $value;
     }
@@ -30,13 +31,13 @@ final class MediaDetails
     public function updatePreferences(array $input): array
     {
         $user = $this->app->requireUser();
-        if ($input === [] || array_diff(array_keys($input), ['sensitive_mode','exif_preference','profile_private'])) {
-            throw new HttpError(422, '只可修改个人主页隐私、敏感内容显示和拍摄信息偏好');
+        if ($input === [] || array_diff(array_keys($input), ['sensitive_mode','exif_preference','profile_private','store_location'])) {
+            throw new HttpError(422, '只可修改个人主页隐私、敏感内容显示、拍摄信息与位置保存偏好');
         }
         $allowed = ['sensitive_mode' => ['blur','show','hide'], 'exif_preference' => ['preserve','remove']];
         foreach ($input as $name => $value) {
-            if ($name === 'profile_private') {
-                if (!is_bool($value)) throw new HttpError(422, '隐藏个人主页需要为布尔选项');
+            if ($name === 'profile_private' || $name === 'store_location') {
+                if (!is_bool($value)) throw new HttpError(422, $name === 'store_location' ? '保存拍摄位置需要为布尔选项' : '隐藏个人主页需要为布尔选项');
                 $input[$name] = (int) $value;
                 continue;
             }

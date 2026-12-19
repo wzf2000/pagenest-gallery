@@ -1764,3 +1764,156 @@ canvas.brand-watermark-preview {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Wave F: Photography Gear & EXIF Analytics Dashboard (/settings/stats) */
+.pg-stats-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.pg-stats-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr));
+  gap: 10px;
+}
+.pg-stats-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-surface);
+  min-width: 0;
+}
+.pg-stats-kpi-label {
+  font-size: 12px;
+}
+.pg-stats-kpi-value {
+  font-size: 22px;
+  line-height: 1.2;
+  color: var(--pg-ink);
+}
+.pg-stats-kpi-hint {
+  font-size: 11px;
+}
+.pg-stats-map-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-accent-tint);
+  font-size: 13px;
+}
+.pg-stats-card-wide {
+  min-width: 0;
+}
+.pg-stats-chart-wrap {
+  width: 100%;
+  overflow: hidden;
+  margin-top: 8px;
+}
+.pg-stats-monthly-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.pg-stats-axis-line {
+  stroke: var(--pg-line-strong);
+  stroke-width: 1;
+}
+.pg-stats-grid-line {
+  stroke: var(--pg-line);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.pg-stats-axis-text {
+  fill: var(--pg-ink-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.pg-stats-monthly-bar {
+  fill: var(--pg-accent);
+  opacity: 0.85;
+}
+.pg-stats-monthly-line {
+  fill: none;
+  stroke: var(--pg-secondary);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pg-stats-bar-num {
+  fill: var(--pg-ink-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.pg-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.pg-stats-grid > .pg-settings-card {
+  min-width: 0;
+}
+.pg-stats-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+}
+.pg-stats-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.pg-stats-bar-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  min-width: 0;
+}
+.pg-stats-bar-label {
+  color: var(--pg-ink);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.pg-stats-bar-value {
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.pg-stats-bar-svg {
+  display: block;
+  width: 100%;
+  height: 10px;
+}
+.pg-stats-bar-track {
+  fill: var(--pg-surface-soft);
+}
+.pg-stats-bar-fill {
+  fill: var(--pg-accent);
+}
+.pg-stats-empty {
+  margin-top: 10px;
+  font-size: 13px;
+}
+@media (max-width: 767px) {
+  .pg-stats-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pg-stats-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

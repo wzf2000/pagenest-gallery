@@ -3,6 +3,7 @@
 import { COPY_FORMAT_OPTIONS, copyFormatMeta, formatMediaCode } from './preferences.js';
 import { renderMetadataLinks } from '../metadata-ui.js';
 import { isEditableRasterImage, openImageEditor } from './image-editor.js';
+import { openConfirmModal } from './settings-shell.js';
 
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 4;
@@ -1581,6 +1582,50 @@ export function createLightboxViewer({
         }
       });
       about.append(capture, el('p', 'muted form-hint', '按需读取此图片的拍摄信息，不会批量下载整个图库。'));
+    }
+    const canStripExif = Boolean(
+      state.features.uploads
+      && state.user
+      && !videoMedia
+      && (activeImage.owned || state.user.role === 'admin')
+      && ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp', 'image/avif'].includes(activeImage.mime)
+      && (Object.keys(activeImage.exif || {}).length > 0 || Boolean(activeImage.has_location)),
+    );
+    if (canStripExif) {
+      const stripBtn = makeButton(t('清除隐私 EXIF / GPS'), 'danger small', () => {
+        openConfirmModal({ el, t }, {
+          title: t('清除隐私 EXIF / GPS'),
+          message: t('将安全移除原图中的 EXIF、GPS 位置、IPTC、XMP 与注释等隐私元数据，并生成新的存储文件指纹。'),
+          notice: t('此操作不可撤销；不会影响其他共享同一原始文件的图片副本。'),
+          confirmLabel: t('确认清除'),
+          danger: true,
+          onConfirm: async () => {
+            const result = await api(`/api/images/${encodeURIComponent(activeImage.id)}/strip-exif`, {
+              method: 'POST',
+              body: {},
+            });
+            const updated = result?.image;
+            if (updated) {
+              activeImage = updated;
+              state.currentImage = updated;
+              state.galleryItems = state.galleryItems.map((it) => (it.id === updated.id ? { ...it, ...updated } : it));
+              if (state.listingViewer) {
+                state.listingViewer.dirty = true;
+                state.listingViewer.items = state.listingViewer.items.map((it) => (it.id === updated.id ? { ...it, ...updated } : it));
+              }
+            }
+            invalidateViewCache();
+            notify(t('已清除原图 EXIF / GPS 隐私信息'));
+            if (version === state.routeVersion) {
+              await renderImagePage(activeImage.id, version, target);
+            }
+          },
+        });
+      });
+      stripBtn.id = 'viewer-strip-exif-btn';
+      const stripWrap = el('div', 'viewer-privacy-actions');
+      stripWrap.append(stripBtn);
+      about.append(stripWrap);
     }
 
     const aiCard = el('section', 'inspector-ai-card');

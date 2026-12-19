@@ -37,6 +37,8 @@ function navIcon(name) {
     consent: ['M9 11l3 3L22 4', 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11'],
     star: ['m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2Z'],
     sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z'],
+    map: ['M12 21s-6-5.2-6-10a6 6 0 1 1 12 0c0 4.8-6 10-6 10Z', 'M12 13a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z'],
+    chart: ['M3 3v18h18', 'M7 16v-4', 'M12 16V8', 'M17 16v-6'],
     brand: ['M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z', 'm3 16 5-5 4 4 3-3 6 6', 'M15 9h.01'],
     close: ['M18 6 6 18', 'm6 6 12 12'],
   };
@@ -249,6 +251,7 @@ export function createShellNav({
         buildNavItem('我的收藏', '/mine?favorite=1', 'star'),
       ];
       if (state.features.timeline) libraryItems.push(buildNavItem('时间轴', '/timeline', 'timeline'));
+      if (state.features.photo_map !== false) libraryItems.push(buildNavItem('足迹地图', '/map', 'map'));
       if (state.features.albums) libraryItems.push(buildNavItem('相册', '/albums', 'folder'));
       if (state.features.smart_albums !== false && state.features.search !== false) libraryItems.push(buildNavItem('智能相册', '/smart-albums', 'sparkles'));
       if (state.features.trash) libraryItems.push(buildNavItem('回收站', '/trash', 'trash'));
@@ -373,6 +376,7 @@ export function createShellNav({
   function viewBreadcrumbLabel(path) {
     if (path === '/mine') return new URLSearchParams(location.search).get('favorite') === '1' ? t('我的收藏') : t('全部图片');
     if (path === '/timeline') return t('时间轴');
+    if (path === '/map') return t('足迹地图');
     if (path === '/albums') return t('相册');
     if (path === '/smart-albums' || path.startsWith('/smart-album/')) return t('智能相册');
     if (path === '/trash') return t('回收站');

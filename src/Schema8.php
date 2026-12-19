@@ -15,6 +15,11 @@ final class Schema8
         return $files;
     }
 
+    public static function ensure(PDO $db): void
+    {
+        self::apply($db);
+    }
+
     public static function apply(PDO $db): void
     {
         $files = self::files();
