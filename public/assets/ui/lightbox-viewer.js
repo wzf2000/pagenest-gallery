@@ -2,6 +2,7 @@
 
 import { COPY_FORMAT_OPTIONS, copyFormatMeta, formatMediaCode } from './preferences.js';
 import { renderMetadataLinks } from '../metadata-ui.js';
+import { isEditableRasterImage, openImageEditor } from './image-editor.js';
 
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 4;
@@ -91,6 +92,7 @@ export function createLightboxViewer({
   applyLanguage,
   currentLanguage,
   isEditingTarget,
+  invalidateViewCache = () => {},
   onRestoreScroll = null,
 }) {
   let inspectorCollapsed = false;
@@ -1269,6 +1271,128 @@ export function createLightboxViewer({
       actions.prepend(makeButton(t('编辑'), 'secondary small', () => renderImageEdit(activeImage)), makeButton(t('删除'), 'danger small', () => deleteImage(activeImage)));
     } else if (!image.user_id && state.features.uploads) {
       actions.prepend(makeButton(t('删除'), 'danger small', () => deleteImage(activeImage)));
+    }
+    if (state.features.uploads && state.user && (image.owned || state.user.role === 'admin') && isEditableRasterImage(image)) {
+      const editCopyBtn = makeButton(t('编辑副本'), 'secondary small', async () => {
+        editCopyBtn.disabled = true;
+        try {
+          const edited = await openImageEditor({
+            source: activeImage.url,
+            fallbackUrl: activeImage.medium_url || activeImage.thumb_url || '',
+            filename: activeImage.filename || 'image.png',
+            mime: activeImage.mime || 'image/png',
+            mode: 'copy',
+            title: t('编辑副本'),
+            confirmLabel: t('保存为新副本'),
+            t,
+            el,
+          });
+          if (!edited || !edited.file) return;
+          const fd = new FormData();
+          fd.append('files[]', edited.file);
+          const suffix = ` (${t('已编辑').replace(/^\(|\)$/g, '')})`;
+          const rawTitle = String(activeImage.title || activeImage.filename || 'image').trim();
+          const maxBase = Math.max(1, 200 - [...suffix].length);
+          const nextTitle = `${[...rawTitle].slice(0, maxBase).join('')}${suffix}`;
+          fd.append('title', nextTitle);
+          fd.append('visibility', activeImage.visibility || 'private');
+          fd.append('deduplicate', 'false');
+          if (activeImage.description) fd.append('description', activeImage.description);
+          if (activeImage.owned && activeImage.album_id && state.features.albums) {
+            fd.append('album_id', activeImage.album_id);
+          }
+          if (state.features.tags && Array.isArray(activeImage.tags)) {
+            for (const tag of activeImage.tags) {
+              if (tag?.name) fd.append('tags[]', tag.name);
+            }
+          }
+          if (state.features.categories && activeImage.category?.id) {
+            fd.append('category_id', activeImage.category.id);
+          }
+          const res = await fetch('/api/images', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'X-CSRF-Token': state.csrf, Accept: 'application/json' },
+            body: fd,
+          });
+          const payload = await res.json().catch(() => ({}));
+          if (!res.ok || !payload?.items?.[0]) {
+            throw new Error(payload?.error?.message || `${t('上传失败')} (${res.status})`);
+          }
+          const created = payload.items[0];
+          invalidateViewCache();
+          if (state.listingViewer) state.listingViewer.dirty = true;
+          notify(t('已保存为新副本'));
+          await navigate(imageViewerPath(created));
+        } catch (error) {
+          notify(error.message || t('无法保存新副本'), 'error');
+        } finally {
+          if (editCopyBtn.isConnected) editCopyBtn.disabled = false;
+        }
+      });
+      editCopyBtn.id = 'viewer-edit-copy';
+      actions.append(editCopyBtn);
+    }
+    if (videoMedia && state.features.video_uploads && state.user && (image.owned || state.user.role === 'admin')) {
+      const posterBtn = makeButton(t('将当前画面设为封面帧'), 'secondary small', async () => {
+        if (posterBtn.disabled) return;
+        const posterAt = Number.isFinite(photo.currentTime) ? Math.max(0, Number(photo.currentTime)) : 0;
+        posterBtn.disabled = true;
+        const origLabel = posterBtn.textContent;
+        posterBtn.textContent = t('正在提取封面帧…');
+        try {
+          const result = await api(`/api/images/${encodeURIComponent(activeImage.id)}/video-poster`, {
+            method: 'POST',
+            body: { poster_at: posterAt },
+          });
+          const updated = result?.image;
+          if (!updated) throw new Error('Invalid response');
+          const bustUrl = (raw) => {
+            if (!raw) return raw;
+            if (/[?&]v=/.test(raw)) return raw;
+            return `${raw}${raw.includes('?') ? '&' : '?'}v=${Date.now()}`;
+          };
+          updated.thumb_url = bustUrl(updated.thumb_url);
+          updated.medium_url = bustUrl(updated.medium_url);
+          activeImage = updated;
+          state.currentImage = updated;
+          photo.poster = updated.medium_url || updated.thumb_url;
+          state.galleryItems = state.galleryItems.map((item) => (item.id === updated.id ? { ...item, thumb_url: updated.thumb_url, medium_url: updated.medium_url } : item));
+          if (state.listingViewer) {
+            state.listingViewer.dirty = true;
+            state.listingViewer.items = state.listingViewer.items.map((item) => (item.id === updated.id ? { ...item, thumb_url: updated.thumb_url, medium_url: updated.medium_url } : item));
+            if (state.listingViewer.context?.pageMap) {
+              for (const [pageNo, items] of state.listingViewer.context.pageMap) {
+                state.listingViewer.context.pageMap.set(pageNo, items.map((item) => (item.id === updated.id ? { ...item, thumb_url: updated.thumb_url, medium_url: updated.medium_url } : item)));
+              }
+            }
+          }
+          for (const card of $$(`.image-card[data-id="${updated.id}"]`)) {
+            if (card.galleryImage) {
+              card.galleryImage = { ...card.galleryImage, thumb_url: updated.thumb_url, medium_url: updated.medium_url };
+            }
+            const cardImg = $('img', card);
+            if (cardImg) cardImg.src = updated.thumb_url;
+          }
+          for (const thumbLink of $$('.viewer-thumbnails a', page)) {
+            if (thumbLink.getAttribute('href')?.includes(`/image/${updated.id}`)) {
+              const tImg = $('img', thumbLink);
+              if (tImg) tImg.src = updated.thumb_url;
+            }
+          }
+          invalidateViewCache();
+          notify(t('视频封面帧已更新'));
+        } catch (error) {
+          notify(error.message || t('无法更新视频封面'), 'error');
+        } finally {
+          if (posterBtn.isConnected) {
+            posterBtn.disabled = false;
+            posterBtn.textContent = origLabel;
+          }
+        }
+      });
+      posterBtn.id = 'viewer-video-poster-btn';
+      actions.append(posterBtn);
     }
     let coverBtn = null;
     if (image.owned && state.features.albums) {

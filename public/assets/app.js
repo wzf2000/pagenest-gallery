@@ -1075,6 +1075,7 @@ lightboxViewer = createLightboxViewer({
   applyLanguage,
   currentLanguage,
   isEditingTarget,
+  invalidateViewCache,
   onRestoreScroll: (y) => { routeRestoreScroll = y; },
 });
 

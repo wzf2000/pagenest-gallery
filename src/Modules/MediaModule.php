@@ -15,6 +15,7 @@ use Gallery\Roles;
 use Gallery\SearchIndex;
 use Gallery\Storage\StorageManager;
 use Gallery\UploadService;
+use Gallery\VideoService;
 use Gallery\Webhooks;
 use PDO;
 
@@ -52,6 +53,12 @@ final class MediaModule
                 ], 201);
             }
             throw new HttpError(405, '此接口不支持该请求方法');
+        }
+        if (preg_match('#^/api/images/([a-f0-9]{20})/video-poster$#D', $path, $matches)) {
+            if ($method !== 'POST') {
+                throw new HttpError(405, '设置视频封面需要 POST 请求');
+            }
+            $this->videoPoster($this->find($matches[1]));
         }
         if (preg_match('#^/api/images/([a-f0-9]{20})$#D', $path, $matches)) {
             $row = $this->find($matches[1]);
@@ -680,6 +687,175 @@ final class MediaModule
         $this->app->json(['ok' => true, 'trashed' => false]);
     }
 
+    private function videoPoster(array $row): never
+    {
+        $this->app->requireFeature('video_uploads');
+        $this->app->authorizeMutation();
+        $user = $this->app->requireUser();
+        $isOwner = $row['user_id'] !== null && hash_equals((string) $row['user_id'], (string) $user['id']);
+        $isAdmin = Roles::current($this->app) === 'admin';
+        if ((!$isOwner && !$isAdmin) || ($row['deleted_at'] ?? null) !== null) {
+            throw new HttpError(404, '未找到可编辑的视频');
+        }
+        $mime = (string) ($row['mime'] ?? '');
+        if (!str_starts_with($mime, 'video/')) {
+            throw new HttpError(422, '仅支持为视频设置自定义封面帧');
+        }
+        $input = $this->app->input();
+        $posterAtRaw = $input['poster_at'] ?? null;
+        if (is_bool($posterAtRaw) || !(is_int($posterAtRaw) || is_float($posterAtRaw))) {
+            throw new HttpError(422, '封面时间点必须为非负有限数字（秒）');
+        }
+        $posterAt = (float) $posterAtRaw;
+        if (!is_finite($posterAt) || $posterAt < 0.0) {
+            throw new HttpError(422, '封面时间点必须为非负有限数字（秒）');
+        }
+
+        $storage = new StorageManager($this->app);
+        $asset = null;
+        $frame = null;
+        $tmpThumb = null;
+        $tmpMedium = null;
+        $uploadedKeys = [];
+        $profileId = (string) ($row['storage_profile'] ?? 'local');
+        $fingerprint = (string) ($row['storage_fingerprint'] ?? '');
+        $newThumb = '';
+        $newMedium = '';
+        $derivativeExt = '';
+        $duration = 0.0;
+
+        try {
+            $asset = $storage->materialize($row, 'original');
+            $video = (new VideoService($this->app))->extractFrameAt($asset['path'], $mime, $posterAt);
+            $frame = $video['image'];
+            $duration = (float) $video['duration'];
+            (new MediaPolicy($this->app))->applyWatermark($frame);
+
+            $useWebp = UploadService::supportsWebp();
+            $derivativeExt = $useWebp ? 'webp' : 'png';
+            $derivativeMime = $useWebp ? 'image/webp' : 'image/png';
+            $derivId = $this->app->id();
+            $dateDir = gmdate('Y/m/d');
+            $newThumb = $dateDir . '/' . $derivId . '.th.' . $derivativeExt;
+            $newMedium = $dateDir . '/' . $derivId . '.md.' . $derivativeExt;
+
+            $incoming = $this->app->config['var_dir'] . '/incoming';
+            if (is_link($incoming) || (!is_dir($incoming) && !mkdir($incoming, 0700, true) && !is_dir($incoming))) {
+                throw new \RuntimeException('Unable to create incoming working directory.');
+            }
+            $tmpThumb = tempnam($incoming, 'poster-th-');
+            $tmpMedium = tempnam($incoming, 'poster-md-');
+            if ($tmpThumb === false || $tmpMedium === false) {
+                throw new \RuntimeException('Unable to allocate temporary poster files.');
+            }
+            @chmod($tmpThumb, 0600);
+            @chmod($tmpMedium, 0600);
+
+            $frameWidth = imagesx($frame);
+            $frameHeight = imagesy($frame);
+            UploadService::writeDerivative($frame, $frameWidth, $frameHeight, 320, $tmpThumb, 82, $useWebp);
+            UploadService::writeDerivative($frame, $frameWidth, $frameHeight, 1280, $tmpMedium, 85, $useWebp);
+
+            $storage->putObjectFile($row, $newThumb, $tmpThumb, $derivativeMime);
+            $uploadedKeys[] = $newThumb;
+            $storage->putObjectFile($row, $newMedium, $tmpMedium, $derivativeMime);
+            $uploadedKeys[] = $newMedium;
+        } catch (\Throwable $error) {
+            if ($uploadedKeys !== []) {
+                try {
+                    foreach ($uploadedKeys as $key) {
+                        $storage->enqueueKeyIfUnreferenced('', $profileId, $fingerprint, $key);
+                    }
+                } catch (\Throwable) {
+                    error_log('Gallery: failed to enqueue aborted video poster derivative cleanup.');
+                }
+                $this->cleanupAfterDelete(4);
+            }
+            throw $error;
+        } finally {
+            if ($frame instanceof \GdImage) {
+                imagedestroy($frame);
+            }
+            if (is_string($tmpThumb) && is_file($tmpThumb)) {
+                @unlink($tmpThumb);
+            }
+            if (is_string($tmpMedium) && is_file($tmpMedium)) {
+                @unlink($tmpMedium);
+            }
+            if ($asset !== null && $asset['temporary']) {
+                @unlink($asset['path']);
+            }
+        }
+
+        $now = $this->app->now();
+        $txOpen = false;
+        $queued = 0;
+        try {
+            $this->app->db->exec('BEGIN IMMEDIATE');
+            $txOpen = true;
+            $currentStmt = $this->app->db->prepare('SELECT * FROM images WHERE id = ?');
+            $currentStmt->execute([$row['id']]);
+            $current = $currentStmt->fetch();
+            $currentStmt->closeCursor();
+            $stillOwner = $current && $current['user_id'] !== null && hash_equals((string) $current['user_id'], (string) $user['id']);
+            if (!$current || ($current['deleted_at'] ?? null) !== null || (!$stillOwner && !$isAdmin)
+                || !str_starts_with((string) ($current['mime'] ?? ''), 'video/')) {
+                throw new HttpError(404, '未找到可编辑的视频');
+            }
+            $oldThumb = (string) $current['thumb_path'];
+            $oldMedium = (string) $current['medium_path'];
+            $updateStmt = $this->app->db->prepare('UPDATE images SET thumb_path = ?, medium_path = ?, updated_at = ? WHERE id = ?');
+            $updateStmt->execute([$newThumb, $newMedium, $now, $row['id']]);
+            AuditLog::record($this->app, 'image.video_poster', 'image', $row['id'], [
+                'poster_at' => round($posterAt, 3),
+                'duration' => round($duration, 3),
+                'format' => $derivativeExt,
+                'old_thumb_path' => $oldThumb,
+                'new_thumb_path' => $newThumb,
+            ]);
+            if ($oldThumb !== '' && $oldThumb !== $newThumb && $storage->enqueueKeyIfUnreferenced($row['id'], $profileId, $fingerprint, $oldThumb)) {
+                ++$queued;
+            }
+            if ($oldMedium !== '' && $oldMedium !== $newMedium && $storage->enqueueKeyIfUnreferenced($row['id'], $profileId, $fingerprint, $oldMedium)) {
+                ++$queued;
+            }
+            $this->app->db->exec('COMMIT');
+            $txOpen = false;
+        } catch (\Throwable $error) {
+            if ($txOpen) {
+                try {
+                    $this->app->db->exec('ROLLBACK');
+                } catch (\Throwable) {
+                }
+            }
+            try {
+                foreach ($uploadedKeys as $key) {
+                    $storage->enqueueKeyIfUnreferenced('', $profileId, $fingerprint, $key);
+                }
+            } catch (\Throwable) {
+                error_log('Gallery: failed to enqueue rolled-back video poster derivative cleanup.');
+            }
+            $this->cleanupAfterDelete(4);
+            throw $error;
+        }
+
+        if ($queued > 0) {
+            $this->cleanupAfterDelete(max(4, $queued + 1));
+        }
+
+        $view = $this->app->imageView($this->find($row['id']));
+        $versionTag = substr(hash('sha256', $newThumb . ':' . $newMedium), 0, 10);
+        $sepThumb = str_contains($view['thumb_url'], '?') ? '&' : '?';
+        $sepMed = str_contains($view['medium_url'], '?') ? '&' : '?';
+        $view['thumb_url'] .= $sepThumb . 'v=' . $versionTag;
+        $view['medium_url'] .= $sepMed . 'v=' . $versionTag;
+        $this->app->json([
+            'ok' => true,
+            'poster_at' => round($posterAt, 3),
+            'image' => $view,
+        ]);
+    }
+
     private function cleanupAfterDelete(int $limit): void
     {
         try {
@@ -720,7 +896,9 @@ final class MediaModule
         $sha = is_string($row['sha256'] ?? null) && preg_match('/^[a-f0-9]{64}$/D', $row['sha256'])
             ? $row['sha256']
             : hash('sha256', (string) ($row['id'] ?? '') . ':' . (string) ($row['updated_at'] ?? ''));
-        $etag = 'W/"' . $sha . '-' . $variant . '"';
+        $etag = $variant === 'original'
+            ? 'W/"' . $sha . '-' . $variant . '"'
+            : 'W/"' . $sha . '-' . substr(hash('sha256', (string) ($row[$variant . '_path'] ?? '')), 0, 12) . '-' . $variant . '"';
         if (!array_key_exists('HTTP_RANGE', $_SERVER) && isset($_SERVER['HTTP_IF_NONE_MATCH'])
             && self::etagMatches((string) $_SERVER['HTTP_IF_NONE_MATCH'], $etag)) {
             http_response_code(304);

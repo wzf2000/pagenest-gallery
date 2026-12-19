@@ -873,3 +873,80 @@ body.page-upload #site-footer { display: none; }
   border-color: var(--pg-danger-border);
   background: var(--pg-danger-soft);
 }
+
+/* Wave B: Folder Upload Picker, Relative Paths & Pre-Upload Editor Action */
+.upload-choose-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 20px;
+}
+.upload-status .upload-choose-row .upload-choose.button,
+.upload-status .upload-choose-row .upload-folder-btn.button {
+  margin: 0;
+  min-height: 42px;
+}
+.upload-panel:not(.queue-empty) .upload-choose-row {
+  margin-top: 12px;
+}
+.upload-panel:not(.queue-empty) .upload-choose-row .upload-choose.button,
+.upload-panel:not(.queue-empty) .upload-choose-row .upload-folder-btn.button {
+  min-height: 34px;
+  font-size: 12px;
+}
+.upload-folder-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in oklab, var(--pg-accent) 32%, var(--pg-line));
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-accent-tint);
+  font-size: 12px;
+}
+.upload-folder-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--pg-ink);
+  font-weight: 500;
+  cursor: pointer;
+}
+.upload-folder-path {
+  display: block;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  color: var(--pg-accent);
+  background: var(--pg-accent-tint);
+  font-size: 11px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.upload-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.upload-edit-btn {
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 11px;
+}
+@media (max-width: 767px) {
+  .upload-edit-btn {
+    min-height: 34px;
+  }
+  .upload-folder-options {
+    padding: 9px 11px;
+  }
+}

@@ -18,6 +18,7 @@ final class AuditLog
         'image.restore',
         'image.purge',
         'image.expiry_purge',
+        'image.video_poster',
         'trash.empty',
         'moderation.approve',
         'moderation.reject',
