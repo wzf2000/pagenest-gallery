@@ -7,6 +7,7 @@ use Gallery\App;
 use Gallery\HttpError;
 use Gallery\MediaDelivery;
 use Gallery\ShareLinks;
+use Gallery\ShareWatermark;
 use Gallery\Storage\StorageManager;
 use Gallery\ZipStreamer;
 
@@ -197,14 +198,25 @@ final class ShareLinksModule
                     $service->recordDailyStat((string) $resolved['share']['id'], 'downloads');
                 }
             }
-            $this->streamShareMedia($resolved['image'], $match[3], $method, $resolved['allow_download'], $resolved['share']['id'], $download);
+            $this->streamShareMedia($resolved['image'], $match[3], $method, $resolved['allow_download'], $resolved['share'], $download);
         }
 
         return false;
     }
 
-    private function streamShareMedia(array $row, string $variant, string $method, bool $allowDownload, string $shareId, bool $download): never
+    private function streamShareMedia(array $row, string $variant, string $method, bool $allowDownload, array $share, bool $download): never
     {
+        $shareId = (string) $share['id'];
+        $wmMode = (string) ($share['watermark_mode'] ?? 'none');
+        $applyWatermark = ($this->app->features['watermarks'] ?? false)
+            && $variant === 'medium'
+            && in_array($wmMode, ['corner', 'tiled'], true)
+            && ShareWatermark::supportsMime((string) ($row['mime'] ?? ''));
+
+        if ($applyWatermark) {
+            $this->streamWatermarkedMedium($row, $share, $method, $wmMode);
+        }
+
         (new MediaDelivery($this->app))->shareMedia($row, $variant, $method, $allowDownload, $shareId);
 
         $storage = new StorageManager($this->app);
@@ -281,6 +293,125 @@ final class ShareLinksModule
             }
             ignore_user_abort((bool) $previousAbort);
         }
+        exit;
+    }
+
+    /** Renders and streams a non-destructive watermarked preview without ever redirecting to object storage. */
+    private function streamWatermarkedMedium(array $row, array $share, string $method, string $wmMode): never
+    {
+        $descriptor = ShareWatermark::cacheDescriptor(
+            $this->app,
+            $row,
+            $wmMode,
+            (string) ($share['watermark_text'] ?? '')
+        );
+        $cached = ShareWatermark::lookupCache($descriptor);
+        if ($cached !== null
+            && !array_key_exists('HTTP_RANGE', $_SERVER)
+            && isset($_SERVER['HTTP_IF_NONE_MATCH'])
+            && ShareWatermark::etagMatches((string) $_SERVER['HTTP_IF_NONE_MATCH'], $cached['etag'])) {
+            $this->sendWatermarkNotModified($cached['etag']);
+        }
+
+        $previousAbort = ignore_user_abort(true);
+        $sourceAsset = null;
+        $handle = null;
+        try {
+            if ($cached === null) {
+                $storage = new StorageManager($this->app);
+                $sourceAsset = $storage->materialize($row, 'medium');
+                $rendered = ShareWatermark::render($descriptor, $wmMode, $sourceAsset['path']);
+            } else {
+                $rendered = $cached;
+            }
+            if (!array_key_exists('HTTP_RANGE', $_SERVER)
+                && isset($_SERVER['HTTP_IF_NONE_MATCH'])
+                && ShareWatermark::etagMatches((string) $_SERVER['HTTP_IF_NONE_MATCH'], $rendered['etag'])) {
+                $this->sendWatermarkNotModified($rendered['etag']);
+            }
+
+            $size = (int) $rendered['size'];
+            if ($method !== 'HEAD') {
+                $handle = @fopen($rendered['path'], 'rb');
+                $stat = $handle !== false ? fstat($handle) : false;
+                if ($stat === false || !is_int($stat['size']) || $stat['size'] < 0) {
+                    throw new HttpError(503, '水印预览文件暂不可读取');
+                }
+                $size = $stat['size'];
+            }
+            $status = 200;
+            $start = 0;
+            $length = $size;
+            $contentRange = null;
+            if ($method === 'GET' && array_key_exists('HTTP_RANGE', $_SERVER) && !isset($_SERVER['HTTP_IF_RANGE'])) {
+                $range = self::byteRange((string) $_SERVER['HTTP_RANGE'], $size);
+                if ($range === null) {
+                    $status = 416;
+                    $length = 0;
+                    $contentRange = 'bytes */' . $size;
+                } else {
+                    [$start, $end] = $range;
+                    $status = 206;
+                    $length = $end - $start + 1;
+                    $contentRange = 'bytes ' . $start . '-' . $end . '/' . $size;
+                }
+            }
+            if ($method === 'GET' && $status !== 416 && fseek($handle, $start) !== 0) {
+                throw new HttpError(503, '水印预览文件暂不可读取');
+            }
+
+            http_response_code($status);
+            header('Cache-Control: private, no-cache, must-revalidate');
+            header('Pragma: no-cache');
+            header('ETag: ' . $rendered['etag']);
+            header('X-Content-Type-Options: nosniff');
+            header('Referrer-Policy: no-referrer');
+            header('X-Robots-Tag: noindex, nofollow');
+            header('Vary: Cookie');
+            header('Content-Type: ' . $rendered['mime']);
+            header('Accept-Ranges: bytes');
+            header('Content-Length: ' . $length);
+            if ($contentRange !== null) {
+                header('Content-Range: ' . $contentRange);
+            }
+            $name = $row['id'] . '.medium.' . $rendered['ext'];
+            header('Content-Disposition: inline; filename="' . $name . '"');
+            session_write_close();
+            if ($method === 'GET' && $status !== 416) {
+                $remaining = $length;
+                while ($remaining > 0 && !connection_aborted()) {
+                    $chunk = fread($handle, min(65536, $remaining));
+                    if ($chunk === false || $chunk === '') {
+                        error_log('Gallery: watermarked share media read ended before the declared response length.');
+                        break;
+                    }
+                    echo $chunk;
+                    $remaining -= strlen($chunk);
+                }
+            }
+        } finally {
+            if (is_resource($handle)) {
+                fclose($handle);
+            }
+            if ($sourceAsset !== null && $sourceAsset['temporary']) {
+                @unlink($sourceAsset['path']);
+            }
+            ignore_user_abort((bool) $previousAbort);
+        }
+        exit;
+    }
+
+    private function sendWatermarkNotModified(string $etag): never
+    {
+        http_response_code(304);
+        header('ETag: ' . $etag);
+        header('Cache-Control: private, no-cache, must-revalidate');
+        header('Pragma: no-cache');
+        header('X-Content-Type-Options: nosniff');
+        header('Referrer-Policy: no-referrer');
+        header('X-Robots-Tag: noindex, nofollow');
+        header('Vary: Cookie');
+        session_write_close();
         exit;
     }
 

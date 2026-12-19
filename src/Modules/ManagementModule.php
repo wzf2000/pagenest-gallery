@@ -342,6 +342,9 @@ final class ManagementModule
             }
             $query = $this->app->db->prepare('UPDATE users SET role=?,status=?,session_version=session_version+CASE WHEN role<>? OR status<>? THEN 1 ELSE 0 END WHERE id=?');
             $query->execute([$role, $status, $role, $status, $id]);
+            if ($role !== $user['role'] || $status !== $user['status']) {
+                \Gallery\UserSessions::revokeAllForUser($this->app->db, $id, $this->app->now());
+            }
             $auditAction = $status !== $user['status']
                 ? ($status === 'disabled' ? 'user.disable' : 'user.enable')
                 : ($role !== $user['role'] ? 'user.role_change' : 'user.update');

@@ -27,6 +27,7 @@ function iconSvg(name) {
     map: ['M12 21s-6-5.2-6-10a6 6 0 1 1 12 0c0 4.8-6 10-6 10Z', 'M12 13a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z'],
     chart: ['M3 3v18h18', 'M7 16v-4', 'M12 16V8', 'M17 16v-6'],
     activity: ['M22 12h-4l-3 9L9 3l-3 9H2'],
+    monitor: ['M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z', 'M8 21h8', 'M12 17v4'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({
@@ -542,6 +543,16 @@ export function createCommandPalette({
         icon: 'database',
         keywords: 'storage quota space duplicate 存储 配额 空间 重复',
       });
+      if (state.features.accounts) {
+        navRoutes.push({
+          id: 'nav-sessions',
+          title: t('设备与会话'),
+          subtitle: '/settings/sessions',
+          path: '/settings/sessions',
+          icon: 'monitor',
+          keywords: 'sessions devices logout revoke api keys 设备 会话 下线 退出 登录 安全',
+        });
+      }
       navRoutes.push({
         id: 'nav-settings',
         title: t('个人设置'),

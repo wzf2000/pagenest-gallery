@@ -72,7 +72,7 @@ final class ShareLinks
 
     public function create(array $user, array $input): array
     {
-        $allowed = ['target_type', 'target_id', 'label', 'expires_at', 'expires_in', 'password', 'allow_download', 'allow_proofing', 'proofing_max_picks'];
+        $allowed = ['target_type', 'target_id', 'label', 'expires_at', 'expires_in', 'password', 'allow_download', 'allow_proofing', 'proofing_max_picks', 'watermark_mode', 'watermark_text'];
         if ($input === [] || array_diff(array_keys($input), $allowed) !== []) {
             throw new HttpError(422, '分享链接参数无效');
         }
@@ -100,6 +100,12 @@ final class ShareLinks
         $proofingMaxPicks = array_key_exists('proofing_max_picks', $input)
             ? $this->validateProofingMaxPicks($input['proofing_max_picks'])
             : 0;
+        $watermarkMode = array_key_exists('watermark_mode', $input)
+            ? ShareWatermark::validateMode($this->app, $input['watermark_mode'])
+            : 'none';
+        $watermarkText = array_key_exists('watermark_text', $input)
+            ? ShareWatermark::validateText($input['watermark_text'])
+            : '';
         $expiresAt = self::parseExpiry($input);
 
         $passwordHash = null;
@@ -120,8 +126,8 @@ final class ShareLinks
             }
 
             $stmt = $this->app->db->prepare(
-                'INSERT INTO share_links (id, token, user_id, target_type, target_id, label, password_hash, allow_download, allow_proofing, proofing_max_picks, expires_at, revoked_at, view_count, last_viewed_at, created_at) '
-                . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?)'
+                'INSERT INTO share_links (id, token, user_id, target_type, target_id, label, password_hash, allow_download, allow_proofing, proofing_max_picks, watermark_mode, watermark_text, expires_at, revoked_at, view_count, last_viewed_at, created_at) '
+                . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?)'
             );
             $stmt->execute([
                 $id,
@@ -134,6 +140,8 @@ final class ShareLinks
                 (int) $allowDownload,
                 (int) $allowProofing,
                 $proofingMaxPicks,
+                $watermarkMode,
+                $watermarkText,
                 $expiresAt,
                 $now,
             ]);
@@ -143,6 +151,8 @@ final class ShareLinks
                 'allow_download' => $allowDownload,
                 'allow_proofing' => $allowProofing,
                 'proofing_max_picks' => $proofingMaxPicks,
+                'watermark_mode' => $watermarkMode,
+                'has_watermark_text' => $watermarkText !== '',
                 'has_password' => $passwordHash !== null,
                 'expires_at' => $expiresAt,
             ], $user);
@@ -173,7 +183,7 @@ final class ShareLinks
 
     public function update(array $user, string $id, array $input): array
     {
-        $allowed = ['label', 'expires_at', 'expires_in', 'allow_download', 'allow_proofing', 'proofing_max_picks', 'password', 'clear_password', 'revoked'];
+        $allowed = ['label', 'expires_at', 'expires_in', 'allow_download', 'allow_proofing', 'proofing_max_picks', 'watermark_mode', 'watermark_text', 'password', 'clear_password', 'revoked'];
         if ($input === [] || array_diff(array_keys($input), $allowed) !== []) {
             throw new HttpError(422, '分享链接更新字段无效');
         }
@@ -201,6 +211,14 @@ final class ShareLinks
         if (array_key_exists('proofing_max_picks', $input)) {
             $sets[] = 'proofing_max_picks = ?';
             $params[] = $this->validateProofingMaxPicks($input['proofing_max_picks']);
+        }
+        if (array_key_exists('watermark_mode', $input)) {
+            $sets[] = 'watermark_mode = ?';
+            $params[] = ShareWatermark::validateMode($this->app, $input['watermark_mode']);
+        }
+        if (array_key_exists('watermark_text', $input)) {
+            $sets[] = 'watermark_text = ?';
+            $params[] = ShareWatermark::validateText($input['watermark_text']);
         }
         if (array_key_exists('expires_at', $input) || array_key_exists('expires_in', $input)) {
             $sets[] = 'expires_at = ?';
@@ -376,6 +394,9 @@ final class ShareLinks
             'client_label' => $clientLabel,
         ];
 
+        $effectiveWmMode = ($this->app->features['watermarks'] ?? false)
+            ? (string) ($share['watermark_mode'] ?? 'none')
+            : 'none';
         $shareSummary = [
             'id' => $share['id'],
             'token' => $share['token'],
@@ -385,6 +406,7 @@ final class ShareLinks
             'allow_download' => $allowDownload,
             'allow_proofing' => $proofingEnabled,
             'proofing_max_picks' => $proofingMaxPicks,
+            'watermark_mode' => in_array($effectiveWmMode, ShareWatermark::MODES, true) ? $effectiveWmMode : 'none',
             'expires_at' => $share['expires_at'],
             'view_count' => (int) $share['view_count'],
             'last_viewed_at' => $share['last_viewed_at'],
@@ -889,6 +911,8 @@ final class ShareLinks
                 'allow_download' => (bool) (int) $row['allow_download'],
                 'allow_proofing' => (bool) (int) ($row['allow_proofing'] ?? 0),
                 'proofing_max_picks' => (int) ($row['proofing_max_picks'] ?? 0),
+                'watermark_mode' => in_array((string) ($row['watermark_mode'] ?? 'none'), ShareWatermark::MODES, true) ? (string) ($row['watermark_mode'] ?? 'none') : 'none',
+                'watermark_text' => (string) ($row['watermark_text'] ?? ''),
                 'proofing_picks_count' => $pStat['picked_rows'],
                 'proofing_picked_images' => $pStat['picked_images'],
                 'proofing_clients_count' => $pStat['clients'],

@@ -61,6 +61,25 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Wave J (v4.0): Non-destructive share watermark controls */
+.pg-share-watermark-row {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--pg-line);
+}
+.pg-share-watermark-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 14px;
+  align-items: end;
+}
+.pg-share-watermark-hint {
+  margin: 0;
+  font-size: 12px;
+}
+
 /* Zero-tracker 30-day inline SVG sparkline */
 .pg-share-sparkline-wrap {
   display: grid;

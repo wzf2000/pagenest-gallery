@@ -12,6 +12,7 @@ use Gallery\Modules\TwoFactorModule;
 use Gallery\Modules\MetadataModule;
 use Gallery\Modules\ManagementModule;
 use Gallery\Modules\DiagnosticsModule;
+use Gallery\Modules\SessionsModule;
 use Gallery\Modules\MapModule;
 use Gallery\Modules\SharingModule;
 use Gallery\Modules\RemoteUploadModule;
@@ -93,7 +94,7 @@ final class App
             $user = $query->fetch();
             // Version zero preserves existing prototype sessions on the
             // additive migration; a password change invalidates older ones.
-            if ($user && $user['status'] === 'active' && (int) $user['email_verified'] === 1 && (int) $user['session_version'] === (int) ($_SESSION['session_version'] ?? 0)) {
+            if ($user && $user['status'] === 'active' && (int) $user['email_verified'] === 1 && (int) $user['session_version'] === (int) ($_SESSION['session_version'] ?? 0) && UserSessions::validateAndTouch($this, (string) $user['id'])) {
                 unset($user['session_version']);
                 $this->user = $user + (new ProfileMedia($this))->urls($user);
             } else {
@@ -137,7 +138,7 @@ final class App
         $this->contentReadCache = $method === 'GET'
             && (bool) preg_match('#^/api/(?:images|albums|smart-albums|users|library|tags|categories|search|timeline|map)(?:/|$)#D', $path);
         $this->albumRows = $this->managerReads = $this->imageOwnerRows = [];
-        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|timeline|map|shares|smart-albums|smart-album/[a-f0-9]{20}|s/[A-Za-z0-9_-]{8,64}|drop/[A-Za-z0-9_-]{8,64}|upload|login|signup|api-v1|plugin|trash|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|preferences|storage|shares|stats)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
+        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|timeline|map|shares|smart-albums|smart-album/[a-f0-9]{20}|s/[A-Za-z0-9_-]{8,64}|drop/[A-Za-z0-9_-]{8,64}|upload|login|signup|api-v1|plugin|trash|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|preferences|storage|shares|stats|sessions)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
         $isPage = $isPage || ($legacyAlias !== null && $legacyAlias['kind'] !== 'media');
         $isShareVisitor = ($this->features['share_links'] ?? false) && (
             preg_match('#^/s/[A-Za-z0-9_-]{8,64}(?:/media/[a-f0-9]{20}/(?:original|thumb|medium))?$#D', $path) === 1
@@ -239,7 +240,7 @@ final class App
             }
             $this->json(['public' => ['images' => $publicImages], 'mine' => $mine]);
         }
-        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, MapModule::class, DiagnosticsModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, DropModule::class, EmbedModule::class, FeedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
+        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, SessionsModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, MapModule::class, DiagnosticsModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, DropModule::class, EmbedModule::class, FeedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
             $module = new $moduleClass($this);
             if ($module->handle($method, $path)) {
                 return;

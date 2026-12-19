@@ -222,6 +222,55 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
   dlCheck.checked = true;
   dlLabel.append(dlCheck, el('span', '', t('允许访客下载原图')));
 
+  const canWatermark = ctx.state?.features?.watermarks !== false;
+  let wmRow = null;
+  let wmModeSelect = null;
+  let wmTextInput = null;
+  let wmTextWrap = null;
+  if (canWatermark) {
+    wmRow = el('div', 'pg-share-watermark-row');
+    const wmFields = el('div', 'pg-share-watermark-grid');
+    const wmModeField = el('div', 'field');
+    const wmModeLbl = el('label', '', t('预览水印模式'));
+    wmModeLbl.htmlFor = 'share-watermark-mode';
+    wmModeSelect = el('select');
+    wmModeSelect.id = 'share-watermark-mode';
+    wmModeSelect.name = 'watermark_mode';
+    for (const [value, text] of [
+      ['none', t('无水印')],
+      ['corner', t('右下角角标')],
+      ['tiled', t('斜向平铺防盗图')],
+    ]) {
+      const opt = el('option', '', text);
+      opt.value = value;
+      wmModeSelect.append(opt);
+    }
+    wmModeField.append(wmModeLbl, wmModeSelect);
+
+    wmTextWrap = el('div', 'field');
+    wmTextWrap.hidden = true;
+    const wmTextLbl = el('label', '', t('自定义水印文字（最多 48 字，留空默认使用站点名称）'));
+    wmTextLbl.htmlFor = 'share-watermark-text';
+    wmTextInput = el('input');
+    wmTextInput.id = 'share-watermark-text';
+    wmTextInput.name = 'watermark_text';
+    wmTextInput.type = 'text';
+    wmTextInput.maxLength = 48;
+    wmTextInput.disabled = true;
+    wmTextInput.placeholder = t('留空默认使用站点名称');
+    wmTextWrap.append(wmTextLbl, wmTextInput);
+
+    wmFields.append(wmModeField, wmTextWrap);
+    const wmHint = el('p', 'muted pg-share-watermark-hint', t('建议配合「禁止原图下载」用于客户选片防盗图。'));
+    wmRow.append(wmFields, wmHint);
+
+    wmModeSelect.addEventListener('change', () => {
+      const active = wmModeSelect.value !== 'none';
+      wmTextWrap.hidden = !active;
+      wmTextInput.disabled = !active;
+    });
+  }
+
   const submitBtn = el('button', 'button primary', t('创建分享链接'));
   submitBtn.type = 'submit';
   optionsRow.append(dlLabel, submitBtn);
@@ -230,7 +279,7 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
   errBox.dataset.error = '';
   errBox.hidden = true;
 
-  form.append(row, ...(proofRow ? [proofRow] : []), optionsRow, errBox);
+  form.append(row, ...(proofRow ? [proofRow] : []), ...(wmRow ? [wmRow] : []), optionsRow, errBox);
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -248,6 +297,10 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
         payload.allow_proofing = proofCheck.checked;
         payload.proofing_max_picks = Math.max(0, Math.min(500, Number.parseInt(proofMaxInput.value, 10) || 0));
       }
+      if (wmModeSelect) {
+        payload.watermark_mode = wmModeSelect.value;
+        payload.watermark_text = wmTextInput.value.trim();
+      }
       if (expirySelect.value) payload.expires_in = expirySelect.value;
       if (passInput.value !== '') payload.password = passInput.value;
       const res = await api('/api/shares', { method: 'POST', body: payload });
@@ -259,6 +312,12 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
         proofCheck.checked = false;
         proofMaxInput.value = '0';
         proofMaxInput.disabled = true;
+      }
+      if (wmModeSelect) {
+        wmModeSelect.value = 'none';
+        wmTextInput.value = '';
+        wmTextInput.disabled = true;
+        wmTextWrap.hidden = true;
       }
       notify?.(t('已创建新分享链接'));
       onCreated?.(res.share);
@@ -416,6 +475,11 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
     const pCount = Number(item.proofing_picked_images || 0);
     badges.append(createBadge(ctx, pCount > 0 ? `${t('选片')} · ${pCount}` : t('允许选片'), 'accent'));
   }
+  if (item.watermark_mode === 'corner') {
+    badges.append(createBadge(ctx, t('角标水印'), 'accent'));
+  } else if (item.watermark_mode === 'tiled') {
+    badges.append(createBadge(ctx, t('平铺水印'), 'warn'));
+  }
   heading.append(titleEl, badges);
 
   const metaLine = el('div', 'pg-share-meta muted');
@@ -546,6 +610,50 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
   editErr.dataset.error = '';
   editErr.hidden = true;
 
+  let eWmModeSelect = null;
+  let eWmTextInput = null;
+  let eWmRow = null;
+  if (ctx.state?.features?.watermarks !== false) {
+    eWmRow = el('div', 'pg-share-watermark-row');
+    const eWmFields = el('div', 'pg-share-watermark-grid');
+    const eWmModeWrap = el('div', 'field');
+    const eWmModeLbl = el('label', '', t('预览水印模式'));
+    eWmModeSelect = el('select');
+    eWmModeSelect.name = 'watermark_mode';
+    for (const [value, text] of [
+      ['none', t('无水印')],
+      ['corner', t('右下角角标')],
+      ['tiled', t('斜向平铺防盗图')],
+    ]) {
+      const opt = el('option', '', text);
+      opt.value = value;
+      if ((item.watermark_mode || 'none') === value) opt.selected = true;
+      eWmModeSelect.append(opt);
+    }
+    eWmModeWrap.append(eWmModeLbl, eWmModeSelect);
+
+    const eWmTextWrap = el('div', 'field');
+    const active = eWmModeSelect.value !== 'none';
+    eWmTextWrap.hidden = !active;
+    const eWmTextLbl = el('label', '', t('自定义水印文字（最多 48 字，留空默认使用站点名称）'));
+    eWmTextInput = el('input');
+    eWmTextInput.type = 'text';
+    eWmTextInput.name = 'watermark_text';
+    eWmTextInput.maxLength = 48;
+    eWmTextInput.value = item.watermark_text || '';
+    eWmTextInput.disabled = !active;
+    eWmTextInput.placeholder = t('留空默认使用站点名称');
+    eWmTextWrap.append(eWmTextLbl, eWmTextInput);
+
+    eWmModeSelect.addEventListener('change', () => {
+      const nextActive = eWmModeSelect.value !== 'none';
+      eWmTextWrap.hidden = !nextActive;
+      eWmTextInput.disabled = !nextActive;
+    });
+    eWmFields.append(eWmModeWrap, eWmTextWrap);
+    eWmRow.append(eWmFields);
+  }
+
   const editActions = el('div', 'pg-share-edit-actions');
   const saveEditBtn = el('button', 'button primary small', t('保存设置'));
   saveEditBtn.type = 'submit';
@@ -553,7 +661,7 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
     editForm.hidden = true;
   });
   editActions.append(saveEditBtn, cancelEditBtn);
-  editForm.append(editGrid, editChecks, editErr, editActions);
+  editForm.append(editGrid, editChecks, ...(eWmRow ? [eWmRow] : []), editErr, editActions);
 
   editForm.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -568,6 +676,10 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
       if (eProofCheck) {
         body.allow_proofing = eProofCheck.checked;
         body.proofing_max_picks = Math.max(0, Math.min(500, Number.parseInt(eProofMaxInput.value, 10) || 0));
+      }
+      if (eWmModeSelect) {
+        body.watermark_mode = eWmModeSelect.value;
+        body.watermark_text = eWmTextInput.value.trim();
       }
       if (eExpSelect.value !== 'keep') {
         body.expires_in = eExpSelect.value;
@@ -1792,6 +1904,8 @@ export async function renderShareVisitorView(ctx, view, token, version) {
     pillRow.append(createBadge(ctx, share.target_type === 'album' ? t('相册分享') : t('图片分享'), 'accent'));
     if (share.label) pillRow.append(createBadge(ctx, share.label, 'neutral'));
     if (!allowDownload) pillRow.append(createBadge(ctx, t('禁止下载原图'), 'warn'));
+    if (share.watermark_mode === 'corner') pillRow.append(createBadge(ctx, t('角标水印'), 'neutral'));
+    if (share.watermark_mode === 'tiled') pillRow.append(createBadge(ctx, t('平铺水印'), 'neutral'));
     if (proofingEnabled) pillRow.append(createBadge(ctx, t('支持客户选片'), 'accent'));
     if (share.expires_at) pillRow.append(createBadge(ctx, `${t('有效期至')} ${formatDateTime(share.expires_at, ctx)}`, 'neutral'));
 

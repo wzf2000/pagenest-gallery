@@ -258,6 +258,7 @@ final class TwoFactorModule
         if ($query->rowCount() !== 1) {
             throw new HttpError(409, '账号凭据已变化，请重新登录');
         }
+        \Gallery\UserSessions::revokeAllForUser($this->app->db, $userId, $this->app->now());
     }
 
     private function key(): string

@@ -1324,6 +1324,14 @@ async function renderRouteContent() {
     if (version === state.routeVersion) await renderPersonalStorage(uiContext(), body, version);
     return;
   }
+  if (path === '/settings/sessions') {
+    if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
+    const body = settingsFrame('sessions');
+    siteTitle(t('设备与会话'));
+    const { renderSessionsSettings } = await import('./ui/sessions-ui.js');
+    if (version === state.routeVersion) await renderSessionsSettings(uiContext(), body, version);
+    return;
+  }
   if (path === '/settings/profile' || path === '/settings/password') { await renderAccountSettings(path.endsWith('/password') ? 'password' : 'profile', version); return; }
   if (path === '/settings/connections' || path === '/settings/security') {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
@@ -1452,6 +1460,7 @@ function settingsFrame(mode) {
   ];
   if (state.features.github_login) prefItems.push({ id: 'connections', label: '关联账户', path: '/settings/connections', icon: 'link' });
   if (state.features.two_factor) prefItems.push({ id: 'security', label: '安全', path: '/settings/security', icon: 'shield' });
+  if (state.features.accounts) prefItems.push({ id: 'sessions', label: '设备与会话', path: '/settings/sessions', icon: 'monitor' });
   if (state.features.api_keys) prefItems.push({ id: 'api', label: 'API 密钥', path: '/settings/api', icon: 'code' });
   if (state.features.share_links) prefItems.push({ id: 'shares', label: '分享管理', path: '/settings/shares', icon: 'link' });
   prefItems.push({ id: 'modules', label: '功能模块', path: '/settings/modules', icon: 'grid' });

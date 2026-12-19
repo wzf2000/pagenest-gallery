@@ -15,12 +15,14 @@ final class AuthSession
     public static function establish(App $app, array $user, int $version = 0): void
     {
         self::assertLoginAllowed($app, $user, $version);
+        $oldSessionHash = UserSessions::currentSessionHash($app);
         $_SESSION = [];
         if (!session_regenerate_id(true)) throw new \RuntimeException('Unable to rotate browser session.');
         $_SESSION['user_id'] = $user['id'];
         $_SESSION['session_version'] = $version;
         $_SESSION['csrf'] = bin2hex(random_bytes(32));
         $app->user = self::publicUser($user);
+        UserSessions::recordCurrent($app, (string) $user['id'], $oldSessionHash);
     }
 
     public static function beginLogin(App $app, array $user, int $version, string $next = '/', string $via = 'password'): array
@@ -29,6 +31,9 @@ final class AuthSession
         $query = $app->db->prepare('SELECT 1 FROM user_two_factors WHERE user_id = ?');
         $query->execute([$user['id']]);
         if ($query->fetchColumn()) {
+            if (is_string($_SESSION['user_id'] ?? null)) {
+                UserSessions::revokeCurrent($app);
+            }
             $_SESSION = [];
             if (!session_regenerate_id(true)) throw new \RuntimeException('Unable to rotate browser session.');
             $_SESSION['csrf'] = bin2hex(random_bytes(32));

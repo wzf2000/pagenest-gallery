@@ -2,6 +2,47 @@
 
 All notable changes to **PageNest Gallery** are documented in this file.
 
+## [3.1.0] - 2026-12-20 (Consolidated Post-v3.0.0 Waves H–J — `schema 11`)
+
+> Consolidates Post-v3.0.0 **Wave H** (ops diagnostics, tag hygiene, preflight dedupe), **Wave I** (`schema 11`, client proofing, write-only drop links, zero-tracker share insights), and **Wave J** (active browser session control & non-destructive per-share dynamic watermarks) on top of the earlier Waves A–G foundation listed below.
+
+### Wave J (`v4.0` branch — Active Sessions & Non-Destructive Per-Share Watermarks, `schema 11`, Zero New DDL)
+- **Active Sessions & Device Control (`src/UserSessions.php`, `src/Modules/SessionsModule.php`, `public/assets/ui/sessions-ui.js`, `/settings/sessions`)**:
+  - Tracks authenticated browser sessions in `user_sessions` using domain-separated HMAC-SHA256 hashes (never storing plaintext PHP session IDs) with pure PHP OS/browser User-Agent parsing (`macOS` / `Windows` / `Linux` / `iOS` / `Android`; `Chrome` / `Safari` / `Firefox` / `Edge` / `Unknown`).
+  - Throttles `last_seen_at` writes to once every 300 seconds (5 minutes) to prevent SQLite WAL churn on read requests; lazily backfills valid legacy sessions; immediately invalidates revoked/expired sessions (next request returns `401`).
+  - Wired across login, register, OAuth, 2FA, logout, password change/set/reset, email change, 2FA toggle, and admin role/status changes (preserving the current device where appropriate).
+  - Added browser-only CSRF-protected endpoints: `GET /api/account/sessions`, `DELETE /api/account/sessions/:id` (404 cross-user), `POST /api/account/sessions/revoke-others`, and `POST /api/account/api-keys/revoke-all` (`AuditLog`: `session.revoke`, `session.revoke_others`, `api_key.revoke_all`).
+  - Added `/settings/sessions` route, settings navigation entry, and `⌘K` Command Palette entry with active-device list, **Current** badge, per-device revoke, **Sign out all other devices**, and **Revoke all API keys**.
+- **Non-Destructive Per-Share Dynamic Watermarks (`src/ShareWatermark.php`, `src/ShareLinks.php`, `src/Modules/ShareLinksModule.php`, `public/assets/ui/shares-ui.js`)**:
+  - Supports `watermark_mode` (`none` | `corner` | `tiled`) and optional `watermark_text` (`<= 48` chars; blank falls back to site name / `PREVIEW` for non-ASCII without CJK TTF fonts) on `POST /api/shares` and `PATCH /api/shares/:id` (gated by `watermarks` feature flag -> `403`, validation -> `422`).
+  - Renders strictly on-the-fly via pure PHP GD (system TTF when available plus built-in GD bitmap `imagestring` + `imagerotate` fallback) on `GET|HEAD /s/:token/media/:id/medium` for static `JPEG`/`PNG`/`WebP` only (videos and GIFs pass through untouched).
+  - **100% non-destructive & proxy-enforced**: never mutates stored `original` / `medium` / `thumb` bytes or SHA-256; never redirects watermarked responses to S3/OSS presigned URLs.
+  - Bounded atomic disk cache under `var_dir/cache/wm/` (max 250 files / 128 MiB, mtime eviction) with `ETag` + `If-None-Match` (`304 Not Modified`), `Cache-Control: private, no-cache, must-revalidate`, and `X-Content-Type-Options: nosniff`.
+  - Extended `MediaExpiry::run()` / `bin/media-expiry.php` to purge expired sessions, sessions revoked >30 days ago (`purged_sessions`), and watermark cache files older than 14 days (`purged_watermark_cache`).
+- **Tests & Docs**: Added `tests/v40-sessions-watermarks.py` (registered in `scripts/run-ci-tests.sh`), `tests/ux-v40-browser.mjs`, and bilingual `docs/RELEASE-v3.1.0.md`.
+
+### Wave I (`v3.9` — Unified `schema 11`, Client Proofing, Drop Links & Zero-Tracker Share Insights)
+- **Unified `schema 11` Migration (`schema/011-v39/001-proofing-drops-sessions.sql`, `src/Schema11.php`, `bin/migrate.php`)**:
+  - Supports verified `VACUUM INTO` backups and transactional `schema 7/8/9/10 → 11` upgrades adding `share_links` proofing/watermark columns (`allow_proofing`, `proofing_max_picks`, `watermark_mode`, `watermark_text`), `share_proofing_picks`, `drop_links`, `share_daily_stats`, and `user_sessions`.
+- **Opt-In Client Proofing (`client_proofing => true`, `src/ShareLinks.php`, `src/Modules/ShareLinksModule.php`, `public/assets/ui/shares-ui.js`)**:
+  - Per-share proofing toggle (`allow_proofing`, `proofing_max_picks`) allowing passwordless visitors (signed HttpOnly cookie + optional client label + CSRF + rate limits) to pick/heart images, rate 1–5 stars, and leave retouch notes via `POST /api/s/:token/proofing`.
+  - Added owner Proofing Review Drawer on `/shares` (`GET /api/shares/:id/proofing`), save picks to new album (`POST /api/shares/:id/proofing/save-album`), export picked ZIP (`POST /api/shares/:id/proofing/zip`), copy filenames, and webhook event `share.proofing_updated`.
+- **Collaborative Write-Only Drop Links (`drop_links => true`, `src/DropLinks.php`, `src/Modules/DropModule.php`, `public/assets/ui/drops-ui.js`)**:
+  - Revocable write-only guest upload portal (`/drop/:token`, `/api/drops*`, `/api/drop/:token*`; reserved `drop` in `SiteRoutes::RESERVED`) bound to one album with `noindex`/`no-referrer`, zero read access to existing album contents, optional password/expiry, `max_files` / `max_bytes_total`, owner `StorageQuota`, rate limits, and default `require_moderation = 1`.
+- **Zero-Tracker Daily Share Insights**:
+  - Privacy-first UTC daily aggregate counters (`share_daily_stats`: `views` / `downloads` — zero IPs/fingerprints) exposed via `GET /api/shares/:id/insights?days=7..90` and rendered as inline SVG 30-day sparklines in `/shares`.
+- **Tests**: Added `tests/schema11-migration.py`, `tests/v39-proofing-drops.py`, and `tests/ux-v39-browser.mjs`.
+
+### Wave H (`v3.8` — System Diagnostics, Tag Merge/Prune & Zero-Byte Upload Preflight, `schema 10`, Zero DDL)
+- **System Health & Queue Diagnostics (`src/Modules/DiagnosticsModule.php`, `public/assets/ui/diagnostics-ui.js`, `/manage/diagnostics`)**:
+  - Admin browser-only `GET /api/manage/diagnostics` exposing PHP runtime & extensions, codec/binary probes (`MediaCapabilities::detect()`, `VideoService::available()`), SQLite DB / `-wal` / `-shm` sizes, `var_dir` free disk space, and live pending/failed queue stats across `storage_cleanup`, `webhook_deliveries`, `ai_jobs`, `account_mail_outbox`, and `upload_jobs`.
+  - Added on-demand `POST /api/manage/diagnostics/check` running read-only `PRAGMA quick_check` and `StatsRepair::inspect()` (`AuditLog`: `diagnostics.check`).
+- **Tag Merge & Bulk Orphan Pruning (`src/Modules/MetadataModule.php`, `public/assets/management-ui.js`)**:
+  - Admin transactional `POST /api/tags/merge` (`source_ids[] -> target_id` across `image_tags`, `album_tags`, `user_tags` + `SearchIndex::syncMany()` + `AuditLog` `tag.merge`) and `POST /api/tags/prune-unused` (`tag.prune_unused`).
+- **Zero-Byte Pre-Flight Dedupe & Resumable Upload Ergonomics (`src/Modules/ChunkUploadModule.php`, `src/ChunkUploads.php`, `public/assets/ui/upload-flow.js`)**:
+  - Added rate-limited `POST /api/uploads/preflight` (max 50 `{sha256, size}` pairs) returning matching owned image IDs so duplicate bytes are skipped before upload; raised chunk upload ceiling from hardcoded `10 MiB` to configured `max_upload_bytes` (safely bounded at `256 MiB`); added upload queue reordering controls.
+- **Tests**: Added `tests/v38-ops-upload.py` and `tests/ux-v38-browser.mjs`.
+
 ## [3.7.0] - 2026-12-20 (Wave G — `schema 10`, Zero DDL Changes)
 
 ### Public RSS/Atom Discovery Feeds, Multi-Format Batch Link Exporter & Full `schema 10` Sync
