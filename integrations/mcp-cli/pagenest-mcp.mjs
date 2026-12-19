@@ -3,16 +3,21 @@
 // Supports both newline-delimited JSON (NDJSON) and Content-Length framed JSON-RPC messages.
 import {
   PageNestError,
+  createAlbum,
   createShareLink,
+  deleteImage,
+  getImage,
   listAlbums,
   resolveConfig,
   searchImages,
+  triggerAiAnalyze,
+  updateImage,
   uploadFiles,
 } from './pagenest-client.mjs';
 
 const SERVER_INFO = {
   name: 'pagenest-gallery-mcp',
-  version: '3.0.0',
+  version: '3.4.0',
 };
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
@@ -57,7 +62,7 @@ const TOOLS = [
   },
   {
     name: 'search_images',
-    description: 'Search images in PageNest Gallery using FTS5 keywords and search operators (e.g. tag:, camera:, mime:, panorama:, album:, after:, before:).',
+    description: 'Search images in PageNest Gallery using FTS5 keywords (title, description, filename, tags, AI caption, OCR text) and operators: color:, favorite:, camera:, mime:, panorama:, album:, tag:, category:, user:, visibility:, after:, before:, min_size:, max_size:, min_width:, max_width:, min_height:, max_height:.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -66,13 +71,13 @@ const TOOLS = [
         query: {
           type: 'string',
           maxLength: 1000,
-          description: 'Search query string supporting FTS5 text and operators.',
+          description: 'Search query string supporting FTS5 text and operators (e.g. color:red, color:#2f6f4e, favorite:1, camera:Sony, mime:image/webp, panorama:1, album:<id|title>, tag:<name>, after:2026-01-01).',
         },
         scope: {
           type: 'string',
           enum: ['public', 'mine'],
           default: 'public',
-          description: 'Search public gallery or authenticated user images.',
+          description: 'Search public gallery or authenticated user images (required for favorite:).',
         },
         limit: {
           type: 'integer',
@@ -97,6 +102,90 @@ const TOOLS = [
     },
   },
   {
+    name: 'get_image',
+    description: 'Fetch full metadata for a single image or video by ID, including URLs, viewer link, tags, EXIF, AI caption, OCR text, dominant color palette, and owner favorite state.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: {
+        id: {
+          type: 'string',
+          pattern: '^[a-f0-9]{20}$',
+          description: '20-character hex image ID.',
+        },
+      },
+    },
+  },
+  {
+    name: 'update_image',
+    description: 'Update image metadata (title, description, visibility, album assignment, tags) and/or favorite state for an image owned by the authenticated user.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: {
+        id: {
+          type: 'string',
+          pattern: '^[a-f0-9]{20}$',
+          description: '20-character hex image ID.',
+        },
+        title: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: 'New image title.',
+        },
+        description: {
+          type: 'string',
+          maxLength: 5000,
+          description: 'New image description.',
+        },
+        visibility: {
+          type: 'string',
+          enum: ['public', 'unlisted', 'private'],
+          description: 'Updated visibility.',
+        },
+        album_id: {
+          type: ['string', 'null'],
+          pattern: '^[a-f0-9]{20}$',
+          description: 'Target 20-character album ID, or null to remove from album.',
+        },
+        tags: {
+          type: 'array',
+          maxItems: 20,
+          items: { type: 'string', minLength: 1, maxLength: 50 },
+          description: 'Replacement tag list (up to 20 tags).',
+        },
+        favorite: {
+          type: 'boolean',
+          description: 'Set favorite state (calls POST /api/images/:id/favorite).',
+        },
+      },
+    },
+  },
+  {
+    name: 'delete_image',
+    description: 'Delete an image owned by the authenticated user. Moves to the Recycle Bin by default, or permanently deletes when permanent is true.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: {
+        id: {
+          type: 'string',
+          pattern: '^[a-f0-9]{20}$',
+          description: '20-character hex image ID.',
+        },
+        permanent: {
+          type: 'boolean',
+          default: false,
+          description: 'If true, permanently purge instead of soft-deleting to the Recycle Bin.',
+        },
+      },
+    },
+  },
+  {
     name: 'list_albums',
     description: 'List public albums or the authenticated user’s own albums in PageNest Gallery.',
     inputSchema: {
@@ -108,6 +197,44 @@ const TOOLS = [
           enum: ['public', 'mine'],
           default: 'mine',
           description: 'Album listing scope ("mine" requires API token; "public" lists public albums).',
+        },
+      },
+    },
+  },
+  {
+    name: 'create_album',
+    description: 'Create a new album (optionally nested under a parent album) owned by the authenticated user.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['title'],
+      properties: {
+        title: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: 'Album title (1-200 characters).',
+        },
+        description: {
+          type: 'string',
+          maxLength: 5000,
+          description: 'Optional album description.',
+        },
+        visibility: {
+          type: 'string',
+          enum: ['public', 'unlisted', 'private'],
+          default: 'public',
+          description: 'Album visibility.',
+        },
+        parent_id: {
+          type: ['string', 'null'],
+          pattern: '^[a-f0-9]{20}$',
+          description: 'Optional 20-character parent album ID for nested hierarchies.',
+        },
+        default_sort: {
+          type: 'string',
+          enum: ['recent', 'oldest', 'captured', 'title', 'manual'],
+          description: 'Optional default image sort order inside this album.',
         },
       },
     },
@@ -150,6 +277,29 @@ const TOOLS = [
           type: 'string',
           enum: ['1h', '1d', '7d', '30d', '90d', '1y'],
           description: 'Optional relative expiration window.',
+        },
+      },
+    },
+  },
+  {
+    name: 'trigger_ai_analyze',
+    description: 'Enqueue optional AI Vision / screenshot OCR analysis for an image (POST /api/images/:id/ai-analyze). Returns the queued job when ai_tagging is enabled, or a clear enabled:false notice when disabled.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['image_id'],
+      properties: {
+        image_id: {
+          type: 'string',
+          pattern: '^[a-f0-9]{20}$',
+          description: '20-character hex image ID to analyze.',
+        },
+        tasks: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 3,
+          items: { type: 'string', enum: ['caption', 'tags', 'ocr'] },
+          description: 'Optional subset of AI tasks to run.',
         },
       },
     },
@@ -227,9 +377,40 @@ async function runTool(name, args) {
     });
   }
 
+  if (name === 'get_image') {
+    return await getImage(config, args.id);
+  }
+
+  if (name === 'update_image') {
+    return await updateImage(config, args.id, {
+      title: args.title,
+      description: args.description,
+      visibility: args.visibility,
+      albumId: args.album_id,
+      tags: args.tags,
+      favorite: args.favorite,
+    });
+  }
+
+  if (name === 'delete_image') {
+    return await deleteImage(config, args.id, {
+      permanent: args.permanent === true,
+    });
+  }
+
   if (name === 'list_albums') {
     const scope = args.scope || (config.token ? 'mine' : 'public');
     return await listAlbums(config, { scope });
+  }
+
+  if (name === 'create_album') {
+    return await createAlbum(config, {
+      title: args.title,
+      description: args.description,
+      visibility: args.visibility || 'public',
+      parentId: args.parent_id,
+      defaultSort: args.default_sort,
+    });
   }
 
   if (name === 'create_share_link') {
@@ -254,6 +435,12 @@ async function runTool(name, args) {
       expires_at: share.expires_at,
       created_at: share.created_at,
     };
+  }
+
+  if (name === 'trigger_ai_analyze') {
+    return await triggerAiAnalyze(config, args.image_id, {
+      tasks: args.tasks,
+    });
   }
 
   return null;

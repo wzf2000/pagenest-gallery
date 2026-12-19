@@ -294,6 +294,212 @@ export async function listAlbums(config, options = {}) {
   return { scope, count: items.length, items };
 }
 
+function assertHexId(id, label = 'id') {
+  if (typeof id !== 'string' || !/^[a-f0-9]{20}$/.test(id)) {
+    throw new PageNestError(`${label} must be a 20-character hex ID.`, { code: 'INVALID_ARGS' });
+  }
+  return id;
+}
+
+export async function getImage(config, id) {
+  assertHexId(id, 'image id');
+  const result = await requestJson(config, `/api/images/${id}`, {
+    method: 'GET',
+    authRequired: false,
+  });
+  const item = result.image;
+  if (!item || typeof item !== 'object') {
+    throw new PageNestError('Invalid image response payload.', { code: 'INVALID_JSON' });
+  }
+  const normalized = {
+    id: item.id,
+    title: item.title,
+    description: item.description || '',
+    filename: item.filename,
+    mime: item.mime,
+    extension: item.extension,
+    width: item.width,
+    height: item.height,
+    size: item.size,
+    visibility: item.visibility,
+    effective_visibility: item.effective_visibility || item.visibility,
+    album_id: item.album_id ?? null,
+    album_title: item.album_title ?? null,
+    url: item.url,
+    viewer_url: item.url_viewer,
+    thumb_url: item.thumb_url,
+    medium_url: item.medium_url,
+    markdown: formatMarkdownSnippet(item),
+    tags: Array.isArray(item.tags) ? item.tags : [],
+    category: item.category ?? null,
+    exif_mode: item.exif_mode ?? 'preserve',
+    exif: item.exif && typeof item.exif === 'object' ? item.exif : {},
+    captured_at: item.captured_at ?? null,
+    ai_caption: item.ai_caption || '',
+    ocr_text: item.ocr_text || '',
+    dominant_color: item.dominant_color ?? null,
+    color_hue: item.color_hue ?? null,
+    palette: Array.isArray(item.palette) ? item.palette : [],
+    has_dhash: Boolean(item.has_dhash),
+    sensitive: Boolean(item.sensitive),
+    is_panorama: Boolean(item.is_panorama),
+    owned: Boolean(item.owned),
+    owner: item.owner ?? null,
+    created_at: item.created_at,
+    updated_at: item.updated_at,
+  };
+  if (Object.hasOwn(item, 'is_favorite')) {
+    normalized.is_favorite = Boolean(item.is_favorite);
+  }
+  if (Object.hasOwn(item, 'ai_job')) {
+    normalized.ai_job = item.ai_job ?? null;
+  }
+  return normalized;
+}
+
+export async function updateImage(config, id, options = {}) {
+  requireToken(config);
+  assertHexId(id, 'image id');
+  const patch = {};
+  if (options.title !== undefined) {
+    if (typeof options.title !== 'string' || !options.title.trim()) {
+      throw new PageNestError('title must be a non-empty string.', { code: 'INVALID_ARGS' });
+    }
+    patch.title = options.title.trim();
+  }
+  if (options.description !== undefined) {
+    if (typeof options.description !== 'string') {
+      throw new PageNestError('description must be a string.', { code: 'INVALID_ARGS' });
+    }
+    patch.description = options.description;
+  }
+  if (options.visibility !== undefined) {
+    if (!['public', 'unlisted', 'private'].includes(options.visibility)) {
+      throw new PageNestError('visibility must be public, unlisted, or private.', { code: 'INVALID_ARGS' });
+    }
+    patch.visibility = options.visibility;
+  }
+  const albumInput = options.albumId !== undefined ? options.albumId : options.album_id;
+  if (albumInput !== undefined) {
+    if (albumInput === null || albumInput === '') {
+      patch.album_id = null;
+    } else {
+      patch.album_id = assertHexId(albumInput, 'album_id');
+    }
+  }
+  if (options.tags !== undefined) {
+    if (!Array.isArray(options.tags) || options.tags.length > 20) {
+      throw new PageNestError('tags must be an array of up to 20 strings.', { code: 'INVALID_ARGS' });
+    }
+    patch.tags = options.tags.map((t) => String(t).trim()).filter(Boolean);
+  }
+  const hasFavorite = options.favorite !== undefined;
+  if (hasFavorite && typeof options.favorite !== 'boolean') {
+    throw new PageNestError('favorite must be a boolean.', { code: 'INVALID_ARGS' });
+  }
+  if (Object.keys(patch).length === 0 && !hasFavorite) {
+    throw new PageNestError('Provide at least one field to update (title, description, visibility, album_id, tags, or favorite).', { code: 'INVALID_ARGS' });
+  }
+
+  let updated = null;
+  if (Object.keys(patch).length > 0) {
+    const patchRes = await requestJson(config, `/api/images/${id}`, {
+      method: 'PATCH',
+      body: patch,
+      authRequired: true,
+    });
+    updated = patchRes.image;
+  }
+  if (hasFavorite) {
+    const favRes = await requestJson(config, `/api/images/${id}/favorite`, {
+      method: 'POST',
+      body: { favorite: options.favorite },
+      authRequired: true,
+    });
+    updated = favRes.image;
+  }
+  return {
+    id: updated.id,
+    title: updated.title,
+    description: updated.description || '',
+    visibility: updated.visibility,
+    effective_visibility: updated.effective_visibility || updated.visibility,
+    album_id: updated.album_id ?? null,
+    tags: Array.isArray(updated.tags) ? updated.tags : [],
+    is_favorite: Object.hasOwn(updated, 'is_favorite') ? Boolean(updated.is_favorite) : undefined,
+    url: updated.url,
+    viewer_url: updated.url_viewer,
+    markdown: formatMarkdownSnippet(updated),
+    updated_at: updated.updated_at,
+  };
+}
+
+export async function deleteImage(config, id, options = {}) {
+  requireToken(config);
+  assertHexId(id, 'image id');
+  const permanent = options.permanent === true;
+  const suffix = permanent ? '?permanent=1' : '';
+  const result = await requestJson(config, `/api/images/${id}${suffix}`, {
+    method: 'DELETE',
+    authRequired: true,
+  });
+  const trashed = Boolean(result.trashed);
+  return {
+    ok: true,
+    id,
+    trashed,
+    permanent: !trashed,
+    purge_after: result.purge_after ?? null,
+  };
+}
+
+export async function createAlbum(config, options = {}) {
+  requireToken(config);
+  const title = typeof options.title === 'string' ? options.title.trim() : '';
+  if (!title || title.length > 200) {
+    throw new PageNestError('Album title must be between 1 and 200 characters.', { code: 'INVALID_ARGS' });
+  }
+  const visibility = options.visibility || 'public';
+  if (!['public', 'unlisted', 'private'].includes(visibility)) {
+    throw new PageNestError('Visibility must be public, unlisted, or private.', { code: 'INVALID_ARGS' });
+  }
+  const payload = {
+    title,
+    description: typeof options.description === 'string' ? options.description : '',
+    visibility,
+  };
+  const parentInput = options.parentId !== undefined ? options.parentId : options.parent_id;
+  if (parentInput !== undefined && parentInput !== null && parentInput !== '') {
+    payload.parent_id = assertHexId(parentInput, 'parent_id');
+  }
+  const defaultSort = options.defaultSort ?? options.default_sort;
+  if (defaultSort !== undefined && defaultSort !== '') {
+    if (!['recent', 'oldest', 'captured', 'title', 'manual'].includes(defaultSort)) {
+      throw new PageNestError('default_sort must be recent, oldest, captured, title, or manual.', { code: 'INVALID_ARGS' });
+    }
+    payload.default_sort = defaultSort;
+  }
+  const result = await requestJson(config, '/api/albums', {
+    method: 'POST',
+    body: payload,
+    authRequired: true,
+  });
+  const album = result.album;
+  return {
+    id: album.id,
+    title: album.title,
+    description: album.description || '',
+    visibility: album.visibility,
+    effective_visibility: album.effective_visibility || album.visibility,
+    parent_id: album.parent_id ?? null,
+    default_sort: album.default_sort || 'recent',
+    image_count: Number(album.image_count || 0),
+    url: album.url ? new URL(album.url, config.url).href : `${config.url}/album/${album.id}`,
+    created_at: album.created_at,
+    updated_at: album.updated_at,
+  };
+}
+
 export async function createShareLink(config, options = {}) {
   requireToken(config);
   const targetType = options.targetType;
@@ -324,4 +530,48 @@ export async function createShareLink(config, options = {}) {
     authRequired: true,
   });
   return result.share;
+}
+
+export async function triggerAiAnalyze(config, id, options = {}) {
+  requireToken(config);
+  assertHexId(id, 'image_id');
+  const body = {};
+  if (options.tasks !== undefined) {
+    if (!Array.isArray(options.tasks) || options.tasks.length === 0) {
+      throw new PageNestError('tasks must be a non-empty array of caption, tags, or ocr.', { code: 'INVALID_ARGS' });
+    }
+    const allowed = ['caption', 'tags', 'ocr'];
+    for (const task of options.tasks) {
+      if (!allowed.includes(task)) {
+        throw new PageNestError(`Invalid AI task "${task}"; expected caption, tags, or ocr.`, { code: 'INVALID_ARGS' });
+      }
+    }
+    body.tasks = [...new Set(options.tasks)];
+  }
+  try {
+    const result = await requestJson(config, `/api/images/${id}/ai-analyze`, {
+      method: 'POST',
+      body,
+      authRequired: true,
+    });
+    return {
+      ok: true,
+      enabled: true,
+      queued: Boolean(result.queued),
+      already_queued: Boolean(result.already_queued),
+      image_id: id,
+      job: result.job ?? null,
+    };
+  } catch (error) {
+    if (error instanceof PageNestError && error.status === 403 && /该功能已关闭|disabled/i.test(error.message)) {
+      return {
+        ok: false,
+        enabled: false,
+        queued: false,
+        image_id: id,
+        message: 'AI Vision / OCR tagging (ai_tagging) is disabled on this server. Enable "ai_tagging" in config/features.php or APP_FEATURES and configure an endpoint in /manage/ai.',
+      };
+    }
+    throw error;
+  }
 }

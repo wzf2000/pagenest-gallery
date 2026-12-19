@@ -4,7 +4,7 @@ WordPress site asset protocol v1 is defined in [SITE-ASSETS-CONTRACT.md](SITE-AS
 
 Current version: 0.5.0. Existing routes remain compatible; new response fields are additive.
 
-Standalone PHP 8.2 implementation in namespace `Gallery` using SQLite (`schema 8`). Public document root is `public/`; database and original/derived media live outside `public/` under `APP_VAR_DIR` (default `var/`).
+Standalone PHP 8.2 implementation in namespace `Gallery` using SQLite (`schema 9`). Public document root is `public/`; database and original/derived media live outside `public/` under `APP_VAR_DIR` (default `var/`).
 
 `src/bootstrap.php` autoloads `Gallery\\*` from `src/`. `App` owns PDO `$db`, array `$config`, array `$features`, nullable array `$user`, bool `$apiAuthenticated`. Modules implement constructor `(App $app)` and `handle(string $method, string $path): bool`. A handled response terminates using `$app->json(array $body, int $status=200): never`. Return false for unmatched route. Throw `HttpError($status, $message)` for client errors.
 
@@ -271,9 +271,41 @@ All `/api/manage/ai*` routes and `/api/images/:id/ai-analyze` return `403` when 
 
 - `imageView()` adds `captured_at`, `ai_caption`, and `ocr_text` (and `GET /api/images/:id` adds `ai_job` for owner/admin when `ai_tagging` is enabled).
 
-### Schema 8 CLI Workers (`bin/`)
+### Schema 8 / 9 CLI Workers (`bin/`)
 
-- `bin/migrate.php [--check | --backup-only | --execute] [--var=/abs/dir]`
+- `bin/migrate.php [--check | --backup-only | --execute] [--var=/abs/dir]` (supports `schema 7/8 → 9` verified backups and transactional upgrades)
 - `bin/rebuild-search-index.php [--dry-run | --execute] [--var=/abs/dir]`
+- `bin/rebuild-derivatives.php [--dry-run | --execute] [--limit=50] [--var=/abs/dir]` (Wave A legacy PNG → WebP derivative backfill)
+- `bin/backfill-visual-index.php [--dry-run | --execute] [--limit=200] [--var=/abs/dir]` (Wave C GD dHash + 5-color palette backfill)
+- `bin/storage-migrate.php --from=PROFILE --to=PROFILE [--batch=50] [--verify-sha256] [--delete-source] [--image=ID] [--dry-run | --execute] [--var=/abs/dir]` (Wave D resumable cross-profile migration)
+- `bin/export-archive.php --out=/abs/dir [--user=USERNAME] [--include-trash] [--dry-run | --execute] [--var=/abs/dir]` (Wave D portable Takeout export)
+- `bin/import-archive.php --in=/abs/dir --user=USERNAME [--dry-run | --execute] [--var=/abs/dir]` (Wave D idempotent Takeout import)
 - `bin/webhook-deliver.php [--var=/abs/dir] [--limit=20] [--dry-run | --execute]`
-- `bin/ai-worker.php [--var=/abs/dir] [--limit=10] [--dry-run | --execute]` (returns `{ok:true,enabled:false}` when `ai_tagging` is off; processes due jobs with 5-attempt exponential backoff and immediate `SearchIndex::syncImage()` FTS5 sync).
+- `bin/ai-worker.php [--var=/abs/dir] [--limit=10] [--dry-run | --execute]` (returns `{ok:true,enabled:false}` when `ai_tagging` is off; processes due jobs with 5-attempt exponential backoff and immediate `SearchIndex::syncImage()` FTS5 sync)
+
+## Post-v3.0.0 Waves A–D Additions (`schema 8` → `schema 9`)
+
+### Wave A (`v3.1.0`, `schema 8`) — WebP Derivatives, S3 SigV4, `ETag`/`304`, Share Hardening & Batch Tools
+- **WebP Derivatives**: New uploads generate `.th.webp` (320px, q=82) and `.md.webp` (1280px, q=85) when GD supports WebP; existing `.png` rows stay readable and can be converted via `bin/rebuild-derivatives.php`.
+- **S3 SigV4 Presigned Redirects & `ETag`/`304`**: `ObjectClient::presignedUrl()` supports `driver === 's3'` (`AWS4-HMAC-SHA256`, `response-content-disposition`, `response-cache-control`) alongside OSS V4; `MediaModule::stream()` emits weak `ETag` and honors `If-None-Match` (`304 Not Modified`) on non-Range GETs.
+- **Share Hardening & Visitor ZIP**: `ShareLinks::resolveMediaTarget()` rejects `variant=original` with `403` for non-video images when `allow_download=0`; added `POST /api/s/:token/zip` for unlocked album shares with `allow_download=1`.
+- **Extended Bulk, Search & Self-Dedupe**: `POST /api/images/bulk` adds `add_tags`, `remove_tags`, `replace_tags`, `category`, `sensitive`, and `ai_analyze`; `GET /api/images` unifies FTS5 for `?q=` and adds `sort=captured`; added `POST /api/account/storage/dedupe` scoped strictly to the authenticated owner.
+
+### Wave B (`v3.2.0`, `schema 8`) — Canvas Editor, Video Poster Frame & Folder Albums
+- **Custom Video Poster Frame (`POST /api/images/:id/video-poster`)**: Authenticated owner/admin supplies `{poster_at: number >= 0}`; extracts the exact frame using bounded `VideoService::extractFrameAt()`, regenerates `.th.webp`/`.md.webp`, swaps paths atomically, and queues old superseded derivative keys in `storage_cleanup`.
+- **Native Canvas Image Editor & Recursive Folder Upload**: Client-side zero-dep `public/assets/ui/image-editor.js` (crop presets, rotate/flip, mosaic/redaction/annotations, Undo/Redo) and recursive directory drag-and-drop / `webkitdirectory` folder-to-nested-album upload flow.
+
+### Wave C (`v3.3.0`, `schema 9`) — Visual Intelligence (dHash & Color), Favorites, Smart Albums & Manual Order
+- **Schema 9 (`schema/009-v33/*.sql`, `Gallery\Schema9`)**: Additive columns `images.dhash`, `images.dhash_b0..b3`, `images.dominant_color`, `images.color_hue`, `images.palette_json`, `images.is_favorite`, `images.album_position`, `albums.default_sort`, and table `smart_albums`; feature flag `smart_albums => true`.
+- **Color Search & Visual Similarity**:
+  - `GET /api/search?type=images&q=color:<name|#RRGGBB>` powered by `Gallery\VisualIndex`.
+  - `GET /api/images/:id/similar?threshold=0..24&limit=1..50` (ACL-enforced LSH 4×16-bit bucket lookup).
+  - `GET /api/account/storage/near-duplicates` (owner) and `GET /api/manage/storage/near-duplicates` (admin).
+- **Favorites**: `POST /api/images/:id/favorite` (`{favorite?: bool}` toggle/set, owner only); `favorite:1`/`favorite:0` operator on `/api/search` (owner scoped) and `GET /api/images?scope=mine&favorite=1`. `is_favorite` is emitted on `imageView()` strictly to the owner.
+- **Smart Albums**: `GET/POST /api/smart-albums` and `GET/PATCH/DELETE /api/smart-albums/:id` dynamically evaluate validated `SearchQuery` + `VisibleImages::predicate()` on every read without bypassing ACLs.
+- **Manual Album Ordering**: `PATCH /api/albums/:id/order` (`{image_ids:[1..500], set_default_sort?: bool}`) persists `images.album_position`; `albums.default_sort` supports `recent | oldest | captured | title | manual`, and `GET /api/images?album=:id` honors it by default.
+
+### Wave D (`v3.4.0`, `schema 9`, Zero DDL) — Storage Migration, Portable Takeout & 9-Tool MCP Ecosystem
+- **Resumable Storage Profile Migration (`bin/storage-migrate.php`)**: Never edits profile configs in place; migrates image variants and ready `retained_media_assets` across distinct profiles (`local ↔ oss ↔ s3/r2`), verifies SHA-256 (`--verify-sha256`) and target byte sizes (plus private ACL verification on remote uploads), commits `storage_profile`/`storage_fingerprint` atomically per image inside `BEGIN IMMEDIATE`, and queues unreferenced source keys in `storage_cleanup` **only after commit** when `--delete-source` is specified.
+- **Portable Takeout Archive (`bin/export-archive.php`, `bin/import-archive.php`)**: Exports `format: "pagenest-takeout-v1"` `manifest.json` (`0600`) + SHA-256-verified originals under `<out>/media/` (`0700`/`0600`), excluding all secrets/hashes/internal storage paths. Imports idempotently into an existing target user with strict containment/symlink/SHA-256 validation, topological nested-album creation, tags/categories/smart albums, `is_favorite`/`album_position`/`ai_caption`/`ocr_text`/visual index restoration, and immediate `SearchIndex::syncImage()` FTS5 updates.
+- **Zero-Dependency Node.js 22 CLI & 9-Tool MCP Server (`integrations/mcp-cli/`)**: Exposes `upload_image`, `search_images` (documenting `color:`, `favorite:`, `camera:`, `mime:`, `panorama:`, `album:`, etc.), `get_image`, `update_image`, `delete_image`, `list_albums`, `create_album`, `create_share_link`, and `trigger_ai_analyze` (`enabled: false` structured notice when `ai_tagging` is off), plus matching CLI commands (`get`, `update`, `delete`, `albums create`, `ai analyze`).

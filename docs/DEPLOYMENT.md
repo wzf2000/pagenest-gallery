@@ -68,9 +68,9 @@ Atomically flip `current` back to the previous retained code release and reload 
 ./scripts/deploy.sh --rollback --confirm-production
 ```
 
-### 5. Upgrading Existing `schema 7` Databases to `v3.0.0` (`schema 8`)
+### 5. Upgrading Existing `schema 7` / `schema 8` Databases to `schema 9` (`v3.4`)
 
-Before switching production traffic (or right after deploying the `v3.0.0` release before opening public requests), back up and migrate the SQLite database explicitly with `APP_VAR_DIR` pointing to the private runtime directory:
+Before switching production traffic (or right after deploying the release before opening public requests), back up and migrate the SQLite database explicitly with `APP_VAR_DIR` pointing to the private runtime directory (`bin/migrate.php` handles both `schema 7 → 8 → 9` and `schema 8 → 9` atomically):
 
 ```sh
 # 1. Inspect current schema version and integrity (read-only)
@@ -79,14 +79,57 @@ APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/migrate.php --
 # 2. Create a verified timestamped backup via VACUUM INTO under <APP_VAR_DIR>/backups/
 APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/migrate.php --backup-only
 
-# 3. Apply additive schema 8 migration inside BEGIN IMMEDIATE and verify integrity_check
+# 3. Apply additive migration inside BEGIN IMMEDIATE and verify integrity_check
 APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/migrate.php --execute
 
 # 4. Backfill EXIF captured_at and populate the SQLite FTS5 search index
 APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/rebuild-search-index.php
+
+# 5. Backfill pure PHP GD perceptual dHash & 5-color palettes (preview first)
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/backfill-visual-index.php --dry-run --limit=200
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/backfill-visual-index.php --execute --limit=200
+
+# 6. Optional: convert legacy .th.png / .md.png derivatives to WebP (bounded batches)
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/rebuild-derivatives.php --dry-run --limit=50
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/rebuild-derivatives.php --execute --limit=50
 ```
 
-### 6. Background Workers & Optional systemd Timers
+### 6. Resumable Cross-Profile Storage Migration (`bin/storage-migrate.php`)
+
+Never modify an existing storage profile's bucket, endpoint, prefix, or fingerprint in place. Instead, register a second profile in `APP_STORAGE_PROFILES` and migrate batches safely:
+
+```sh
+# Preview candidate count (read-only, zero DB/object writes)
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime \
+  php current/bin/storage-migrate.php --from=local --to=s3_target --batch=50 --dry-run
+
+# Migrate a verified batch and enqueue unreferenced source keys in storage_cleanup AFTER commit
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime \
+  php current/bin/storage-migrate.php --from=local --to=s3_target --batch=50 --verify-sha256 --delete-source --execute
+
+# Drain storage_cleanup only after validating live HTTP reads on the target profile
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/storage-cleanup.php 50
+```
+
+### 7. Portable Takeout Archive Export & Import (`pagenest-takeout-v1`)
+
+Export structured metadata (excluding password hashes, emails, TOTP secrets, API keys, delete hashes, and internal storage paths) plus SHA-256-verified originals outside `public/` and `APP_VAR_DIR`:
+
+```sh
+# Dry-run & export (creates 0700 dirs and 0600 manifest/media)
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime \
+  php current/bin/export-archive.php --out=/abs/takeout-dir --user=alice --dry-run
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime \
+  php current/bin/export-archive.php --out=/abs/takeout-dir --user=alice --execute
+
+# Validate & idempotently import into an existing active target account on another instance
+APP_VAR_DIR=/srv/new-gallery/private/runtime \
+  php current/bin/import-archive.php --in=/abs/takeout-dir --user=alice --dry-run
+APP_VAR_DIR=/srv/new-gallery/private/runtime \
+  php current/bin/import-archive.php --in=/abs/takeout-dir --user=alice --execute
+```
+
+### 8. Background Workers & Optional systemd Timers
 
 Install the maintenance unit templates from `deploy/systemd/` as needed:
 

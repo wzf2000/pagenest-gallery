@@ -2,7 +2,7 @@
 
 ## Overview
 
-This repository is the single source of truth for **PageNest Gallery**, a standalone PHP 8.2 + SQLite (`schema 8`) + native ESM image/media gallery.
+This repository is the single source of truth for **PageNest Gallery**, a standalone PHP 8.2 + SQLite (`schema 9`) + native ESM image/media gallery.
 
 If a local gitignored `ops/AGENTS.local.md` file exists in your workspace, read it before performing any remote staging or production deployment actions—it contains host-specific operational details that intentionally stay out of Git.
 
@@ -14,14 +14,14 @@ If a local gitignored `ops/AGENTS.local.md` file exists in your workspace, read 
    - Never commit credentials, private runtime snapshots, personal domains, server paths, or unlicensed third-party media into Git. Use `config/local.php` (gitignored), environment variables, or protected external `0600` credential files.
 2. **Storage & ACL Invariants**:
    - Object storage buckets remain private; every media request validates image + parent album ACL before issuing short-lived method-bound signed URLs (`60s` default) or proxying.
-   - Never change an existing storage profile's bucket/endpoint/prefix/fingerprint in place; `APP_MEDIA_ORIGINS` only alters browser delivery origin, Host signing, and CSP.
+   - Never change an existing storage profile's bucket/endpoint/prefix/fingerprint in place; use `bin/storage-migrate.php` to migrate rows/objects between two distinct configured profiles (`--dry-run` first, enqueue old keys to `storage_cleanup` only after commit). `APP_MEDIA_ORIGINS` only alters browser delivery origin, Host signing, and CSP.
    - Never relax SSRF guards on remote uploads, webhook delivery targets, or AI Vision endpoints, or fixed binary paths/limits on FFmpeg/ffprobe and bounded HEIC converters.
 3. **Static Assets & Symlink Security**:
    - `src/AssetDelivery.php` deliberately rejects symlinks inside `public/assets/`. Do **not** weaken this check.
    - Build immutable hashed releases via `php bin/build-assets.php` during deployment/CI (never inside web requests). Preserve previous asset release directories on servers so cached HTML pages continue to resolve older ES module graphs.
 4. **Database Schema Discipline & CLI Workers**:
-   - Current schema version is `schema 8`. Never run DDL on normal HTTP requests; keep schema migrations explicit, transactional, and reversible via verified backups (`php bin/migrate.php --backup-only` → `php bin/migrate.php --execute` → `php bin/rebuild-search-index.php`).
-   - Heavy background work (trash expiry/cleanup via `bin/media-expiry.php`, FTS5 index rebuilds via `bin/rebuild-search-index.php`, async webhook delivery via `bin/webhook-deliver.php`, and optional AI Vision/OCR analysis via `bin/ai-worker.php`) runs strictly in bounded CLI workers, never blocking HTTP requests.
+   - Current schema version is `schema 9`. Never run DDL on normal HTTP requests; keep schema migrations explicit, transactional, and reversible via verified backups (`bin/migrate.php` supports `schema 7/8 → 9`: `--backup-only` → `--execute` → `bin/rebuild-search-index.php` → `bin/backfill-visual-index.php`).
+   - Heavy background and operational work runs strictly in bounded CLI workers, never blocking HTTP requests: `bin/media-expiry.php` (trash expiry/cleanup), `bin/rebuild-search-index.php` (FTS5 rebuild & `captured_at` backfill), `bin/rebuild-derivatives.php` (WebP derivative conversion), `bin/backfill-visual-index.php` (GD dHash & 5-color palette backfill), `bin/storage-migrate.php` (resumable cross-profile storage migration), `bin/export-archive.php` & `bin/import-archive.php` (portable zero-lock-in Takeout export/import), `bin/webhook-deliver.php` (async webhook delivery), and `bin/ai-worker.php` (optional AI Vision/OCR analysis).
    - Never restore an older database snapshot over newer production writes without reconciling new uploads first.
 5. **Feature Flags & Security Defaults**:
    - Feature switches in `config/features.php` / `APP_FEATURES` must gate both backend endpoints and frontend UI.

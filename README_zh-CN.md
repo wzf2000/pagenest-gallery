@@ -14,7 +14,7 @@
 [![Release](https://img.shields.io/github/v/release/wzf2000/pagenest-gallery?color=355848)](https://github.com/wzf2000/pagenest-gallery/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-355848.svg)](LICENSE)
 [![PHP 8.2+](https://img.shields.io/badge/PHP-8.2%2B-777BB4?logo=php&logoColor=white)](src/bootstrap.php)
-[![SQLite WAL](https://img.shields.io/badge/SQLite-WAL%20Schema%208-003B57?logo=sqlite&logoColor=white)](schema)
+[![SQLite WAL](https://img.shields.io/badge/SQLite-WAL%20Schema%209-003B57?logo=sqlite&logoColor=white)](schema)
 [![Zero Build](https://img.shields.io/badge/依赖-零%20Composer%20%2F%20零前端构建-355848)](README_zh-CN.md)
 
 [English](README.md) · **简体中文** · [接口契约](docs/API-CONTRACT.md) · [集成配置](docs/INTEGRATIONS.md) · [部署指南](docs/DEPLOYMENT.md) · [更新记录](CHANGELOG.md)
@@ -25,39 +25,39 @@
 
 ## 为什么选择 PageNest Gallery？
 
-- **零构建依赖**：纯 PHP 8.2 后端 + 模块化原生 ESM 前端（`public/assets/styles/*` 与 `public/assets/ui/*`）+ 零第三方依赖 Node.js 22 伴侣 CLI 与 MCP Server（`integrations/mcp-cli/`），部署时通过 `bin/build-assets.php` 生成内容哈希静态资源版本与清单。
-- **编辑级 v3.0.0 工作台**：暖纸松林浅色 / 岩板松深色无闪烁主题切换、自适应双模式骨架（可折叠 `200px` 工作台侧栏 + 访客零侧栏 Showcase 展陈）、零 CLS 等高拼图流、**按拍摄时间分组的时间轴（`/timeline`）**、基于 **SQLite FTS5** 的 `⌘K` 全局毫秒级检索、卡片一键悬浮复制、双栏 `340px` Split Inspector 灯箱、支持客户端预压缩的全局拖拽/粘贴上传，以及双栏设置与管理后台。
-- **默认私有与严格 ACL**：`public/` 为唯一 Web 根目录，SQLite 数据库（`schema 8`）、会话、加密密钥与凭据均隔离在 `public/` 之外；每次媒体访问、ZIP 流式打包、FTS5 搜索与可撤销独立分享链均先校验图片与父相册权限，再签发短时方法绑定签名 URL（默认 60 秒）或由应用受控代理。
-- **工程化发布运维与安全扩展**：内置全量 CI 与 Playwright 端到端套件、`bin/migrate.php` 可验证备份与原子迁移、异步加密 Webhook、可选默认关闭的 AI 识图/截图 OCR 管线（`ai_tagging => false`），支持 `releases/<版本>` + `current` 原子切流与一键回滚。
+- **零构建依赖**：纯 PHP 8.2 后端 + 模块化原生 ESM 前端（`public/assets/styles/*` 与 `public/assets/ui/*`）+ 零第三方依赖 Node.js 22 伴侣 CLI 与 **9 工具 MCP Server**（`integrations/mcp-cli/`），部署时通过 `bin/build-assets.php` 生成内容哈希静态资源版本与清单。
+- **编辑级 v3.x 工作台（Waves A–D）**：暖纸松林浅色 / 岩板松深色无闪烁主题切换、自适应双模式骨架、零 CLS 等高拼图流、时间轴（`/timeline`）、基于 **SQLite FTS5 + 纯 PHP GD 色彩/dHash 视觉索引** 的 `⌘K` 全局检索、收藏夹、动态智能相册、相册手动拖拽排序、原生 Canvas 图像编辑器、视频封面帧提取，以及双栏 `340px` Split Inspector 灯箱。
+- **默认私有与严格 ACL**：`public/` 为唯一 Web 根目录，SQLite 数据库（`schema 9`）、会话、加密密钥与凭据均隔离在 `public/` 之外；每次媒体访问、ZIP 流式打包、FTS5/智能相册检索与可撤销独立分享链均先校验图片与父相册权限，再签发短时签名 URL（默认 60 秒，支持 **S3 SigV4 与 OSS V4**）或附带 `ETag`/`304` 受控代理。
+- **无锁定运维与迁移体系**：内置 `bin/migrate.php`（支持 `schema 7/8 → 9` 可验证备份迁移）、`bin/storage-migrate.php`（可断点续传跨存储配置迁移）、`bin/export-archive.php` & `bin/import-archive.php`（Takeout 全量无锁定导出/导入）、异步加密 Webhook、可选默认关闭 AI 识图/OCR（`ai_tagging => false`），支持原子切流与一键回滚。
 
 ---
 
 ## 核心特性
 
-### 1. 画廊浏览、检索、上传与开发者集成
+### 1. 画廊浏览、视觉检索、创作工具与开发者集成
 | 能力 | 说明 |
 | :--- | :--- |
-| **拼图流、时间轴与 FTS5 全文检索** | 动态规划等高拼图流与 `1:1` 方形网格一键切换、**时间轴视图（`/timeline`）**（自动提取 EXIF `captured_at` 按月分组）、**SQLite FTS5 Trigram 检索**（自动兼容 1–2 字 CJK/ASCII `LIKE` 回退，支持 `camera:` / `mime:` / `panorama:` / `album:` 操作符）、**1-Click Hover Copy** 与 **`⌘K` 命令面板**。 |
-| **双栏灯箱、360° 与 AI/OCR 卡片** | 恒暗媒体舞台原生 `<dialog>` 灯箱，支持缩放平移、快捷键、移动端滑动、可折叠 `340px` **Split Inspector**、AI 描述与截图 OCR 展示/触发卡片，以及 360° 全景查看器。 |
-| **客户端压缩、HEIC 与 PWA** | 支持上传前 WebP / 服务端能力门控 AVIF 压缩与边长/画质控制（自动回退负优化、跳过动图/SVG/视频）、HEIC 原生/受控服务端转码、断点分片续传、SSRF 防护 URL 拉取、**PWA（`manifest.webmanifest` + 仅缓存静态壳的 `sw.js` + Web Share Target）** 与 `/api/1/upload`。 |
-| **写作工具配置生成、CLI 与 MCP** | `/api-v1` 一键生成 **PicGo / PicList、Typora、Obsidian、uPic、Raycast、ShareX** 配置模板；提供 **零第三方依赖 Node.js 22 CLI 与 STDIO MCP Server**（`integrations/mcp-cli/`）。 |
-| **媒体隐私与可选异步 AI/OCR** | EXIF 白名单读取与无损剥离、本人去重、敏感内容控制、受限 `ffmpeg`/`ffprobe` 视频首帧提取，以及 **默认关闭**（`ai_tagging => false`）的 OpenAI 兼容视觉识别 & 截图 OCR Worker（`bin/ai-worker.php`），结果实时写入 FTS5 可搜。 |
+| **拼图流、时间轴、FTS5 与视觉检索** | 动态规划等高拼图流与 `1:1` 方形网格切换、时间轴（`/timeline`）、**SQLite FTS5 Trigram 全文检索**（支持 `color:` / `favorite:` / `camera:` / `mime:` / `panorama:` / `album:` 操作符）、**纯 PHP GD 64 位 dHash 与 5 色主色盘**（`/api/images/:id/similar` 相似图与近似重复发现）、1-Click Hover Copy 与 `⌘K` 命令面板。 |
+| **专业双栏灯箱、360° 与 AI/OCR** | 恒暗原生 `<dialog>` 舞台、放大自动切原图、双指缩放、全局胶片条、实时 Canvas RGB 直方图与主色板、可折叠 `340px` Split Inspector、AI 描述/OCR 卡片、**自定义视频封面帧**（`POST /api/images/:id/video-poster`）及 360° 全景查看器。 |
+| **Canvas 编辑器、文件夹相册与 PWA** | 零依赖原生 Canvas 图像编辑器（裁剪比例、旋转/翻转、马赛克打码、遮挡框/箭头高亮、撤销/重做，支持上传前与灯箱「编辑副本」）、WebP 派生图（`.th.webp`/`.md.webp`）、客户端压缩、HEIC 支持、**递归文件夹拖拽 → 自动创建嵌套相册**、**PWA + Web Share Target** 与 `/api/1/upload`。 |
+| **写作工具配置、CLI 与 9 工具 MCP** | `/api-v1` 一键生成 **PicGo / PicList、Typora、Obsidian、uPic、Raycast、ShareX** 配置；提供 **零第三方依赖 Node.js 22 CLI 与 9 工具 STDIO MCP Server**（`integrations/mcp-cli/`）。 |
+| **收藏、智能相册与手动排序** | 私人收藏夹（`POST /api/images/:id/favorite`、`favorite:1`）、动态鉴权 **智能相册**（`/smart-albums`）与持久化 **相册手动拖拽排序**（`PATCH /api/albums/:id/order`、`default_sort='manual'`）。 |
 
 ### 2. 生命周期治理、外链分享与站点管理
 | 能力 | 说明 |
 | :--- | :--- |
-| **回收站与流式 ZIP 导出** | 软删除 **回收站**（`/trash`，默认保留 30 天，支持单图/批量还原、彻底清理与 `bin/media-expiry.php` 自动过期 purge）及逐项鉴权的 **流式 ZIP 打包下载**（`POST /api/export/zip`）。 |
-| **可撤销多链分享（`/s/:token`）** | 单图与相册支持多条独立分享链接：自定义标签、独立密码、到期时间、`allow_download` 下载控制、浏览计数、随时撤销/恢复，以及零侧栏访客展陈视图。 |
-| **存储配额、重复治理与审计日志** | 单用户与全站默认存储配额、个人 `/settings/storage` 与全站 `/manage/storage` 存储分析、同账号 SHA-256 安全合并去重（保留关联引用），以及防篡改 `audit_logs` 审计日志（`/manage/audit`）。 |
-| **认证、Scoped API Token 与 2FA** | Argon2id、加密邮件队列、GitHub OAuth、TOTP 2FA 与恢复码、支持细粒度权限范围（`upload` / `read` / `manage`）、相册限定与有效期的 **Scoped API Tokens**。 |
-| **异步 Webhook 与风控管理** | `/manage/webhooks` 支持 **飞书、Telegram、Discord 与标准 HMAC-SHA256** 签名推送（AES-256-GCM 加密存储 + SSRF 防护 + `bin/webhook-deliver.php` 退避重试）；审核快捷键、CIDR/限流、人机验证、自定义页面、水印与同意屏。 |
+| **回收站与流式 ZIP 导出** | 软删除 **回收站**（`/trash`，默认保留 30 天，支持还原、彻底清理与 `bin/media-expiry.php` 自动过期 purge）、逐项鉴权 **流式 ZIP 导出**（`POST /api/export/zip` 与访客 `POST /api/s/:token/zip`）及批量标签/分类/敏感/AI 操作。 |
+| **可撤销多链分享（`/s/:token`）** | 单图与相册多条独立分享链接：标签、密码、有效期、`allow_download=0` 原图拦截加固、相册 ZIP 下载、访问计数、一键撤销/恢复及零侧栏访客展陈视图。 |
+| **存储配额、去重与审计日志** | 单用户与全站默认配额、`/settings/storage` 与 `/manage/storage` 分析、本人自助去重（`POST /api/account/storage/dedupe`）与管理员合并、近似重复检测及 `audit_logs` 审计日志（`/manage/audit`）。 |
+| **认证、Scoped API Token 与 2FA** | Argon2id、加密邮件队列、GitHub OAuth、TOTP 2FA 与恢复码、细粒度权限范围（`upload` / `read` / `manage`）、相册限定与有效期令牌。 |
+| **异步 Webhook、可选 AI/OCR 与风控** | `/manage/webhooks` + `bin/webhook-deliver.php`（飞书、Telegram、Discord、HMAC-SHA256）；**默认关闭** AI 识图/OCR（`bin/ai-worker.php`）；审核队列、CIDR/限流、人机验证、自定义页面、水印与同意屏。 |
 
-### 3. 私有对象存储与分发
+### 3. 私有对象存储、断点迁移与 Takeout 便携性
 | 能力 | 说明 |
 | :--- | :--- |
-| **本地、S3 兼容与阿里云 OSS** | 绑定位置指纹的存储 profile、持久化删除重试队列，对象存储直连禁用代理。 |
-| **ACL 鉴权签名跳转** | Bucket 始终保持私有；`/media/:id/:variant` 经权限校验后签发短时 `GET`/`HEAD` 跳转链接（支持 `inline` 预览与 `attachment` 安全文件名下载），支持 `APP_MEDIA_ORIGINS` 绑定自定义读取域名。 |
-| **响应式 WebP 预览** | 列表按实际渲染宽度与 DPR 自动请求 `320 / 480 / 768 / 1024` WebP Q85 预览图，原图字节与下载 SHA-256 始终保持不变。 |
+| **本地、S3/R2/MinIO 与阿里云 OSS** | 绑定位置指纹的存储 profile、持久化删除重试队列，对象存储直连禁用代理。 |
+| **ACL 鉴权签名跳转与 `ETag`** | Bucket 始终私有；`/media/:id/:variant` 鉴权后签发短时 `GET`/`HEAD` 跳转（同时支持 **S3 SigV4** 与 **OSS V4**）或附带 `ETag`/`304 Not Modified` 受控代理。 |
+| **可断点迁移与无锁定 Takeout** | `bin/storage-migrate.php` 支持在任意两个独立存储 profile 间断点续传迁移（SHA-256 校验、提交后再入队 `storage_cleanup`）；`bin/export-archive.php` 与 `bin/import-archive.php` 支持无锁定 JSON 清单 + 校验原图导出与幂等导入（`pagenest-takeout-v1`）。 |
 
 ---
 

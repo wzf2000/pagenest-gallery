@@ -401,8 +401,21 @@ async function runPureUnitTests() {
       { cwd: root },
     );
     assert.ok(helpRes.stdout.includes('PageNest Gallery CLI'));
-    assert.ok(helpRes.stdout.includes('share create'));
+    for (const cmdText of ['get <id>', 'update <id>', 'delete <id>', 'albums create', 'share create', 'ai analyze']) {
+      assert.ok(helpRes.stdout.includes(cmdText), `CLI help missing "${cmdText}"`);
+    }
 
+    const expectedTools = [
+      'upload_image',
+      'search_images',
+      'get_image',
+      'update_image',
+      'delete_image',
+      'list_albums',
+      'create_album',
+      'create_share_link',
+      'trigger_ai_analyze',
+    ];
     for (const framing of ['ndjson', 'content-length']) {
       const mcpUnit = await runMcpSession({}, [
         { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
@@ -412,13 +425,14 @@ async function runPureUnitTests() {
       ], { framing });
       assert.equal(mcpUnit.responses.length, 3);
       assert.equal(mcpUnit.responses[0].result.serverInfo.name, 'pagenest-gallery-mcp');
+      assert.equal(mcpUnit.responses[0].result.serverInfo.version, '3.4.0');
       assert.deepEqual(mcpUnit.responses[1].result, {});
       assert.deepEqual(
         mcpUnit.responses[2].result.tools.map((t) => t.name),
-        ['upload_image', 'search_images', 'list_albums', 'create_share_link'],
+        expectedTools,
       );
     }
-    pass('Zero-dep CLI config precedence & MCP STDIO handshake/tools-list (NDJSON + Content-Length)');
+    pass('Zero-dep CLI config precedence & 9-tool MCP STDIO handshake/tools-list (NDJSON + Content-Length)');
   } finally {
     await rm(unitScratch, { recursive: true, force: true });
   }
@@ -613,11 +627,110 @@ async function runLiveServerTests() {
     assert.ok(shareJson.share.url.includes('/s/'));
     assert.equal(shareJson.share.allow_download, false);
     assert.equal(shareJson.share.has_password, true);
-    pass('Zero-dep CLI (pagenest-cli.mjs) config precedence + upload/search/albums/share E2E');
+    const cliAlbumCreate = await execFileAsync(
+      process.execPath,
+      [
+        join(root, 'integrations/mcp-cli/pagenest-cli.mjs'),
+        'albums', 'create', 'CLI Nested Album',
+        '--url', base,
+        '--token', token,
+        '--description', 'Created via CLI',
+        '--visibility', 'public',
+        '--parent', albumId,
+        '--sort', 'manual',
+        '--json',
+      ],
+      { cwd: root },
+    );
+    const cliCreatedAlb = JSON.parse(cliAlbumCreate.stdout);
+    assert.equal(cliCreatedAlb.ok, true);
+    assert.equal(cliCreatedAlb.album.parent_id, albumId);
+    assert.equal(cliCreatedAlb.album.default_sort, 'manual');
 
-    // 6. MCP Server E2E (NDJSON framing across initialize, ping, tools/list, and all 4 tools/call)
+    const cliGet = await execFileAsync(
+      process.execPath,
+      [join(root, 'integrations/mcp-cli/pagenest-cli.mjs'), 'get', cliImage.id, '--url', base, '--token', token, '--json'],
+      { cwd: root },
+    );
+    const getJson = JSON.parse(cliGet.stdout);
+    assert.equal(getJson.ok, true);
+    assert.equal(getJson.image.id, cliImage.id);
+    assert.ok(Array.isArray(getJson.image.palette));
+
+    const cliUpdate = await execFileAsync(
+      process.execPath,
+      [
+        join(root, 'integrations/mcp-cli/pagenest-cli.mjs'),
+        'update', cliImage.id,
+        '--url', base,
+        '--token', token,
+        '--title', 'CLI Updated Shot',
+        '--description', 'Updated via Wave D CLI',
+        '--tags', 'cli,waved',
+        '--favorite', 'true',
+        '--json',
+      ],
+      { cwd: root },
+    );
+    const updateJson = JSON.parse(cliUpdate.stdout);
+    assert.equal(updateJson.ok, true);
+    assert.equal(updateJson.image.title, 'CLI Updated Shot');
+    assert.equal(updateJson.image.is_favorite, true);
+    assert.ok(updateJson.image.tags.some((t) => t.name === 'cli'));
+
+    const cliAi = await execFileAsync(
+      process.execPath,
+      [join(root, 'integrations/mcp-cli/pagenest-cli.mjs'), 'ai', 'analyze', cliImage.id, '--url', base, '--token', token, '--json'],
+      { cwd: root },
+    );
+    const aiJson = JSON.parse(cliAi.stdout);
+    assert.equal(aiJson.enabled, false);
+    assert.equal(aiJson.queued, false);
+    assert.match(aiJson.message, /ai_tagging/i);
+
+    const cliDeleteSoft = await execFileAsync(
+      process.execPath,
+      [join(root, 'integrations/mcp-cli/pagenest-cli.mjs'), 'delete', cliImage.id, '--url', base, '--token', token, '--json'],
+      { cwd: root },
+    );
+    const delSoftJson = JSON.parse(cliDeleteSoft.stdout);
+    assert.equal(delSoftJson.ok, true);
+    assert.equal(delSoftJson.trashed, true);
+    const cliTrashCheck = await client.request('GET', '/api/trash');
+    assert.equal(cliTrashCheck.status, 200);
+    assert.ok(cliTrashCheck.json.items.some((item) => item.id === cliImage.id));
+
+    const permUpload = await execFileAsync(
+      process.execPath,
+      [join(root, 'integrations/mcp-cli/pagenest-cli.mjs'), 'upload', samplePngPath, '--url', base, '--token', token, '--title', 'CLI Perm Delete', '--format', 'json'],
+      { cwd: root },
+    );
+    const permId = JSON.parse(permUpload.stdout).items[0].id;
+    const cliDeletePerm = await execFileAsync(
+      process.execPath,
+      [join(root, 'integrations/mcp-cli/pagenest-cli.mjs'), 'delete', permId, '--url', base, '--token', token, '--permanent', '--json'],
+      { cwd: root },
+    );
+    const delPermJson = JSON.parse(cliDeletePerm.stdout);
+    assert.equal(delPermJson.ok, true);
+    assert.equal(delPermJson.trashed, false);
+    assert.equal(delPermJson.permanent, true);
+    pass('Zero-dep CLI (pagenest-cli.mjs) config precedence + full lifecycle subcommands E2E');
+
+    // 6. MCP Server E2E (NDJSON framing across initialize, ping, tools/list, and ALL 9 lifecycle tools)
     const mcpEnv = { PAGENEST_URL: base, PAGENEST_TOKEN: token };
-    const ndjsonSession = await runMcpSession(mcpEnv, [
+    const expectedTools = [
+      'upload_image',
+      'search_images',
+      'get_image',
+      'update_image',
+      'delete_image',
+      'list_albums',
+      'create_album',
+      'create_share_link',
+      'trigger_ai_analyze',
+    ];
+    const stage1 = await runMcpSession(mcpEnv, [
       { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'ci-test', version: '1.0' } } },
       { jsonrpc: '2.0', method: 'notifications/initialized' },
       { jsonrpc: '2.0', id: 2, method: 'ping' },
@@ -627,59 +740,95 @@ async function runLiveServerTests() {
         id: 4,
         method: 'tools/call',
         params: {
-          name: 'upload_image',
-          arguments: { file_path: samplePngPath, title: 'MCP Uploaded Frame', album_id: albumId, visibility: 'public' },
+          name: 'create_album',
+          arguments: { title: 'MCP Lifecycle Album', description: 'Created by MCP', visibility: 'public', default_sort: 'manual' },
         },
       },
+    ], { framing: 'ndjson' });
+
+    const s1 = new Map(stage1.responses.map((r) => [r.id, r]));
+    assert.equal(s1.get(1)?.result?.serverInfo?.name, 'pagenest-gallery-mcp');
+    assert.equal(s1.get(1)?.result?.serverInfo?.version, '3.4.0');
+    assert.deepEqual(s1.get(2)?.result, {});
+    const toolNames = (s1.get(3)?.result?.tools || []).map((t) => t.name);
+    assert.deepEqual(toolNames, expectedTools);
+    const mcpCreateAlbumRes = s1.get(4)?.result;
+    assert.equal(mcpCreateAlbumRes?.isError, false);
+    const mcpAlbumId = mcpCreateAlbumRes?.structuredContent?.id;
+    assert.ok(mcpAlbumId && /^[a-f0-9]{20}$/.test(mcpAlbumId));
+
+    const stage2 = await runMcpSession(mcpEnv, [
       {
         jsonrpc: '2.0',
         id: 5,
         method: 'tools/call',
         params: {
-          name: 'search_images',
-          arguments: { query: 'MCP Uploaded Frame', scope: 'mine', limit: 10 },
+          name: 'upload_image',
+          arguments: { file_path: samplePngPath, title: 'MCP Uploaded Frame', album_id: mcpAlbumId, visibility: 'public' },
         },
       },
-      {
-        jsonrpc: '2.0',
-        id: 6,
-        method: 'tools/call',
-        params: {
-          name: 'list_albums',
-          arguments: { scope: 'mine' },
-        },
-      },
+    ], { framing: 'ndjson' });
+    const mcpUploadRes = stage2.responses[0]?.result;
+    assert.equal(mcpUploadRes?.isError, false);
+    const mcpImg = mcpUploadRes?.structuredContent;
+    assert.ok(mcpImg?.id && mcpImg?.url && mcpImg?.markdown && mcpImg?.viewer_url);
+    assert.equal(mcpImg.album_id, mcpAlbumId);
+
+    const stage3 = await runMcpSession(mcpEnv, [
+      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'get_image', arguments: { id: mcpImg.id } } },
       {
         jsonrpc: '2.0',
         id: 7,
         method: 'tools/call',
         params: {
-          name: 'create_share_link',
-          arguments: { target_type: 'album', target_id: albumId, label: 'MCP Album Share', allow_download: false, expires_in: '7d' },
+          name: 'update_image',
+          arguments: { id: mcpImg.id, title: 'MCP Updated Frame', description: 'Edited by MCP', tags: ['mcp', 'waved'], favorite: true },
         },
       },
+      {
+        jsonrpc: '2.0',
+        id: 8,
+        method: 'tools/call',
+        params: {
+          name: 'search_images',
+          arguments: { query: 'MCP Updated Frame favorite:1', scope: 'mine', limit: 10 },
+        },
+      },
+      { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'list_albums', arguments: { scope: 'mine' } } },
+      {
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: {
+          name: 'create_share_link',
+          arguments: { target_type: 'album', target_id: mcpAlbumId, label: 'MCP Album Share', allow_download: false, expires_in: '7d' },
+        },
+      },
+      { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'trigger_ai_analyze', arguments: { image_id: mcpImg.id } } },
+      { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'delete_image', arguments: { id: mcpImg.id } } },
     ], { framing: 'ndjson' });
 
-    const byId = new Map(ndjsonSession.responses.map((r) => [r.id, r]));
-    assert.equal(byId.get(1)?.result?.serverInfo?.name, 'pagenest-gallery-mcp');
-    assert.deepEqual(byId.get(2)?.result, {});
-    const toolNames = (byId.get(3)?.result?.tools || []).map((t) => t.name);
-    assert.deepEqual(toolNames, ['upload_image', 'search_images', 'list_albums', 'create_share_link']);
+    const s3 = new Map(stage3.responses.map((r) => [r.id, r]));
+    const mcpGetRes = s3.get(6)?.result;
+    assert.equal(mcpGetRes?.isError, false);
+    assert.equal(mcpGetRes?.structuredContent?.id, mcpImg.id);
+    assert.ok(Array.isArray(mcpGetRes?.structuredContent?.palette));
 
-    const mcpUploadRes = byId.get(4)?.result;
-    assert.equal(mcpUploadRes?.isError, false);
-    const mcpImg = mcpUploadRes?.structuredContent;
-    assert.ok(mcpImg?.id && mcpImg?.url && mcpImg?.markdown && mcpImg?.viewer_url);
+    const mcpUpdateRes = s3.get(7)?.result;
+    assert.equal(mcpUpdateRes?.isError, false);
+    assert.equal(mcpUpdateRes?.structuredContent?.title, 'MCP Updated Frame');
+    assert.equal(mcpUpdateRes?.structuredContent?.is_favorite, true);
+    assert.ok(mcpUpdateRes?.structuredContent?.tags?.some((t) => t.name === 'mcp'));
 
-    const mcpSearchRes = byId.get(5)?.result;
+    const mcpSearchRes = s3.get(8)?.result;
     assert.equal(mcpSearchRes?.isError, false);
     assert.ok(mcpSearchRes?.structuredContent?.items?.some((item) => item.id === mcpImg.id));
 
-    const mcpAlbumsRes = byId.get(6)?.result;
+    const mcpAlbumsRes = s3.get(9)?.result;
     assert.equal(mcpAlbumsRes?.isError, false);
-    assert.ok(mcpAlbumsRes?.structuredContent?.items?.some((alb) => alb.id === albumId));
+    assert.ok(mcpAlbumsRes?.structuredContent?.items?.some((alb) => alb.id === mcpAlbumId));
 
-    const mcpShareRes = byId.get(7)?.result;
+    const mcpShareRes = s3.get(10)?.result;
     assert.equal(mcpShareRes?.isError, false);
     const mcpShare = mcpShareRes?.structuredContent;
     assert.ok(mcpShare?.token && mcpShare?.url?.includes('/s/'));
@@ -688,19 +837,33 @@ async function runLiveServerTests() {
     const sharePayload = await shareCheck.json();
     assert.equal(sharePayload.locked, false);
     assert.equal(sharePayload.share?.allow_download, false);
-    pass('Zero-dep MCP Server STDIO NDJSON E2E (initialize, ping, tools/list, all 4 tools/call)');
+
+    const mcpAiRes = s3.get(11)?.result;
+    assert.equal(mcpAiRes?.isError, false);
+    assert.equal(mcpAiRes?.structuredContent?.enabled, false);
+    assert.equal(mcpAiRes?.structuredContent?.queued, false);
+    assert.match(mcpAiRes?.structuredContent?.message || '', /ai_tagging/i);
+
+    const mcpDeleteRes = s3.get(12)?.result;
+    assert.equal(mcpDeleteRes?.isError, false);
+    assert.equal(mcpDeleteRes?.structuredContent?.trashed, true);
+    const trashCheck = await client.request('GET', '/api/trash');
+    assert.ok(trashCheck.json.items.some((item) => item.id === mcpImg.id));
+    const goneCheck = await client.request('GET', `/api/images/${mcpImg.id}`);
+    assert.equal(goneCheck.status, 404);
+    pass('Zero-dep MCP Server STDIO NDJSON E2E (initialize, ping, tools/list, all 9 lifecycle tools)');
 
     // 7. MCP Server Content-Length framing verification
     const clSession = await runMcpSession(mcpEnv, [
-      { jsonrpc: '2.0', id: 10, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
-      { jsonrpc: '2.0', id: 11, method: 'ping' },
-      { jsonrpc: '2.0', id: 12, method: 'tools/list' },
+      { jsonrpc: '2.0', id: 20, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
+      { jsonrpc: '2.0', id: 21, method: 'ping' },
+      { jsonrpc: '2.0', id: 22, method: 'tools/list' },
     ], { framing: 'content-length' });
     assert.equal(clSession.responses.length, 3);
-    assert.equal(clSession.responses[0].id, 10);
+    assert.equal(clSession.responses[0].id, 20);
     assert.deepEqual(clSession.responses[1].result, {});
-    assert.equal(clSession.responses[2].result.tools.length, 4);
-    pass('Zero-dep MCP Server Content-Length framing E2E');
+    assert.equal(clSession.responses[2].result.tools.length, 9);
+    pass('Zero-dep MCP Server Content-Length framing E2E (9 tools)');
   } catch (error) {
     if (serverLog) console.error('PHP_SERVER_LOG:\n', serverLog.slice(-2000));
     throw error;

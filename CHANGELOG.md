@@ -2,6 +2,58 @@
 
 All notable changes to **PageNest Gallery** are documented in this file.
 
+## [3.4.0] - 2026-12-19 (Wave D — `schema 9`, Zero DDL Changes)
+
+### Storage Migration, Portable Takeout & 9-Tool MCP Ecosystem
+- **Resumable Cross-Profile Storage Migration CLI (`bin/storage-migrate.php`)**:
+  - Safely migrates images (all variants + `retained_media_assets`) between any two distinct configured storage profiles (`local ↔ oss ↔ s3/r2`) without mutating existing profile definitions in place.
+  - Defaults to read-only `--dry-run`, supports `--batch=1..500`, optional `--image=<20hex>`, `--verify-sha256` (strict SHA-256 & byte-count verification), private ACL verification on remote uploads via `ObjectClient::put()`, atomic per-image `BEGIN IMMEDIATE` updates, and post-commit-only `--delete-source` queueing to `storage_cleanup` (extended `StorageManager::enqueueKeyIfUnreferenced()` with `assetKind` and legacy empty local profile protection).
+- **Zero-Lock-In Portable Takeout CLI (`bin/export-archive.php`, `bin/import-archive.php`)**:
+  - Exports `format: "pagenest-takeout-v1"` `manifest.json` (`0600`) and verified original media under `<out>/media/` (`0700`/`0600`) while strictly stripping secrets (`password_hash`, emails, TOTP, API keys, delete hashes, and internal storage keys/paths).
+  - Imports idempotently into an existing target account with strict containment/symlink/SHA-256 pre-validation, topological nested-album creation (`default_sort`), tags/categories/smart albums, `is_favorite`/`album_position`/`ai_caption`/`ocr_text`/visual index restoration, and immediate `SearchIndex::syncImage()` FTS5 sync.
+- **Expanded Zero-Dependency Node.js 22 CLI & 9-Tool MCP Server (`integrations/mcp-cli/`)**:
+  - Expanded `pagenest-mcp.mjs` (`v3.4.0`, zero npm deps, NDJSON + `Content-Length` dual framing) from 4 to 9 full-lifecycle tools: `upload_image`, `search_images` (documenting `color:`, `favorite:`, `camera:`, `mime:`, `panorama:`, `album:`, etc.), `get_image`, `update_image` (including boolean `favorite`), `delete_image` (soft-delete or `permanent: true`), `list_albums`, `create_album`, `create_share_link`, and `trigger_ai_analyze` (returning clear `enabled: false` notice when `ai_tagging` is off).
+  - Added CLI subcommands `get`, `update`, `delete`, `albums create`, and `ai analyze`.
+- **Tests & Documentation Sync**:
+  - Added `tests/v34-storage-takeout.py` (registered in `scripts/run-ci-tests.sh`) covering resumable storage migration and Takeout round-trip + tamper rejection.
+  - Extended `tests/v3-creator-mcp.mjs` to verify all 9 MCP tools and all new CLI subcommands end-to-end.
+  - Updated `AGENTS.md`, `README.md`, `README_zh-CN.md`, `docs/API-CONTRACT.md`, `docs/DEPLOYMENT.md`, `docs/RELEASE-v3.0.0.md`, and `integrations/mcp-cli/README.md` to `schema 9`.
+
+## [3.3.0] - 2026-12-18 (Wave C — `schema 9`)
+
+### Visual Intelligence, Favorites, Smart Albums & Manual Album Ordering
+- **Additive `schema 9` Migration (`schema/009-v33/*.sql`, `src/Schema9.php`, `bin/migrate.php`)**:
+  - Supports clean `schema 7 → 8 → 9` and `schema 8 → 9` verified backups and transactional upgrades adding `dhash`, `dhash_b0..b3`, `dominant_color`, `color_hue`, `palette_json`, `is_favorite`, `album_position`, `albums.default_sort`, and `smart_albums` (`smart_albums => true` feature switch).
+- **Pure PHP GD Perceptual dHash & Dominant Color Search (`src/VisualIndex.php`, `bin/backfill-visual-index.php`)**:
+  - Computes 64-bit dHash (4×16-bit LSH buckets) and 5-color palette on upload + bounded CLI backfill (`--dry-run` / `--execute`).
+  - Added `color:` search operator (named colors + `#RRGGBB`), `GET /api/images/:id/similar`, `GET /api/account/storage/near-duplicates`, and `GET /api/manage/storage/near-duplicates`.
+- **Favorites, Dynamic Smart Albums & Manual Ordering**:
+  - Added `POST /api/images/:id/favorite`, `favorite:1` search operator, and `GET /api/images?scope=mine&favorite=1` (strictly private to owners).
+  - Added `GET/POST/PATCH/DELETE /api/smart-albums` evaluating `SearchQuery` + `VisibleImages::predicate()` dynamically on every read.
+  - Added `PATCH /api/albums/:id/order` and `albums.default_sort` (`recent`/`oldest`/`captured`/`title`/`manual`).
+
+## [3.2.0] - 2026-12-15 (Wave B — `schema 8`)
+
+### Creator Canvas Editor, Video Poster Frame Picker & Recursive Folder Upload
+- **Zero-Dep Native Canvas Image Editor (`public/assets/ui/image-editor.js`)**:
+  - Crop presets (`自由`, `1:1`, `4:3`, `16:9`, `3:2`, `9:16`), rotate/flip, mosaic/pixelate brush, solid redaction box, arrow/highlight rectangle, and Undo/Redo integrated in both pre-upload queue and Lightbox "Edit Copy".
+- **Video Custom Poster Frame Picker (`POST /api/images/:id/video-poster`)**:
+  - Extracts exact frames via bounded `VideoService` (`prlimit`, no shell) and regenerates WebP/PNG derivatives.
+- **Recursive Folder Upload → Nested Albums**:
+  - Added directory drag-and-drop (`webkitGetAsEntry()`) and `webkitdirectory` folder picker creating bounded nested albums mirroring folder structure.
+
+## [3.1.0] - 2026-12-13 (Wave A — `schema 8`)
+
+### Core Performance, Security Hardening & Pro Lightbox UX
+- **WebP Derivatives & Backfill (`bin/rebuild-derivatives.php`)**:
+  - Generates `.th.webp` (320px, q=82) and `.md.webp` (1280px, q=85) on upload when GD WebP is available, with bounded legacy PNG→WebP conversion CLI.
+- **S3/R2/MinIO SigV4 Presigned Redirects & Conditional `ETag`/`304`**:
+  - Added AWS SigV4 query-string presigning in `ObjectClient::presignedUrl()` and `ETag` / `If-None-Match` (`304 Not Modified`) handling in `MediaModule`.
+- **Share Hardening, Pro Lightbox & Batch Power Tools**:
+  - Blocked `original` downloads on image shares when `allow_download=0`; added `POST /api/s/:token/zip` for unlocked album shares.
+  - Added Lightbox original-resolution swap on zoom, pinch-to-zoom, universal filmstrip, Canvas RGB Histogram + 5-color swatches, and expanded keyboard shortcuts.
+  - Extended `POST /api/images/bulk` (`add_tags`, `remove_tags`, `replace_tags`, `category`, `sensitive`, `ai_analyze`), added `sort=captured`, unified FTS5 in `GET /api/images?q=`, and added `POST /api/account/storage/dedupe`.
+
 ## [3.0.0] - 2026-12-11
 
 ### Phase 1 — `schema 8` Foundation, Recycle Bin, Quotas & Audit Governance

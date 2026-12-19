@@ -247,12 +247,16 @@ final class StorageManager
     }
 
     /** Enqueue a superseded object key only if no other image row references it. */
-    public function enqueueKeyIfUnreferenced(string $excludeImageId, string $profileId, string $fingerprint, string $key): bool
+    public function enqueueKeyIfUnreferenced(string $excludeImageId, string $profileId, string $fingerprint, string $key, string $assetKind = 'media'): bool
     {
-        if ($this->isImageObjectReferencedElsewhere($excludeImageId, $profileId, $fingerprint, $key)) {
+        if ($assetKind === 'media') {
+            if ($this->isImageObjectReferencedElsewhere($excludeImageId, $profileId, $fingerprint, $key)) {
+                return false;
+            }
+        } elseif ($this->isRetainedObjectReferencedElsewhere($excludeImageId, $profileId, $fingerprint, $key)) {
             return false;
         }
-        $this->enqueue($profileId, $fingerprint, $key);
+        $this->enqueue($profileId, $fingerprint, $key, $assetKind);
         return true;
     }
 
@@ -297,19 +301,19 @@ final class StorageManager
     private function isImageObjectReferencedElsewhere(string $excludeImageId, string $profileId, string $fingerprint, string $key): bool
     {
         $stmt = $this->app->db->prepare(
-            'SELECT 1 FROM images WHERE id <> ? AND storage_profile = ? AND storage_fingerprint = ?'
+            "SELECT 1 FROM images WHERE id <> ? AND (storage_profile = ? OR (? = 'local' AND storage_profile = '')) AND storage_fingerprint = ?"
             . ' AND (original_path = ? OR thumb_path = ? OR medium_path = ?) LIMIT 1'
         );
-        $stmt->execute([$excludeImageId, $profileId, $fingerprint, $key, $key, $key]);
+        $stmt->execute([$excludeImageId, $profileId, $profileId, $fingerprint, $key, $key, $key]);
         return (bool) $stmt->fetchColumn();
     }
 
     private function isRetainedObjectReferencedElsewhere(string $excludeImageId, string $profileId, string $fingerprint, string $key): bool
     {
         $stmt = $this->app->db->prepare(
-            'SELECT 1 FROM retained_media_assets WHERE image_id <> ? AND storage_profile = ? AND fingerprint = ? AND object_key = ? LIMIT 1'
+            "SELECT 1 FROM retained_media_assets WHERE image_id <> ? AND (storage_profile = ? OR (? = 'local' AND storage_profile = '')) AND fingerprint = ? AND object_key = ? LIMIT 1"
         );
-        $stmt->execute([$excludeImageId, $profileId, $fingerprint, $key]);
+        $stmt->execute([$excludeImageId, $profileId, $profileId, $fingerprint, $key]);
         return (bool) $stmt->fetchColumn();
     }
 
