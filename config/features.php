@@ -39,4 +39,6 @@ return [
     'embed_widgets' => true,
     // v3.6.0 feature switches
     'photo_map' => true,
+    // v3.7.0 feature switches
+    'rss_feeds' => true,
 ];

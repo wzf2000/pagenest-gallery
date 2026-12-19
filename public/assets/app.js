@@ -54,7 +54,7 @@ const dateText = (value) => {
   return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleDateString('zh-CN');
 };
 const privacyName = { public: '公开', unlisted: '仅链接可见', private: '私密' };
-const featureNames = { chunked_uploads: '断点续传', video_uploads: '视频上传', remote_uploads: '网址上传', oembed: 'oEmbed 分享', github_login: 'GitHub 登录', two_factor: '双重验证', profile_media: '头像与封面', tags: '标签', categories: '分类', management: '内容管理', moderation: '上传审核', watermarks: '图片水印', upload_limits: '上传限流', ip_bans: 'IP 封禁', custom_pages: '自定义页面', accounts: '账号与登录', uploads: '图片上传', guest_uploads: '访客上传', albums: '相册管理', search: '图片搜索', api_v1: '上传 API v1', api_keys: 'API 密钥', trash: '回收站', zip_export: 'ZIP 批量导出', timeline: '时间线浏览', share_links: '独立分享链接', webhooks: 'Webhook 事件通知', ai_tagging: 'AI 识图与 OCR', heic_server_transcode: 'HEIC 服务端转码', photo_map: '私密足迹地图' };
+const featureNames = { chunked_uploads: '断点续传', video_uploads: '视频上传', remote_uploads: '网址上传', oembed: 'oEmbed 分享', github_login: 'GitHub 登录', two_factor: '双重验证', profile_media: '头像与封面', tags: '标签', categories: '分类', management: '内容管理', moderation: '上传审核', watermarks: '图片水印', upload_limits: '上传限流', ip_bans: 'IP 封禁', custom_pages: '自定义页面', accounts: '账号与登录', uploads: '图片上传', guest_uploads: '访客上传', albums: '相册管理', search: '图片搜索', api_v1: '上传 API v1', api_keys: 'API 密钥', trash: '回收站', zip_export: 'ZIP 批量导出', timeline: '时间线浏览', share_links: '独立分享链接', webhooks: 'Webhook 事件通知', ai_tagging: 'AI 识图与 OCR', heic_server_transcode: 'HEIC 服务端转码', photo_map: '私密足迹地图', rss_feeds: 'RSS / Atom 订阅源' };
 const featureDescriptions = {
   chunked_uploads: '登录后大文件分片上传，失败后可继续传输', video_uploads: '上传本机 MP4、MOV、WebM 视频并生成预览', remote_uploads: '通过公开图片网址上传并整理到图库', oembed: '公开图片的标准嵌入信息', github_login: '通过 GitHub 授权登录或关联已有账户', two_factor: '身份验证器动态码与一次性恢复码', profile_media: '个人头像和封面的安全上传', tags: '添加标签并按标签浏览图片', categories: '分类管理与分类图库', management: '管理员及内容管理者的管理入口', moderation: '可配置上传后先审核再公开', watermarks: '上传图片的可选水印处理', upload_limits: '可配置上传频率限制', ip_bans: '按来源 IP 设置访问限制', custom_pages: '发布帮助或说明页面',
   accounts: '注册、登录与个人内容管理', uploads: '原图、缩略图与中等尺寸预览',
@@ -69,6 +69,7 @@ const featureDescriptions = {
   ai_tagging: '可选后台异步生成图片描述、智能标签与截图 OCR 文字',
   heic_server_transcode: '可选通过受控固定路径工具将 HEIC/HEIF 自动转码为 JPEG/WebP',
   photo_map: '仅所有者可见的离线矢量世界足迹地图，默认不保存拍摄位置',
+  rss_feeds: '公开站点与公开用户主页的 Atom 1.0 订阅源（默认开启，私密站点自动隐藏）',
 };
 
 function storedTheme() {
@@ -208,6 +209,7 @@ function svgIcon(name) {
     search: ['M21 21l-5-5', 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0'],
     lock: ['M7 11V7a5 5 0 0 1 10 0v4', 'M5 11h14v10H5z'],
     star: ['m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2Z'],
+    rss: ['M4 11a9 9 0 0 1 9 9', 'M4 4a16 16 0 0 1 16 16', 'M5 19a1 1 0 1 0 0.01 0'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [key, value] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(key, value);
@@ -1410,11 +1412,23 @@ async function renderUserPage(username, albums, version) {
     const submit = el('button', 'button ghost small', '搜索'); submit.type = 'submit'; search.append(input, submit);
     search.addEventListener('submit', (event) => { event.preventDefault(); navigate(listingURL({ q: input.value.trim(), page: 1 }, profilePath(user.username))); }); aside.append(search);
   }
+  const actions = el('div', 'profile-actions');
   if (user.owned) {
-    const actions = el('div', 'profile-actions'); actions.append(routeLink('编辑资料', '/settings/profile', 'button secondary small'));
+    actions.append(routeLink('编辑资料', '/settings/profile', 'button secondary small'));
     if (state.features.albums) actions.append(makeButton('创建相册', 'secondary small', () => openAlbumForm()));
-    aside.append(actions);
   }
+  if (state.features.rss_feeds && !state.site?.private && typeof user.feed_url === 'string' && /^\/user\/[A-Za-z0-9_%-]+\/feed\.xml$/.test(user.feed_url)) {
+    const rssLink = el('a', 'button secondary small pg-rss-link');
+    rssLink.id = 'profile-rss-link';
+    rssLink.href = user.feed_url;
+    rssLink.target = '_blank';
+    rssLink.rel = 'noopener';
+    rssLink.setAttribute('aria-label', t('RSS 订阅'));
+    rssLink.title = t('RSS 订阅');
+    rssLink.append(svgIcon('rss'), el('span', '', t('RSS 订阅')));
+    actions.append(rssLink);
+  }
+  if (actions.childElementCount > 0) aside.append(actions);
   const coverUrl = safeProfileMedia(user.cover_url); if (coverUrl) { const cover = el('div', 'profile-cover'); const image = el('img'); image.src = coverUrl; image.alt = ''; cover.append(image); view.append(cover); }
   header.append(avatar, credentials, aside); view.append(header);
   if (albums) await renderAlbumsPage(version, false, user);
@@ -2009,7 +2023,19 @@ async function renderGallery(version, { mine = false, album = null, search = fal
     heading.append(heroInner);
     view.append(heading);
   }
-  const listing = listingBar(title, { mine, album, search: search || Boolean(taxonomy), profile }); view.append(listing.bar);
+  const listing = listingBar(title, { mine, album, search: search || Boolean(taxonomy), profile });
+  if (state.features.rss_feeds && !state.site?.private && !mine && !album && !profile && !taxonomy && !search && !isFavorites) {
+    const rssLink = el('a', 'button ghost small pg-rss-link');
+    rssLink.id = 'explore-rss-link';
+    rssLink.href = '/feed.xml';
+    rssLink.target = '_blank';
+    rssLink.rel = 'noopener';
+    rssLink.setAttribute('aria-label', t('RSS 订阅'));
+    rssLink.title = t('RSS 订阅');
+    rssLink.append(svgIcon('rss'), el('span', '', t('RSS 订阅')));
+    listing.tools.append(rssLink);
+  }
+  view.append(listing.bar);
   const content = el('div', 'content-width listing-content'); const grid = el('div', 'image-grid'); grid.id = 'listing-grid'; grid.dataset.view = state.listingView;
   const bulk = el('div', 'bulk-toolbar'); bulk.id = 'bulk-toolbar'; bulk.hidden = true;
   const reorderBar = el('div', 'album-reorder-bar'); reorderBar.id = 'album-reorder-bar'; reorderBar.hidden = true;
@@ -2267,6 +2293,19 @@ function renderBulkToolbar() {
     compareBtn.id = 'bulk-compare-btn';
     compareBtn.disabled = state.selected.size !== 2;
     toolbar.append(compareBtn);
+    const exportLinksBtn = makeButton(t('导出链接'), 'secondary small', async () => {
+      const picked = selected();
+      if (!picked.length) return;
+      try {
+        const { openBulkLinksDialog } = await import('./ui/bulk-export-links.js');
+        openBulkLinksDialog(uiContext(), { items: picked });
+      } catch (error) {
+        notify(error?.message || t('无法打开链接导出弹窗'), 'error');
+      }
+    });
+    exportLinksBtn.id = 'bulk-export-links-btn';
+    exportLinksBtn.dataset.requiresSelection = '';
+    toolbar.append(exportLinksBtn);
     toolbar.append(clear, exit);
   }
   const owned = state.galleryItems.filter(image => image.owned), all = $('#gallery-select-all', toolbar);

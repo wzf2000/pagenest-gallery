@@ -2,6 +2,46 @@
 
 All notable changes to **PageNest Gallery** are documented in this file.
 
+## [3.7.0] - 2026-12-20 (Wave G — `schema 10`, Zero DDL Changes)
+
+### Public RSS/Atom Discovery Feeds, Multi-Format Batch Link Exporter & Full `schema 10` Sync
+- **Public Atom 1.0 Feeds (`src/Modules/FeedModule.php`, `config/features.php` `'rss_feeds' => true`)**:
+  - Added `GET /feed.xml` (site-wide public latest feed, up to 50 items) and `GET /user/:username/feed.xml` (public user portfolio feed), reserving `feed.xml` in `SiteRoutes::RESERVED` and exposing additive `feed_url` on `GET /api/users/:username` when public.
+  - Strict privacy and security isolation: returns `403` when `rss_feeds` is disabled, `404` when `APP_SITE_PRIVATE=1` or target user is `profile_private=1` / `content_blocked=1` / `status <> 'active'`. Strictly session-independent SQL + ancestor album validation excludes private, unlisted, `sensitive=1`, soft-deleted, pending moderation, expired, and password-locked album media, and never selects or emits GPS/EXIF data.
+  - Valid UTF-8 Atom 1.0 XML (`Content-Type: application/atom+xml; charset=utf-8`) with `ENT_XML1` escaping, control-character stripping, `medium` preview `<link rel="enclosure">`, weak `ETag` + `If-None-Match` (`304 Not Modified`), and `Cache-Control: public, max-age=60`.
+  - Automatic HTML discovery `<link rel="alternate" type="application/atom+xml" href="/feed.xml">` injected strictly on public sites with `rss_feeds` enabled; added subtle `#explore-rss-link` and `#profile-rss-link` buttons (`target="_blank" rel="noopener"`).
+- **Multi-Format Batch Link Exporter (`public/assets/ui/bulk-export-links.js`)**:
+  - Added `#bulk-export-links-btn` to `#bulk-toolbar` (preserving all existing bulk copy/edit/ZIP/compare controls) opening accessible `<dialog id="bulk-links-dialog">`.
+  - Instant switching across 6 formats (`url`, `markdown`, `html` with safe attribute escaping & `loading="lazy"`, `bbcode`, pretty `json`, and RFC 4180 `csv`) and 4 URL variants (`original`, `medium`, `thumb`, `viewer`), with live readonly preview, item count badge, 1-click copy, and blob download (`pagenest-links.txt` / `.json` / `.csv`).
+- **Tests & Documentation Sync**:
+  - Added `tests/v37-rss-exporter.py` (registered in `scripts/run-ci-tests.sh`) and `tests/ux-v37-browser.mjs` (12th portable Playwright browser suite).
+  - Synced `AGENTS.md`, `CHANGELOG.md`, `README.md`, `README_zh-CN.md`, `docs/API-CONTRACT.md`, `docs/DEPLOYMENT.md`, and bilingual `docs/RELEASE-v3.0.0.md` to `schema 10`.
+
+## [3.6.0] - 2026-12-19 (Wave F — `schema 10`)
+
+### Privacy-First Opt-In GPS Footprints Map, EXIF Scrubber & Photography Gear Stats
+- **Additive `schema 10` Migration (`schema/010-v36/10-privacy-gps.sql`, `src/Schema10.php`, `bin/migrate.php`)**:
+  - Supports verified `VACUUM INTO` backups and transactional `schema 7/8/9 → 10` upgrades adding owner-only `images.gps_lat`, `images.gps_lng`, and `users.store_location` (default `0` / OFF), plus `images_user_gps` index and feature switch `photo_map => true`.
+- **Strict Opt-In TIFF GPS Parsing & Retroactive EXIF Scrubber (`src/ImageMetadata.php`, `src/Modules/MediaModule.php`)**:
+  - Pure PHP TIFF GPS IFD (`0x8825`, Little-Endian `II` & Big-Endian `MM`) parsing executes only when `store_location=true` and `exif_mode='preserve'`. Coordinates never enter `exif_json`, public `imageView()`, share links, `/embed/*`, or `/oembed`.
+  - Added `POST /api/images/:id/strip-exif` and bulk `strip_exif` action to losslessly scrub binary EXIF/GPS/IPTC/COM/trailing bytes from originals, protect shared `original_path` siblings, update `sha256`/`size`, clear stored coordinates & `captured_at`, and record `AuditLog` (`image.strip_exif`).
+- **Zero-External-Tile Offline SVG Footprints Map (`/map`, `src/Modules/MapModule.php`, `public/assets/ui/map-ui.js`)**:
+  - Owner-only clustered world map (`GET /api/map/points` with `year`, `camera`, and `grid` filters) built on embedded self-hosted SVG continent paths (zero external tile leaks, CSP-clean), pan/zoom, cluster slide-over drawer, and Lightbox jump.
+- **Photography EXIF & Camera Gear Analytics (`GET /api/account/photo-stats`, `/settings/stats`, `public/assets/ui/photo-stats-ui.js`)**:
+  - Pure SQL/PHP aggregation of camera models (Top 10), focal lengths, apertures, ISO distribution, 12-month capture activity, and file formats rendered via zero-dep inline SVG charts.
+
+## [3.5.0] - 2026-12-19 (Wave E — `schema 9`)
+
+### Ambient Slideshow, Curtain-Split Image Compare, Blog Embed Widgets & Accent Themes
+- **Full-Screen Ambient Slideshow (`public/assets/ui/slideshow.js`)**:
+  - Crossfade playback (`prefers-reduced-motion` aware), interval selector (`3s/5s/8s/15s`), Ken Burns toggle, shuffle, auto-hiding HUD, next-image preloading, and keyboard controls (`Space`, `←`/`→`, `f`, `Esc`) across Albums, Smart Albums, Favorites, Share Showcase, and Lightbox (`p`).
+- **Interactive Curtain-Split & Side-by-Side Image Compare (`public/assets/ui/compare-viewer.js`)**:
+  - Opens `#compare-dialog` from `#bulk-toolbar` (2 selected images) or near-duplicates/similar views with draggable vertical curtain split slider, side-by-side metadata diff (dimensions, byte delta %, format, camera EXIF), and one-click move duplicate to Recycle Bin.
+- **Safe Frameless Blog Embed Widgets (`src/Modules/EmbedModule.php`, `public/assets/embed.js`, `public/assets/styles/embed.css`, `embed_widgets => true`)**:
+  - Lightweight iframe-ready `GET /embed/album/:id` and `GET /embed/s/:token` supporting `?theme=auto|light|dark&layout=justified|grid|strip&cols=2..6&caption=1|0&limit=1..48` plus a 1-click `<iframe>` snippet generator in Share modals. `frame-ancestors *` is emitted strictly ONLY on `200 OK` responses from `/embed/*`.
+- **Curated Editorial Accent Theme Customizer (`src/SitePresentation.php`, `GET /api/theme.css`, `/manage/display`)**:
+  - 5 curated presets (Forest Pine, Warm Terracotta, Deep Slate, Moss Olive, Plum Ink) plus custom hex with automatic WCAG AA contrast guard, persisted in `site_settings` and injected FOUC-free into CSS tokens.
+
 ## [3.4.0] - 2026-12-19 (Wave D — `schema 9`, Zero DDL Changes)
 
 ### Storage Migration, Portable Takeout & 9-Tool MCP Ecosystem

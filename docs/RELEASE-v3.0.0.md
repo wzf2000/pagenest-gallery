@@ -1,8 +1,8 @@
-# PageNest Gallery v3.0–v3.4 (`schema 9`) — Release Notes
+# PageNest Gallery v3.0–v3.7 (`schema 10`) — Release Notes
 
 <a href="#english">English</a>
 
-> **PageNest Gallery v3.0.0（Phases 1–5）及 v3.1–v3.4（Waves A–D）** 在完整保持 **PHP 8.2 + SQLite WAL（`schema 9`）+ 原生 ESM 前端** 零 Composer / 零前端打包依赖与 v1/v2 契约 100% 兼容的基础上，交付了回收站与配额治理、FTS5 全文与纯 GD 色彩/dHash 视觉检索、收藏夹与动态智能相册、相册手动排序、原生 Canvas 图像编辑、S3 SigV4 与 WebP 派生图、可断点跨存储配置迁移、无锁定 Takeout 全量导出/导入，以及零依赖 Node.js 22 CLI & **9 工具全生命周期 MCP Server**。
+> **PageNest Gallery v3.0.0（Phases 1–5）及 v3.1–v3.7（Waves A–G）** 在完整保持 **PHP 8.2 + SQLite WAL（`schema 10`）+ 原生 ESM 前端** 零 Composer / 零前端打包依赖与 v1/v2 契约 100% 兼容的基础上，交付了回收站与配额治理、FTS5 全文与纯 GD 色彩/dHash 视觉检索、收藏夹与动态智能相册、相册手动排序、原生 Canvas 图像编辑、S3 SigV4 与 WebP 派生图、可断点跨存储配置迁移、无锁定 Takeout 全量导出/导入、零依赖 Node.js 22 CLI & **9 工具 MCP Server**、沉浸式幻灯片放映、双图拉帘对比、隔离博客嵌入小部件、品牌主色定制、隐私优先离线 SVG 足迹地图、EXIF 清除器、摄影器材统计、公开 Atom 1.0 RSS 订阅源以及 6 格式批量链接导出器。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### 1. `schema 8` 演进基础、回收站、配额治理与审计日志（Phase 1）
 - **可验证平滑迁移（`bin/migrate.php`）**：新增 `schema/008-v3/*.sql` 增量脚本与 `Gallery\Schema8`，支持 `--check`、`--backup-only`（基于 SQLite `VACUUM INTO` 与 `PRAGMA integrity_check`）以及 `BEGIN IMMEDIATE` 事务升级。
-- **软删除回收站（`/trash`）**：普通与批量删除默认进入回收站（默认保留 30 天，可后台配置，`?permanent=1` 支持显式彻底删除）。软删除媒体立即从公开浏览、`/media/:id/:variant`、相册、FTS5 搜索、时间轴、ZIP 导出与分享外链完全隔离；支持还原、单张/清空彻底清理与 `bin/media-expiry.php` 自动到期清理。
+- **软删除回收站（`/trash`）**：普通与批量删除默认进入回收站（默认保留 30 天，可后台配置，`?permanent=1` 支持显式彻底删除）。软删除媒体立即从公开浏览、`/media/:id/:variant`、相册、FTS5 搜索、时间轴、ZIP 导出、分享外链与 RSS 订阅源完全隔离；支持还原、单张/清空彻底清理与 `bin/media-expiry.php` 自动到期清理。
 - **存储配额、安全去重与审计日志**：支持单用户与全站默认存储配额（上传时原子校核），提供个人 `/settings/storage` 与全站 `/manage/storage` 存储洞察、安全合并同账号 SHA-256 重复副本（自动迁移封面/标签/外链并保护共享物理对象），以及不可篡改结构的 `/manage/audit` 审计日志查看器。
 
 ### 2. SQLite FTS5 全文检索、时间轴与流式 ZIP 导出（Phase 2）
@@ -30,11 +30,11 @@
 
 ### 5. 可选异步 AI 识图 & 截图 OCR 管线（Phase 5，默认关闭）
 - **隐私与默认关闭原则**：`config/features.php` 中 `'ai_tagging' => false` 默认关闭；关闭时相关管理/触发接口返回 `403`，`bin/ai-worker.php` 直接返回 `enabled: false` 不发起任何外部请求。
-- **OpenAI 兼容多模态识图与 OCR（`/manage/ai` & `bin/ai-worker.php`）**：支持 OpenAI、Gemini 兼容端点及本机 Ollama / vLLM；API Key 经 `Gallery\Secrets` 加密存储且永不回传；默认拦截内网/回环并**永久**阻断 `169.254.169.254` 云元数据地址（仅管理员显式开启 `allow_loopback` 时放行回环）。
+- **OpenAI 兼容多模态识图与 OCR（`/manage/ai` & `bin/ai-worker.php`）**：支持 OpenAI、Gemini 兼容端点及本机 Ollama / vLLM；API Key 经 `Gallery\Secrets` 加密存储且永不回传；默认拦截内网/回环并**永久**阻断云元数据地址（仅管理员显式开启 `allow_loopback` 时放行回环）。
 
 ---
 
-## v3.1–v3.4 增强波次（Waves A–D，`schema 9`）
+## v3.1–v3.7 增强波次（Waves A–G，`schema 10`）
 
 ### Wave A（`v3.1.0`）— WebP 派生图、S3 SigV4、`ETag`/`304`、分享加固与批量工具
 - 上传默认生成 `.th.webp`（320px, q=82）与 `.md.webp`（1280px, q=85），配套 `bin/rebuild-derivatives.php` 回填历史 PNG 派生图。
@@ -57,9 +57,26 @@
 - **无锁定 Takeout 全量导出 / 导入（`bin/export-archive.php` & `bin/import-archive.php`）**：输出不含任何密码哈希/邮箱/密钥/内部存储路径的 `pagenest-takeout-v1` `manifest.json`（`0600`）与校验原图（`0700`/`0600`）；目标端预校验防穿越与 SHA-256 后幂等还原嵌套相册、标签、分类、收藏、手动排序、智能相册、AI/OCR 与视觉索引并即时同步 FTS5。
 - **零依赖 Node.js 22 CLI & 9 工具 MCP Server（`integrations/mcp-cli/`）**：扩展 `pagenest-mcp.mjs` 至 `upload_image`、`search_images`、`get_image`、`update_image`、`delete_image`、`list_albums`、`create_album`、`create_share_link`、`trigger_ai_analyze` 共 9 个全生命周期工具，并同步新增 `get`、`update`、`delete`、`albums create`、`ai analyze` CLI 子命令。
 
+### Wave E（`v3.5.0`，`schema 9`，零 DDL 改动）— 沉浸式幻灯片、双图拉帘对比、博客嵌入与品牌主色
+- **全屏幻灯片放映（`public/assets/ui/slideshow.js`）**：支持柔和淡入淡出（适配 `prefers-reduced-motion`）、`3s/5s/8s/15s` 间隔、Ken Burns 慢推、随机播放、自动隐藏 HUD 与键盘快捷键（`Space`、`←`/`→`、`f`、`Esc`、`p`）。
+- **双图拉帘与并排对比（`public/assets/ui/compare-viewer.js`）**：在批量工具栏选中 2 张图片或相似图/近似重复中打开 `#compare-dialog`，支持拖拽竖直拉帘、并排元信息差异表（尺寸、大小差值、格式、相机 EXIF）与一键移入回收站。
+- **安全隔离博客嵌入小部件（`src/Modules/EmbedModule.php`，`embed_widgets => true`）**：提供 `GET /embed/album/:id` 与 `GET /embed/s/:token`（支持 `theme`、`layout`、`cols`、`caption`、`limit`）及分享弹窗一键 `<iframe>` 生成器；`frame-ancestors *` **严格仅限** `/embed/*` 的 `200 OK` 响应，其余全部路由与错误响应保持 `X-Frame-Options: DENY` / `frame-ancestors 'none'`。
+- **品牌主色定制（`/manage/display`、`GET /api/theme.css`）**：内置 5 套精选配色预设（Forest Pine、Warm Terracotta、Deep Slate、Moss Olive、Plum Ink）及带 WCAG AA 对比度自动守护的自定义 hex，持久化至 `site_settings` 并无闪烁注入 CSS tokens。
+
+### Wave F（`v3.6.0`，`schema 10`）— 隐私优先离线 GPS 足迹地图、EXIF 清除器与摄影器材统计
+- **`schema 10` 可验证平滑迁移（`schema/010-v36/10-privacy-gps.sql`、`src/Schema10.php`）**：支持 `schema 7/8/9 → 10` 备份与事务升级，新增仅所有者可见的 `images.gps_lat`、`images.gps_lng` 与默认关闭的 `users.store_location`（`DEFAULT 0`），功能开关 `photo_map => true`。
+- **隐私优先 GPS 解析与无损 EXIF 清除器**：仅当用户显式开启 `store_location=true` 且 `exif_mode='preserve'` 时解析 JPEG TIFF GPS IFD（`0x8825`），坐标永不进入 `exif_json`、公开 API、分享链、嵌入页或 oEmbed；提供 `POST /api/images/:id/strip-exif` 与批量 `strip_exif` 操作无损剥离原图 EXIF/GPS/IPTC/COM/尾部隐私字节、重算 `sha256` 并保护共享原图副本。
+- **零外部瓦片离线 SVG 足迹地图（`/map`、`GET /api/map/points`）**：内置自托管世界大陆 SVG 矢量路径（零外部瓦片请求、CSP 洁净），支持缩放拖拽、年份/相机/网格聚类筛选、抽屉卡片与直达灯箱。
+- **摄影器材与 EXIF 统计（`/settings/stats`、`GET /api/account/photo-stats`）**：纯 SQL/PHP 聚合常用相机 Top 10、焦段/光圈/ISO 分布、近 12 个月拍摄活跃度与文件格式分布，零依赖内联 SVG 图表展示。
+
+### Wave G（`v3.7.0`，`schema 10`，零 DDL 改动）— 公开 RSS/Atom 订阅源与 6 格式批量链接导出器
+- **公开 Atom 1.0 订阅源（`src/Modules/FeedModule.php`，`rss_feeds => true`）**：新增 `GET /feed.xml` 与 `GET /user/:username/feed.xml`（在 `SiteRoutes::RESERVED` 保留 `feed.xml`），关闭时返回 `403`，私密站点（`APP_SITE_PRIVATE=1`）及私密/封禁/停用用户返回 `404`。完全无会话依赖过滤，严格排除私密、仅链接、敏感图、待审核、过期、软删除及密码锁相册图片，且绝不包含 GPS/EXIF；支持 `ENT_XML1` 转义、控制字符剥离、`medium` 预览 `enclosure`、弱 `ETag`/`304`、`Cache-Control: public, max-age=60` 及公开站点 `<link rel="alternate" type="application/atom+xml" href="/feed.xml">` 自动发现与 `#explore-rss-link` / `#profile-rss-link` 入口。
+- **多格式批量链接导出弹窗（`public/assets/ui/bulk-export-links.js`）**：图库 `#bulk-toolbar` 新增 `#bulk-export-links-btn`（完整保留既有快速复制按钮兼容），打开 `#bulk-links-dialog` 支持 **URL、Markdown、HTML（`loading="lazy"` 安全转义）、BBCode、美化 JSON、RFC 4180 CSV** 6 种格式与 `original`/`medium`/`thumb`/`viewer` 4 种变体一键切换、只读预览、一键复制与 `.txt`/`.json`/`.csv` 文件下载。
+- **12 组全量 E2E 验收与文档同步**：新增 `tests/v37-rss-exporter.py` 与 `tests/ux-v37-browser.mjs`，同步全部 `schema 10` 文档与双语发布说明。
+
 ---
 
-## 升级说明（`schema 7 / 8` → `schema 9`）
+## 升级说明（`schema 7 / 8 / 9` → `schema 10`）
 
 1. 部署发布包（推荐 `./scripts/deploy.sh --from-release <TAG> --confirm-production`）。
 2. 执行只读检查与验证备份：`APP_VAR_DIR=<RUNTIME_DIR> php current/bin/migrate.php --check` → `--backup-only`。
@@ -73,7 +90,7 @@
 
 # English
 
-> **PageNest Gallery v3.0.0 (Phases 1–5) & v3.1–v3.4 (Waves A–D)** build on our zero-dependency **PHP 8.2 + SQLite WAL (`schema 9`) + native ESM** architecture (zero Composer / zero frontend bundlers) while preserving 100% v1/v2 API and ACL compatibility. Across these releases we deliver Recycle Bin & quota governance, FTS5 + pure PHP GD dHash/color visual search, Favorites, dynamic Smart Albums, manual album ordering, a native Canvas image editor, S3 SigV4 presigned delivery & WebP derivatives, resumable cross-profile storage migration, zero-lock-in Takeout export/import, and a zero-dep Node.js 22 CLI & **9-tool full-lifecycle MCP Server**.
+> **PageNest Gallery v3.0.0 (Phases 1–5) & v3.1–v3.7 (Waves A–G)** build on our zero-dependency **PHP 8.2 + SQLite WAL (`schema 10`) + native ESM** architecture (zero Composer / zero frontend bundlers) while preserving 100% v1/v2 API and ACL compatibility. Across these releases we deliver Recycle Bin & quota governance, FTS5 + pure PHP GD dHash/color visual search, Favorites, dynamic Smart Albums, manual album ordering, a native Canvas image editor, S3 SigV4 presigned delivery & WebP derivatives, resumable cross-profile storage migration, zero-lock-in Takeout export/import, a zero-dep Node.js 22 CLI & **9-tool MCP Server**, ambient slideshow, curtain-split image compare, isolated frameless blog embed widgets, curated accent themes, a privacy-first offline SVG GPS footprints map, lossless EXIF scrubber, camera gear stats, public Atom 1.0 RSS feeds, and a 6-format batch link exporter.
 
 ---
 
@@ -81,7 +98,7 @@
 
 ### 1. `schema 8` Foundation, Recycle Bin, Quotas & Audit Log (Phase 1)
 - **Explicit Reversible Migration (`bin/migrate.php`)**: Ordered additive SQL migrations under `schema/008-v3/*.sql` with `--check`, verified `VACUUM INTO` snapshots (`--backup-only`), and transactional `--execute` upgrades.
-- **Soft-Delete Recycle Bin (`/trash`)**: Default 30-day retention (`?permanent=1` for explicit purge), strict exclusion across discovery, `/media/:id/:variant`, albums, search, timeline, ZIP exports, and share links, plus restore, empty-trash, and `bin/media-expiry.php` auto-purge.
+- **Soft-Delete Recycle Bin (`/trash`)**: Default 30-day retention (`?permanent=1` for explicit purge), strict exclusion across discovery, `/media/:id/:variant`, albums, search, timeline, ZIP exports, share links, and RSS feeds, plus restore, empty-trash, and `bin/media-expiry.php` auto-purge.
 - **Quotas, Duplicate Governance & Audit Trail**: Atomic per-user and site-default storage quotas, `/settings/storage` & `/manage/storage` analytics, safe same-owner SHA-256 duplicate merge, and filterable `audit_logs` (`/manage/audit`).
 
 ### 2. SQLite FTS5 Search Engine, Timeline & Streaming ZIP Export (Phase 2)
@@ -101,7 +118,7 @@
 
 ---
 
-## Post-v3.0.0 Waves A–D (`schema 9`)
+## Post-v3.0.0 Waves A–G (`schema 10`)
 
 ### Wave A (`v3.1.0`) — WebP Derivatives, S3 SigV4, `ETag`/`304`, Share Hardening & Batch Tools
 - Writes `.th.webp` (320px, q=82) and `.md.webp` (1280px, q=85) on upload when GD supports WebP, plus `bin/rebuild-derivatives.php` for bounded PNG→WebP conversion.
@@ -122,9 +139,26 @@
 - **Zero-Lock-In Portable Takeout CLI (`bin/export-archive.php`, `bin/import-archive.php`)**: Exports secret-free `pagenest-takeout-v1` `manifest.json` (`0600`) + SHA-256-verified originals (`0700`/`0600`). Imports idempotently into an existing active target account with containment/symlink/SHA-256 validation, topological nested albums, tags/categories/smart albums, favorites, manual order, AI/OCR, visual index restoration, and immediate `SearchIndex::syncImage()` FTS5 updates.
 - **Expanded Zero-Dep Node.js 22 CLI & 9-Tool MCP Server (`integrations/mcp-cli/`)**: Exposes `upload_image`, `search_images`, `get_image`, `update_image`, `delete_image`, `list_albums`, `create_album`, `create_share_link`, and `trigger_ai_analyze`, alongside new CLI subcommands (`get`, `update`, `delete`, `albums create`, `ai analyze`).
 
+### Wave E (`v3.5.0`, `schema 9`, Zero DDL) — Ambient Slideshow, Split Compare, Blog Embeds & Accent Themes
+- **Full-Screen Ambient Slideshow (`public/assets/ui/slideshow.js`)**: Crossfade transitions (`prefers-reduced-motion` aware), interval selector (`3s/5s/8s/15s`), Ken Burns toggle, shuffle, auto-hiding HUD, and keyboard navigation (`Space`, `←`/`→`, `f`, `Esc`, `p`).
+- **Curtain-Split & Side-by-Side Image Compare (`public/assets/ui/compare-viewer.js`)**: Launches `#compare-dialog` for 2 selected images or near-duplicates/similar pairs with a draggable vertical curtain split slider, side-by-side metadata diff (dimensions, byte delta %, format, camera EXIF), and one-click move to Recycle Bin.
+- **Isolated Frameless Blog Embed Widgets (`src/Modules/EmbedModule.php`, `embed_widgets => true`)**: Serves `GET /embed/album/:id` and `GET /embed/s/:token` (`theme`, `layout`, `cols`, `caption`, `limit`) plus a 1-click `<iframe>` snippet generator in Share modals. `frame-ancestors *` is emitted strictly ONLY on `200 OK` `/embed/*` responses; all other routes and error responses retain `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
+- **Editorial Accent Theme Customizer (`/manage/display`, `GET /api/theme.css`)**: 5 curated presets (Forest Pine, Warm Terracotta, Deep Slate, Moss Olive, Plum Ink) plus custom hex with automatic WCAG AA contrast guarding, persisted in `site_settings` and injected FOUC-free into CSS tokens.
+
+### Wave F (`v3.6.0`, `schema 10`) — Privacy-First Opt-In GPS Map, EXIF Scrubber & Photo Gear Stats
+- **Additive `schema 10` Migration (`schema/010-v36/10-privacy-gps.sql`, `src/Schema10.php`)**: Supports `schema 7/8/9 → 10` verified backups & transactional upgrade; adds owner-only `images.gps_lat`, `images.gps_lng`, and default-OFF `users.store_location` (`DEFAULT 0`) gated by `photo_map => true`.
+- **Strict Opt-In GPS Extraction & Lossless EXIF Scrubber**: Parses JPEG TIFF GPS IFD (`0x8825`) only when `store_location=true` and `exif_mode='preserve'`; coordinates never enter `exif_json`, public APIs, share links, embeds, or oEmbed. `POST /api/images/:id/strip-exif` and bulk `strip_exif` losslessly strip binary metadata from originals, protect shared physical siblings, recompute `sha256`, and log `AuditLog`.
+- **Zero-External-Tile Offline SVG Footprints Map (`/map`, `GET /api/map/points`)**: Self-hosted embedded SVG continent paths (zero external tile requests, CSP-clean) with pan/zoom, year/camera/grid cluster filters, slide-over drawer, and Lightbox navigation.
+- **Photography EXIF & Camera Gear Stats (`/settings/stats`, `GET /api/account/photo-stats`)**: Pure SQL/PHP aggregation of Top 10 cameras, focal lengths, apertures, ISO distribution, 12-month capture activity, and file formats rendered via zero-dep inline SVG charts.
+
+### Wave G (`v3.7.0`, `schema 10`, Zero DDL) — Public RSS/Atom Feeds & Batch Link Exporter
+- **Public Atom 1.0 Feeds (`src/Modules/FeedModule.php`, `rss_feeds => true`)**: Adds `GET /feed.xml` and `GET /user/:username/feed.xml` (`feed.xml` reserved in `SiteRoutes::RESERVED`). Returns `403` when disabled and `404` when `APP_SITE_PRIVATE=1` or the target user is private/blocked/inactive. Strictly session-independent filtering excludes private, unlisted, sensitive, pending, expired, soft-deleted, and password-locked album media, and never selects or emits GPS/EXIF. Includes `ENT_XML1` escaping with control-character stripping, `medium` preview enclosures, weak `ETag`/`304`, `Cache-Control: public, max-age=60`, public HTML `<link rel="alternate" type="application/atom+xml" href="/feed.xml">` auto-discovery, and `#explore-rss-link` / `#profile-rss-link` buttons.
+- **Multi-Format Batch Link Exporter (`public/assets/ui/bulk-export-links.js`)**: Adds `#bulk-export-links-btn` to `#bulk-toolbar` (preserving existing quick-copy controls) opening `<dialog id="bulk-links-dialog">` with 6 formats (**URL, Markdown, HTML `<img>`, BBCode, JSON, RFC 4180 CSV**), 4 URL variants (`original`/`medium`/`thumb`/`viewer`), live preview, 1-click copy, and `.txt`/`.json`/`.csv` download.
+- **12-Suite E2E Coverage & Documentation Sync**: Adds `tests/v37-rss-exporter.py` and `tests/ux-v37-browser.mjs`, syncing all documentation and bilingual release notes to `schema 10`.
+
 ---
 
-## Upgrade Guide (`schema 7 / 8` → `schema 9`)
+## Upgrade Guide (`schema 7 / 8 / 9` → `schema 10`)
 
 1. Deploy the release (recommended: `./scripts/deploy.sh --from-release <TAG> --confirm-production`).
 2. Inspect and create a verified backup: `APP_VAR_DIR=<RUNTIME_DIR> php current/bin/migrate.php --check` → `--backup-only`.

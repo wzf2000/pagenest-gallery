@@ -33,6 +33,7 @@ use Gallery\Modules\TimelineModule;
 use Gallery\Modules\ExportModule;
 use Gallery\Modules\ShareLinksModule;
 use Gallery\Modules\EmbedModule;
+use Gallery\Modules\FeedModule;
 use Gallery\Modules\SmartAlbumsModule;
 use Gallery\Modules\AiModule;
 use Gallery\Modules\WebhooksModule;
@@ -230,7 +231,7 @@ final class App
             }
             $this->json(['public' => ['images' => $publicImages], 'mine' => $mine]);
         }
-        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, MapModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, EmbedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
+        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, MapModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, EmbedModule::class, FeedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
             $module = new $moduleClass($this);
             if ($module->handle($method, $path)) {
                 return;
@@ -253,6 +254,9 @@ final class App
                 $headExtra = '<meta name="pg-accent" content="' . $accentHex . '">';
                 if ($accent['is_custom']) {
                     $headExtra .= '<link id="site-theme-css" rel="stylesheet" href="/api/theme.css?a=' . rawurlencode(substr($accent['hex'], 1)) . '">';
+                }
+                if (($this->features['rss_feeds'] ?? false) && empty($this->config['site']['private'])) {
+                    $headExtra .= '<link rel="alternate" type="application/atom+xml" title="' . $siteName . '" href="/feed.xml">';
                 }
                 $origin = (new MediaDelivery($this))->activeOrigin();
                 if ($origin !== null) {

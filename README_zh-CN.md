@@ -14,7 +14,7 @@
 [![Release](https://img.shields.io/github/v/release/wzf2000/pagenest-gallery?color=355848)](https://github.com/wzf2000/pagenest-gallery/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-355848.svg)](LICENSE)
 [![PHP 8.2+](https://img.shields.io/badge/PHP-8.2%2B-777BB4?logo=php&logoColor=white)](src/bootstrap.php)
-[![SQLite WAL](https://img.shields.io/badge/SQLite-WAL%20Schema%209-003B57?logo=sqlite&logoColor=white)](schema)
+[![SQLite WAL](https://img.shields.io/badge/SQLite-WAL%20Schema%2010-003B57?logo=sqlite&logoColor=white)](schema)
 [![Zero Build](https://img.shields.io/badge/依赖-零%20Composer%20%2F%20零前端构建-355848)](README_zh-CN.md)
 
 [English](README.md) · **简体中文** · [接口契约](docs/API-CONTRACT.md) · [集成配置](docs/INTEGRATIONS.md) · [部署指南](docs/DEPLOYMENT.md) · [更新记录](CHANGELOG.md)
@@ -26,9 +26,9 @@
 ## 为什么选择 PageNest Gallery？
 
 - **零构建依赖**：纯 PHP 8.2 后端 + 模块化原生 ESM 前端（`public/assets/styles/*` 与 `public/assets/ui/*`）+ 零第三方依赖 Node.js 22 伴侣 CLI 与 **9 工具 MCP Server**（`integrations/mcp-cli/`），部署时通过 `bin/build-assets.php` 生成内容哈希静态资源版本与清单。
-- **编辑级 v3.x 工作台（Waves A–D）**：暖纸松林浅色 / 岩板松深色无闪烁主题切换、自适应双模式骨架、零 CLS 等高拼图流、时间轴（`/timeline`）、基于 **SQLite FTS5 + 纯 PHP GD 色彩/dHash 视觉索引** 的 `⌘K` 全局检索、收藏夹、动态智能相册、相册手动拖拽排序、原生 Canvas 图像编辑器、视频封面帧提取，以及双栏 `340px` Split Inspector 灯箱。
-- **默认私有与严格 ACL**：`public/` 为唯一 Web 根目录，SQLite 数据库（`schema 9`）、会话、加密密钥与凭据均隔离在 `public/` 之外；每次媒体访问、ZIP 流式打包、FTS5/智能相册检索与可撤销独立分享链均先校验图片与父相册权限，再签发短时签名 URL（默认 60 秒，支持 **S3 SigV4 与 OSS V4**）或附带 `ETag`/`304` 受控代理。
-- **无锁定运维与迁移体系**：内置 `bin/migrate.php`（支持 `schema 7/8 → 9` 可验证备份迁移）、`bin/storage-migrate.php`（可断点续传跨存储配置迁移）、`bin/export-archive.php` & `bin/import-archive.php`（Takeout 全量无锁定导出/导入）、异步加密 Webhook、可选默认关闭 AI 识图/OCR（`ai_tagging => false`），支持原子切流与一键回滚。
+- **编辑级 v3.x 工作台（Waves A–G）**：暖纸松林浅色 / 岩板松深色主题切换与 **5 套精选品牌主色 + 自定义 hex WCAG 对比度守护**（`/manage/display`）、自适应双模式骨架、零 CLS 等高拼图流、时间轴（`/timeline`）、**沉浸式幻灯片放映**、**双图拉帘对比**、**隔离博客嵌入小部件**（`/embed/*`）、**默认关闭的离线矢量足迹地图**（`/map`）、**EXIF 清除器**、**摄影器材统计**（`/settings/stats`）、**公开 Atom 1.0 RSS 订阅源**（`/feed.xml`、`/user/:username/feed.xml`）、**6 格式批量链接导出弹窗**、基于 **SQLite FTS5 + 纯 PHP GD 色彩/dHash 视觉索引** 的 `⌘K` 全局检索、收藏夹、动态智能相册、相册手动拖拽排序、原生 Canvas 图像编辑器、视频封面帧提取，以及双栏 `340px` Split Inspector 灯箱。
+- **默认私有与严格 ACL**：`public/` 为唯一 Web 根目录，SQLite 数据库（`schema 10`）、会话、加密密钥与凭据均隔离在 `public/` 之外；GPS 解析（`users.store_location`）默认关闭且坐标永不离开本人私密接口；`frame-ancestors *` 仅限 `200 OK` `/embed/*` 响应；公开 Atom 订阅源在私密站点自动隐藏并严格过滤私密/仅链接/敏感/密码相册/已删除内容。每次媒体访问、ZIP 流式打包、FTS5/智能相册检索与可撤销独立分享链均先校验图片与父相册权限，再签发短时签名 URL（默认 60 秒，支持 **S3 SigV4 与 OSS V4**）或附带 `ETag`/`304` 受控代理。
+- **无锁定运维与迁移体系**：内置 `bin/migrate.php`（支持 `schema 7/8/9 → 10` 可验证备份迁移）、`bin/storage-migrate.php`（可断点续传跨存储配置迁移）、`bin/export-archive.php` & `bin/import-archive.php`（Takeout 全量无锁定导出/导入）、异步加密 Webhook、可选默认关闭 AI 识图/OCR（`ai_tagging => false`），支持原子切流、一键回滚与 12 组可移植 Playwright 浏览器回归套件。
 
 ---
 
@@ -42,6 +42,9 @@
 | **Canvas 编辑器、文件夹相册与 PWA** | 零依赖原生 Canvas 图像编辑器（裁剪比例、旋转/翻转、马赛克打码、遮挡框/箭头高亮、撤销/重做，支持上传前与灯箱「编辑副本」）、WebP 派生图（`.th.webp`/`.md.webp`）、客户端压缩、HEIC 支持、**递归文件夹拖拽 → 自动创建嵌套相册**、**PWA + Web Share Target** 与 `/api/1/upload`。 |
 | **写作工具配置、CLI 与 9 工具 MCP** | `/api-v1` 一键生成 **PicGo / PicList、Typora、Obsidian、uPic、Raycast、ShareX** 配置；提供 **零第三方依赖 Node.js 22 CLI 与 9 工具 STDIO MCP Server**（`integrations/mcp-cli/`）。 |
 | **收藏、智能相册与手动排序** | 私人收藏夹（`POST /api/images/:id/favorite`、`favorite:1`）、动态鉴权 **智能相册**（`/smart-albums`）与持久化 **相册手动拖拽排序**（`PATCH /api/albums/:id/order`、`default_sort='manual'`）。 |
+| **幻灯片、拉帘对比、嵌入与主题** | 全屏 **幻灯片放映**（`p` 键、慢推与随机播放）、双图 **拉帘/并排对比**（`#compare-dialog`）、安全隔离 **博客嵌入小部件**（`/embed/album/:id`、`/embed/s/:token` 与 `<iframe>` 生成器）以及 **品牌主色定制**（`/manage/display`、`GET /api/theme.css`）。 |
+| **私密足迹地图、EXIF 清除与器材统计** | 默认关闭的按需 TIFF GPS 解析（`users.store_location=0`）、零外部瓦片 **离线 SVG 足迹地图**（`/map`）、无损 **EXIF/GPS 清除器**（`POST /api/images/:id/strip-exif` 与批量操作）以及 **摄影器材统计**（`/settings/stats` 内联 SVG 图表）。 |
+| **公开 Atom 订阅与批量链接导出器** | 隐私隔离 **Atom 1.0 RSS 订阅源**（`GET /feed.xml`、`GET /user/:username/feed.xml`、`rss_feeds => true`、`ETag`/`304`、自动发现 `<link>`）与 **6 格式批量链接导出弹窗**（`#bulk-links-dialog`：URL、Markdown、HTML、BBCode、JSON、RFC 4180 CSV，支持 4 种变体与文件下载）。 |
 
 ### 2. 生命周期治理、外链分享与站点管理
 | 能力 | 说明 |
@@ -110,9 +113,11 @@ APP_VAR_DIR="$PWD/var" php bin/admin.php promote <username>
 # 完整无头回归套件（与 GitHub Actions CI 完全一致）
 ./scripts/run-ci-tests.sh --full
 
-# 可移植 Playwright 端到端套件（v2 基线 + v3 Phase 1–5 回归）
+# 12 组可移植 Playwright 端到端套件（v2 基线 + v3 Phases 1–5 + Waves A–G）
 node tests/ux-v2-browser.mjs
-node tests/ux-v3-phase5-browser.mjs
+node tests/ux-v35-browser.mjs
+node tests/ux-v36-browser.mjs
+node tests/ux-v37-browser.mjs
 ```
 
 ---

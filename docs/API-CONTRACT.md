@@ -4,7 +4,7 @@ WordPress site asset protocol v1 is defined in [SITE-ASSETS-CONTRACT.md](SITE-AS
 
 Current version: 0.5.0. Existing routes remain compatible; new response fields are additive.
 
-Standalone PHP 8.2 implementation in namespace `Gallery` using SQLite (`schema 9`). Public document root is `public/`; database and original/derived media live outside `public/` under `APP_VAR_DIR` (default `var/`).
+Standalone PHP 8.2 implementation in namespace `Gallery` using SQLite (`schema 10`). Public document root is `public/`; database and original/derived media live outside `public/` under `APP_VAR_DIR` (default `var/`).
 
 `src/bootstrap.php` autoloads `Gallery\\*` from `src/`. `App` owns PDO `$db`, array `$config`, array `$features`, nullable array `$user`, bool `$apiAuthenticated`. Modules implement constructor `(App $app)` and `handle(string $method, string $path): bool`. A handled response terminates using `$app->json(array $body, int $status=200): never`. Return false for unmatched route. Throw `HttpError($status, $message)` for client errors.
 
@@ -271,9 +271,9 @@ All `/api/manage/ai*` routes and `/api/images/:id/ai-analyze` return `403` when 
 
 - `imageView()` adds `captured_at`, `ai_caption`, and `ocr_text` (and `GET /api/images/:id` adds `ai_job` for owner/admin when `ai_tagging` is enabled).
 
-### Schema 8 / 9 CLI Workers (`bin/`)
+### Schema 8 / 9 / 10 CLI Workers (`bin/`)
 
-- `bin/migrate.php [--check | --backup-only | --execute] [--var=/abs/dir]` (supports `schema 7/8 → 9` verified backups and transactional upgrades)
+- `bin/migrate.php [--check | --backup-only | --execute] [--var=/abs/dir]` (supports `schema 7/8/9 → 10` verified backups and transactional upgrades)
 - `bin/rebuild-search-index.php [--dry-run | --execute] [--var=/abs/dir]`
 - `bin/rebuild-derivatives.php [--dry-run | --execute] [--limit=50] [--var=/abs/dir]` (Wave A legacy PNG → WebP derivative backfill)
 - `bin/backfill-visual-index.php [--dry-run | --execute] [--limit=200] [--var=/abs/dir]` (Wave C GD dHash + 5-color palette backfill)
@@ -309,3 +309,30 @@ All `/api/manage/ai*` routes and `/api/images/:id/ai-analyze` return `403` when 
 - **Resumable Storage Profile Migration (`bin/storage-migrate.php`)**: Never edits profile configs in place; migrates image variants and ready `retained_media_assets` across distinct profiles (`local ↔ oss ↔ s3/r2`), verifies SHA-256 (`--verify-sha256`) and target byte sizes (plus private ACL verification on remote uploads), commits `storage_profile`/`storage_fingerprint` atomically per image inside `BEGIN IMMEDIATE`, and queues unreferenced source keys in `storage_cleanup` **only after commit** when `--delete-source` is specified.
 - **Portable Takeout Archive (`bin/export-archive.php`, `bin/import-archive.php`)**: Exports `format: "pagenest-takeout-v1"` `manifest.json` (`0600`) + SHA-256-verified originals under `<out>/media/` (`0700`/`0600`), excluding all secrets/hashes/internal storage paths. Imports idempotently into an existing target user with strict containment/symlink/SHA-256 validation, topological nested-album creation, tags/categories/smart albums, `is_favorite`/`album_position`/`ai_caption`/`ocr_text`/visual index restoration, and immediate `SearchIndex::syncImage()` FTS5 updates.
 - **Zero-Dependency Node.js 22 CLI & 9-Tool MCP Server (`integrations/mcp-cli/`)**: Exposes `upload_image`, `search_images` (documenting `color:`, `favorite:`, `camera:`, `mime:`, `panorama:`, `album:`, etc.), `get_image`, `update_image`, `delete_image`, `list_albums`, `create_album`, `create_share_link`, and `trigger_ai_analyze` (`enabled: false` structured notice when `ai_tagging` is off), plus matching CLI commands (`get`, `update`, `delete`, `albums create`, `ai analyze`).
+
+## Post-v3.0.0 Waves E–G Additions (`schema 9` → `schema 10`)
+
+### Wave E (`v3.5.0`, `schema 9`, Zero DDL) — Slideshow, Split Compare, Blog Embeds & Accent Themes
+- **Ambient Slideshow & Curtain-Split Compare**: Client-side zero-dep `public/assets/ui/slideshow.js` (`p` shortcut, crossfade, Ken Burns, shuffle, `prefers-reduced-motion`) and `public/assets/ui/compare-viewer.js` (`#compare-dialog` vertical curtain slider + side-by-side metadata diff + Recycle Bin action).
+- **Frameless Blog Embed Widgets (`embed_widgets => true`)**:
+  - `GET/HEAD /embed/album/:id` and `GET/HEAD /embed/s/:token` supporting `?theme=auto|light|dark&layout=justified|grid|strip&cols=2..6&caption=1|0&limit=1..48`.
+  - Removes `X-Frame-Options` and emits `frame-ancestors *` strictly ONLY on `200 OK` responses from `/embed/*`. All other routes and error responses retain `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
+  - Public/unlisted password-free albums and shares only; `script-src` and `style-src` stay strictly `'self'`; share modals include a 1-click `<iframe>` snippet generator.
+- **Editorial Accent Theme Customizer**: `GET/HEAD /api/theme.css?a=<6hex>` serves dynamically computed WCAG AA contrast-guarded CSS custom properties; `/manage/display` persists curated presets (`forest`, `terracotta`, `slate`, `olive`, `plum`) or custom hex in `site_settings` (`site.display`), injected FOUC-free in `App.php`.
+
+### Wave F (`v3.6.0`, `schema 10`) — Privacy-First Opt-In GPS Map, EXIF Scrubber & Photo Gear Stats
+- **Schema 10 (`schema/010-v36/10-privacy-gps.sql`, `Gallery\Schema10`)**: Additive columns `images.gps_lat REAL`, `images.gps_lng REAL`, `users.store_location INTEGER NOT NULL DEFAULT 0`, and index `images_user_gps`; feature flag `photo_map => true`.
+- **Opt-In TIFF GPS Parsing & Preferences**: `PATCH /api/account/media-preferences` accepts `store_location: bool` (defaults to `false`). Pure PHP TIFF GPS IFD (`0x8825`, `II`/`MM`) parsing runs only when `store_location=true` and `exif_mode='preserve'`. `gps_lat`/`gps_lng` are never stored in `exif_json` and never exposed on public `imageView()`, share links, `/embed/*`, or `/oembed`; owner `imageView()` emits boolean `has_location` only.
+- **Retroactive EXIF/GPS Scrubber**: `POST /api/images/:id/strip-exif` and `POST /api/images/bulk` (`action: "strip_exif"`) losslessly remove APP1/GPS/IPTC/COM/trailing metadata from static image originals, protect shared `original_path` siblings, recompute `sha256`/`size`, clear `exif_json`/`gps_lat`/`gps_lng`/`captured_at`, and write `AuditLog` (`image.strip_exif`).
+- **Offline SVG Footprints Map**: `GET /api/map/points?year=YYYY&camera=&grid=0.25..30` (requires `photo_map` and owner login; `401` for guests) returns clustered coordinates with zero external tile calls; rendered at `/map` via embedded self-hosted SVG continent paths.
+- **Photography EXIF & Camera Gear Analytics**: `GET /api/account/photo-stats` (owner login) returns `totals`, Top 10 `cameras`, `focal_lengths`, `apertures`, `isos`, 12-month `monthly` activity, and `formats`, rendered at `/settings/stats` with zero-dep inline SVG charts.
+
+### Wave G (`v3.7.0`, `schema 10`, Zero DDL) — Public RSS/Atom Feeds & Batch Link Exporter
+- **Feature Flag & Reserved Route**: `config/features.php` `'rss_feeds' => true`; `'feed.xml'` added to `SiteRoutes::RESERVED`.
+- **Public Atom 1.0 Discovery Feeds (`src/Modules/FeedModule.php`)**:
+  - `GET/HEAD /feed.xml` (site-wide latest 50 public items) and `GET/HEAD /user/:username/feed.xml` (public user portfolio feed, latest 50 items).
+  - Returns `403` when `rss_feeds` is disabled, `405` for non-GET/HEAD, and `404` when `APP_SITE_PRIVATE=1` or target user has `profile_private=1`, `content_blocked=1`, or `status <> 'active'`.
+  - Strictly session-independent SQL + ancestor album validation: only `visibility='public'`, `moderation_status='approved'`, `deleted_at IS NULL`, `sensitive=0`, unexpired, active unblocked owner, and public password-free album chains are included. `gps_lat`, `gps_lng`, and `exif_json` are never selected or emitted.
+  - Emits `Content-Type: application/atom+xml; charset=utf-8`, `Cache-Control: public, max-age=60`, weak `ETag` supporting `If-None-Match` (`304 Not Modified`), `ENT_XML1` escaping with illegal XML control-character stripping, and `<link rel="enclosure">` pointing to `medium` previews.
+  - `GET /api/users/:username` adds additive `feed_url` (`"/user/<username>/feed.xml"` when publicly discoverable, otherwise `null`). Public HTML shells inject `<link rel="alternate" type="application/atom+xml" title="..." href="/feed.xml">` only when `rss_feeds` is enabled and `APP_SITE_PRIVATE=0`.
+- **Multi-Format Batch Link Exporter (`public/assets/ui/bulk-export-links.js`)**: Pure client-side `<dialog id="bulk-links-dialog">` launched from `#bulk-toolbar` (`#bulk-export-links-btn`), exporting selected items as Direct URL, Markdown, HTML `<img>` (`loading="lazy"`, safe attribute escaping), BBCode, pretty JSON, or RFC 4180 CSV across `original` / `medium` / `thumb` / `viewer` URL variants with copy and `.txt`/`.json`/`.csv` download.

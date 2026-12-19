@@ -68,9 +68,9 @@ Atomically flip `current` back to the previous retained code release and reload 
 ./scripts/deploy.sh --rollback --confirm-production
 ```
 
-### 5. Upgrading Existing `schema 7` / `schema 8` Databases to `schema 9` (`v3.4`)
+### 5. Upgrading Existing `schema 7` / `schema 8` / `schema 9` Databases to `schema 10` (`v3.7`)
 
-Before switching production traffic (or right after deploying the release before opening public requests), back up and migrate the SQLite database explicitly with `APP_VAR_DIR` pointing to the private runtime directory (`bin/migrate.php` handles both `schema 7 → 8 → 9` and `schema 8 → 9` atomically):
+Before switching production traffic (or right after deploying the release before opening public requests), back up and migrate the SQLite database explicitly with `APP_VAR_DIR` pointing to the private runtime directory (`bin/migrate.php` handles `schema 7 → 8 → 9 → 10`, `8 → 9 → 10`, and `9 → 10` atomically):
 
 ```sh
 # 1. Inspect current schema version and integrity (read-only)
@@ -147,3 +147,9 @@ sudo systemctl enable --now gallery-img-webhook.timer
 # Enable AI worker only if APP_FEATURES enables ai_tagging:
 sudo systemctl enable --now gallery-img-ai.timer
 ```
+
+### 9. Reverse-Proxy Notes for Waves E–G Features
+
+- **Embed Widgets (`embed_widgets => true`)**: Do not override `X-Frame-Options` globally in Nginx with `add_header ... always;` if you want `/embed/album/:id` and `/embed/s/:token` to remain iframe-embeddable. PageNest already emits `X-Frame-Options: DENY` and `frame-ancestors 'none'` on every other route and every error response, and emits `frame-ancestors *` strictly on `200 OK` `/embed/*` responses.
+- **Public Atom Feeds (`rss_feeds => true`)**: `/feed.xml` and `/user/:username/feed.xml` emit `Cache-Control: public, max-age=60` and weak `ETag` headers for conditional `304 Not Modified` responses. Disable via `APP_FEATURES='{"rss_feeds":false}'`; private-site mode (`APP_SITE_PRIVATE=1`) automatically returns `404` and omits HTML auto-discovery tags.
+- **Privacy GPS Map (`photo_map => true`)**: `/map` uses strictly embedded self-hosted SVG continent paths (zero external tile hosts) and requires zero CSP relaxations. `users.store_location` defaults to `0` (OFF) for every account.
