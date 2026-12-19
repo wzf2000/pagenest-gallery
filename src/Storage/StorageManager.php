@@ -66,7 +66,17 @@ final class StorageManager
         }
         $client = new ObjectClient($this->profile($row['storage_profile'], $row['storage_fingerprint']));
         foreach ($this->paths($row) as $index => $key) {
-            $client->put($key, $this->localPath($key), $index === 0 ? $row['mime'] : 'image/png');
+            $mime = $index === 0
+                ? $row['mime']
+                : match (strtolower(pathinfo($key, PATHINFO_EXTENSION))) {
+                    'webp' => 'image/webp',
+                    'jpg', 'jpeg' => 'image/jpeg',
+                    'gif' => 'image/gif',
+                    'avif' => 'image/avif',
+                    'bmp' => 'image/bmp',
+                    default => 'image/png',
+                };
+            $client->put($key, $this->localPath($key), $mime);
         }
         return $row;
     }
@@ -211,6 +221,39 @@ final class StorageManager
     public function queueRemoval(array $row): void
     {
         $this->queueRemovalIfUnreferenced($row);
+    }
+
+    /** Upload a generated derivative file for an existing managed image row. */
+    public function putObjectFile(array $row, string $key, string $localFile, string $mime): void
+    {
+        if (!self::validPath($key)) {
+            throw new \RuntimeException('Invalid managed media path.');
+        }
+        $profileId = $row['storage_profile'] ?? 'local';
+        if ($profileId === 'local') {
+            $dest = $this->localPath($key);
+            $dir = dirname($dest);
+            if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) {
+                throw new \RuntimeException('Unable to create derivative directory.');
+            }
+            if (!rename($localFile, $dest)) {
+                throw new \RuntimeException('Unable to move derivative file.');
+            }
+            @chmod($dest, 0600);
+            return;
+        }
+        $client = new ObjectClient($this->profile($profileId, $row['storage_fingerprint'] ?? ''));
+        $client->put($key, $localFile, $mime);
+    }
+
+    /** Enqueue a superseded object key only if no other image row references it. */
+    public function enqueueKeyIfUnreferenced(string $excludeImageId, string $profileId, string $fingerprint, string $key): bool
+    {
+        if ($this->isImageObjectReferencedElsewhere($excludeImageId, $profileId, $fingerprint, $key)) {
+            return false;
+        }
+        $this->enqueue($profileId, $fingerprint, $key);
+        return true;
     }
 
     /** @return array{queued:int,skipped_shared:int} */

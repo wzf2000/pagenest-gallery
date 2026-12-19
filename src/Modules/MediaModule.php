@@ -117,6 +117,7 @@ final class MediaModule
         $orders = [
             'recent' => 'i.created_at DESC, i.id DESC',
             'oldest' => 'i.created_at ASC, i.id ASC',
+            'captured' => 'COALESCE(i.captured_at, i.created_at) DESC, i.id DESC',
             'name' => 'i.title COLLATE NOCASE ASC, i.id ASC',
             'largest' => 'i.size DESC, i.id DESC',
         ];
@@ -180,9 +181,21 @@ final class MediaModule
             $parameters[] = $album;
         }
         if ($q !== '') {
-            $escaped = strtr($q, ['\\' => '\\\\', '%' => '\\%', '_' => '\\_']);
-            $clauses[] = "(i.title LIKE ? ESCAPE '\\' OR i.description LIKE ? ESCAPE '\\' OR i.filename LIKE ? ESCAPE '\\')";
-            array_push($parameters, '%' . $escaped . '%', '%' . $escaped . '%', '%' . $escaped . '%');
+            if (SearchIndex::canUseFts($q) && SearchIndex::available($this->app->db)) {
+                $clauses[] = 'i.id IN (SELECT image_id FROM images_fts WHERE images_fts MATCH ?)';
+                $parameters[] = SearchIndex::phrase($q);
+            } else {
+                $escaped = strtr($q, ['\\' => '\\\\', '%' => '\\%', '_' => '\\_']);
+                $like = '%' . $escaped . '%';
+                $tagClause = ($this->app->features['tags'] ?? false)
+                    ? " OR EXISTS (SELECT 1 FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE it.image_id = i.id AND t.name LIKE ? ESCAPE '\\')"
+                    : '';
+                $clauses[] = "(i.title LIKE ? ESCAPE '\\' OR i.description LIKE ? ESCAPE '\\' OR i.filename LIKE ? ESCAPE '\\' OR i.ai_caption LIKE ? ESCAPE '\\' OR i.ocr_text LIKE ? ESCAPE '\\'{$tagClause})";
+                array_push($parameters, $like, $like, $like, $like, $like);
+                if ($tagClause !== '') {
+                    $parameters[] = $like;
+                }
+            }
         }
         foreach (['tag' => $tag, 'category' => $category] as $filter => $value) {
             if ($value === '') {
@@ -255,7 +268,8 @@ final class MediaModule
         $input = $this->app->input();
         $action = $input['action'] ?? null;
         $ids = $input['ids'] ?? null;
-        if (!is_string($action) || !in_array($action, ['delete', 'move', 'visibility'], true)) {
+        $allowedActions = ['delete', 'move', 'visibility', 'add_tags', 'remove_tags', 'replace_tags', 'category', 'sensitive', 'ai_analyze'];
+        if (!is_string($action) || !in_array($action, $allowedActions, true)) {
             throw new HttpError(422, '批量操作类型无效');
         }
         if (!is_array($ids) || !array_is_list($ids) || count($ids) < 1 || count($ids) > 100) {
@@ -279,11 +293,54 @@ final class MediaModule
                 throw new HttpError(422, '请选择目标相册，或明确移出相册');
             }
         }
+        $metadata = new ContentMetadata($this->app);
+        $bulkTags = [];
+        if (in_array($action, ['add_tags', 'remove_tags', 'replace_tags'], true)) {
+            $this->app->requireFeature('tags');
+            $rawTags = $input['tags'] ?? null;
+            if (!is_array($rawTags) || !array_is_list($rawTags) || count($rawTags) > 20) {
+                throw new HttpError(422, '标签需要为数组，每张图片最多 20 个标签');
+            }
+            if ($action !== 'replace_tags' && $rawTags === []) {
+                throw new HttpError(422, '请至少填写一个标签');
+            }
+            $deduped = [];
+            foreach ($rawTags as $rawTag) {
+                $tag = ContentMetadata::name($rawTag, 50, '标签');
+                $deduped[$tag['name_key']] ??= $tag;
+            }
+            $bulkTags = array_values($deduped);
+        }
+        $bulkCategoryId = null;
+        if ($action === 'category') {
+            $this->app->requireFeature('categories');
+            if (!array_key_exists('category_id', $input)) {
+                throw new HttpError(422, '请选择目标分类，或传入 null 清空分类');
+            }
+            $bulkCategoryId = $metadata->validateInput(['category_id' => $input['category_id']])['category_id'] ?? null;
+        }
+        $bulkSensitive = null;
+        if ($action === 'sensitive') {
+            if (!array_key_exists('sensitive', $input)) {
+                throw new HttpError(422, '请指定敏感内容标记状态');
+            }
+            $bulkSensitive = MediaDetails::boolean($input['sensitive'], '敏感内容');
+        }
+        $aiTasksJson = null;
+        if ($action === 'ai_analyze') {
+            $this->app->requireFeature('ai_tagging');
+            if (!AiVision::available($this->app->db)) {
+                throw new HttpError(503, 'AI 任务队列尚未初始化');
+            }
+            $aiCfg = (new AiVision($this->app))->config();
+            $aiTasksJson = json_encode(array_values($aiCfg['tasks']), JSON_THROW_ON_ERROR);
+        }
         $placeholders = implode(', ', array_fill(0, count($ids), '?'));
         $items = [];
         $rows = [];
         $this->app->db->beginTransaction();
         $queued = 0;
+        $skippedAi = 0;
         $trashed = false;
         try {
             $query = $this->app->db->prepare('SELECT * FROM images WHERE id IN (' . $placeholders . ') AND user_id = ? AND deleted_at IS NULL');
@@ -295,12 +352,12 @@ final class MediaModule
                 throw new HttpError(404, '所选图片中存在无权操作或已删除的图片');
             }
             $targetAlbum = $action === 'move' ? $this->uploads->albumId($input['album_id']) : null;
+            $now = $this->app->now();
             if ($action === 'delete') {
                 $permanent = ($input['permanent'] ?? false) === true;
                 $useTrash = !$permanent && ($this->app->features['trash'] ?? false);
                 if ($useTrash) {
                     $trashed = true;
-                    $now = $this->app->now();
                     $days = (new MediaPolicy($this->app))->settings(false)['trash_retention_days'];
                     $purgeAfter = gmdate('Y-m-d\TH:i:s\Z', time() + $days * 86400);
                     $query = $this->app->db->prepare(
@@ -323,11 +380,10 @@ final class MediaModule
                         'queued_objects' => $queued,
                     ]);
                 }
-            } else {
+            } elseif (in_array($action, ['move', 'visibility'], true)) {
                 $statement = $this->app->db->prepare($action === 'move'
                     ? 'UPDATE images SET album_id = ?, visibility = ?, updated_at = ? WHERE id = ? AND user_id = ?'
                     : 'UPDATE images SET visibility = ?, updated_at = ? WHERE id = ? AND user_id = ?');
-                $now = $this->app->now();
                 foreach ($ids as $id) {
                     $row = $rows[$id];
                     $nextVisibility = $visibility ?? $this->movedVisibility($row, $targetAlbum);
@@ -338,6 +394,109 @@ final class MediaModule
                     $statement->execute($values);
                     $items[] = $this->find($id);
                 }
+            } elseif (in_array($action, ['add_tags', 'remove_tags', 'replace_tags'], true)) {
+                if ($action === 'remove_tags') {
+                    $keys = array_column($bulkTags, 'name_key');
+                    $kMarks = implode(', ', array_fill(0, count($keys), '?'));
+                    $findStmt = $this->app->db->prepare("SELECT id FROM tags WHERE name_key IN ($kMarks)");
+                    $findStmt->execute($keys);
+                    $tagIds = $findStmt->fetchAll(PDO::FETCH_COLUMN);
+                    $findStmt->closeCursor();
+                    if ($tagIds !== []) {
+                        $tMarks = implode(', ', array_fill(0, count($tagIds), '?'));
+                        $this->app->db->prepare("DELETE FROM image_tags WHERE image_id IN ($placeholders) AND tag_id IN ($tMarks)")
+                            ->execute([...$ids, ...$tagIds]);
+                    }
+                } else {
+                    $createTag = $this->app->db->prepare('INSERT INTO tags (id, name, name_key, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(name_key) DO NOTHING');
+                    $findTag = $this->app->db->prepare('SELECT id FROM tags WHERE name_key = ?');
+                    $tagIds = [];
+                    foreach ($bulkTags as $tag) {
+                        $createTag->execute([$this->app->id(), $tag['name'], $tag['name_key'], $now]);
+                        $findTag->execute([$tag['name_key']]);
+                        $tagIds[] = (string) $findTag->fetchColumn();
+                    }
+                    if ($action === 'replace_tags') {
+                        $this->app->db->prepare("DELETE FROM image_tags WHERE image_id IN ($placeholders)")->execute($ids);
+                    }
+                    $attach = $this->app->db->prepare('INSERT OR IGNORE INTO image_tags (image_id, tag_id) VALUES (?, ?)');
+                    $countStmt = $this->app->db->prepare('SELECT COUNT(*) FROM image_tags WHERE image_id = ?');
+                    foreach ($ids as $id) {
+                        foreach ($tagIds as $tagId) {
+                            $attach->execute([$id, $tagId]);
+                        }
+                        if ($action === 'add_tags') {
+                            $countStmt->execute([$id]);
+                            if ((int) $countStmt->fetchColumn() > 20) {
+                                throw new HttpError(422, '部分图片添加标签后超过 20 个上限，已取消本次操作');
+                            }
+                        }
+                    }
+                }
+                $this->app->db->prepare("UPDATE images SET updated_at = ? WHERE id IN ($placeholders) AND user_id = ?")
+                    ->execute([$now, ...$ids, $user['id']]);
+                SearchIndex::syncMany($this->app->db, $ids);
+                AuditLog::record($this->app, 'image.bulk_tags', 'image', count($ids) === 1 ? $ids[0] : '', [
+                    'ids' => $ids,
+                    'count' => count($ids),
+                    'mode' => $action,
+                    'tags' => array_column($bulkTags, 'name'),
+                ]);
+                $freshStmt = $this->app->db->prepare("SELECT * FROM images WHERE id IN ($placeholders)");
+                $freshStmt->execute($ids);
+                $items = $freshStmt->fetchAll(PDO::FETCH_ASSOC);
+                $freshStmt->closeCursor();
+            } elseif ($action === 'category') {
+                $this->app->db->prepare("UPDATE images SET category_id = ?, updated_at = ? WHERE id IN ($placeholders) AND user_id = ? AND deleted_at IS NULL")
+                    ->execute([$bulkCategoryId, $now, ...$ids, $user['id']]);
+                AuditLog::record($this->app, 'image.bulk_category', 'image', count($ids) === 1 ? $ids[0] : '', [
+                    'ids' => $ids,
+                    'count' => count($ids),
+                    'category_id' => $bulkCategoryId,
+                ]);
+                $freshStmt = $this->app->db->prepare("SELECT * FROM images WHERE id IN ($placeholders)");
+                $freshStmt->execute($ids);
+                $items = $freshStmt->fetchAll(PDO::FETCH_ASSOC);
+                $freshStmt->closeCursor();
+            } elseif ($action === 'sensitive') {
+                $this->app->db->prepare("UPDATE images SET sensitive = ?, updated_at = ? WHERE id IN ($placeholders) AND user_id = ? AND deleted_at IS NULL")
+                    ->execute([(int) $bulkSensitive, $now, ...$ids, $user['id']]);
+                AuditLog::record($this->app, 'image.bulk_sensitive', 'image', count($ids) === 1 ? $ids[0] : '', [
+                    'ids' => $ids,
+                    'count' => count($ids),
+                    'sensitive' => $bulkSensitive,
+                ]);
+                $freshStmt = $this->app->db->prepare("SELECT * FROM images WHERE id IN ($placeholders)");
+                $freshStmt->execute($ids);
+                $items = $freshStmt->fetchAll(PDO::FETCH_ASSOC);
+                $freshStmt->closeCursor();
+            } elseif ($action === 'ai_analyze') {
+                $checkActive = $this->app->db->prepare("SELECT 1 FROM ai_jobs WHERE image_id = ? AND state IN ('pending', 'processing') LIMIT 1");
+                $insertJob = $this->app->db->prepare(
+                    'INSERT INTO ai_jobs (id, image_id, user_id, tasks_json, state, attempts, next_attempt_at, last_error, created_at, finished_at) '
+                    . "VALUES (?, ?, ?, ?, 'pending', 0, ?, '', ?, NULL)"
+                );
+                foreach ($ids as $id) {
+                    $row = $rows[$id];
+                    if (!str_starts_with((string) ($row['mime'] ?? ''), 'image/')) {
+                        ++$skippedAi;
+                        continue;
+                    }
+                    $checkActive->execute([$id]);
+                    $active = (bool) $checkActive->fetchColumn();
+                    $checkActive->closeCursor();
+                    if ($active) {
+                        ++$skippedAi;
+                        continue;
+                    }
+                    $insertJob->execute([$this->app->id(), $id, $user['id'], $aiTasksJson, $now, $now]);
+                    ++$queued;
+                }
+                AuditLog::record($this->app, 'image.bulk_ai_analyze', 'ai_jobs', count($ids) === 1 ? $ids[0] : '', [
+                    'ids' => $ids,
+                    'queued' => $queued,
+                    'skipped' => $skippedAi,
+                ]);
             }
             $this->app->db->commit();
         } catch (\Throwable $error) {
@@ -360,6 +519,9 @@ final class MediaModule
                 'actor_username' => $user['username'] ?? '',
             ]);
         }
+        if ($items !== []) {
+            ContentMetadata::prime($this->app, $items);
+        }
         $response = [
             'ok' => true,
             'count' => count($ids),
@@ -368,6 +530,10 @@ final class MediaModule
         ];
         if ($action === 'delete') {
             $response['trashed'] = $trashed;
+        }
+        if ($action === 'ai_analyze') {
+            $response['queued'] = $queued;
+            $response['skipped'] = $skippedAi;
         }
         $this->app->json($response);
     }
@@ -549,6 +715,21 @@ final class MediaModule
         if ($row['album_id'] !== null) {
             $public = $public && (new AlbumAccess($this->app))->effectiveVisibility($this->findAlbum($row['album_id'])) === 'public';
         }
+        // Keep private, no-store on non-public media to prevent shared caching and preserve existing security invariants.
+        $cacheControl = $public ? 'public, max-age=0, must-revalidate' : 'private, no-store';
+        $sha = is_string($row['sha256'] ?? null) && preg_match('/^[a-f0-9]{64}$/D', $row['sha256'])
+            ? $row['sha256']
+            : hash('sha256', (string) ($row['id'] ?? '') . ':' . (string) ($row['updated_at'] ?? ''));
+        $etag = 'W/"' . $sha . '-' . $variant . '"';
+        if (!array_key_exists('HTTP_RANGE', $_SERVER) && isset($_SERVER['HTTP_IF_NONE_MATCH'])
+            && self::etagMatches((string) $_SERVER['HTTP_IF_NONE_MATCH'], $etag)) {
+            http_response_code(304);
+            header('ETag: ' . $etag);
+            header('Cache-Control: ' . $cacheControl);
+            header('Vary: Cookie, Authorization');
+            session_write_close();
+            exit;
+        }
         $asset = null;
         $handle = null;
         $previousAbort = ignore_user_abort(true);
@@ -589,7 +770,9 @@ final class MediaModule
                 throw new HttpError(503, '媒体文件暂不可读取');
             }
             http_response_code($status);
-            header('Cache-Control: ' . ($public ? 'public, max-age=0, must-revalidate' : 'private, no-store'));
+            header('Cache-Control: ' . $cacheControl);
+            header('ETag: ' . $etag);
+            header('Vary: Cookie, Authorization');
             header('Content-Type: ' . StorageManager::variantMime($row, $variant));
             header('Accept-Ranges: bytes');
             header('Content-Length: ' . $length);
@@ -625,6 +808,26 @@ final class MediaModule
             ignore_user_abort((bool) $previousAbort);
         }
         exit;
+    }
+
+    private static function etagMatches(string $ifNoneMatch, string $etag): bool
+    {
+        $header = trim($ifNoneMatch);
+        if ($header === '') {
+            return false;
+        }
+        if ($header === '*') {
+            return true;
+        }
+        $stripWeak = static fn (string $tag): string => str_starts_with($tag, 'W/') ? substr($tag, 2) : $tag;
+        $target = $stripWeak($etag);
+        foreach (explode(',', $header) as $candidate) {
+            $token = trim($candidate);
+            if ($token !== '' && $stripWeak($token) === $target) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** One byte interval, with overflow-safe decimal comparison (RFC 9110). */
@@ -733,8 +936,8 @@ final class MediaModule
                 'url_viewer' => $view['url_viewer'],
                 'display_url' => $view['medium_url'],
                 'image' => $asset($view['url'], $row['extension'], $row['mime']),
-                'thumb' => $asset($view['thumb_url'], 'png', 'image/png'),
-                'medium' => $asset($view['medium_url'], 'png', 'image/png'),
+                'thumb' => $asset($view['thumb_url'], strtolower(pathinfo($row['thumb_path'], PATHINFO_EXTENSION)) ?: 'png', StorageManager::variantMime($row, 'thumb')),
+                'medium' => $asset($view['medium_url'], strtolower(pathinfo($row['medium_path'], PATHINFO_EXTENSION)) ?: 'png', StorageManager::variantMime($row, 'medium')),
                 // Account-owned files are removed using an authenticated DELETE request.
                 'delete_url' => null,
             ];

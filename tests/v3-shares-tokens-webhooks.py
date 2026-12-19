@@ -209,12 +209,14 @@ def test_shares_and_scoped_keys_and_ssrf() -> None:
         assert unlocked_payload['share']['view_count'] == 1
         assert unlocked_payload['share']['last_viewed_at'] is not None
         assert unlocked_payload['items'][0]['download_url'] is None
-        assert unlocked_payload['items'][0]['url'].startswith(base + f"/s/{share_a['token']}/media/{priv_img['id']}/original")
+        assert unlocked_payload['items'][0]['url'].startswith(base + f"/s/{share_a['token']}/media/{priv_img['id']}/medium")
 
-        # Streaming allowed for view, download=1 rejected with 403 when allow_download=false
-        raw_img_bytes, stream_hdrs = req(guest1, 'GET', f"/s/{share_a['token']}/media/{priv_img['id']}/original")
-        assert len(raw_img_bytes) > 0 and 'no-store' in stream_hdrs.get('Cache-Control', '')
+        # allow_download=0 blocks /original (403) and ?download=1 (403), allows /medium & /thumb (200)
+        req(guest1, 'GET', f"/s/{share_a['token']}/media/{priv_img['id']}/original", expected=403)
         req(guest1, 'GET', f"/s/{share_a['token']}/media/{priv_img['id']}/original?download=1", expected=403)
+        raw_img_bytes, stream_hdrs = req(guest1, 'GET', f"/s/{share_a['token']}/media/{priv_img['id']}/medium")
+        assert len(raw_img_bytes) > 0 and 'no-store' in stream_hdrs.get('Cache-Control', '')
+        req(guest1, 'GET', f"/s/{share_a['token']}/media/{priv_img['id']}/thumb", expected=200)
 
         # Cross-image / unrelated-image confinement within token
         req(guest1, 'GET', f"/s/{share_a['token']}/media/{unrelated_img['id']}/original", expected=404)

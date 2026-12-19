@@ -16,14 +16,33 @@ final class StorageGovernanceModule
 
     public function handle(string $method, string $path): bool
     {
-        if ($path !== '/api/account/storage') {
-            return false;
+        if ($path === '/api/account/storage') {
+            $this->app->requireFeature('accounts');
+            $user = $this->app->requireUser();
+            if ($method !== 'GET') {
+                throw new HttpError(405, '存储统计接口仅支持 GET 请求');
+            }
+            $this->app->json((new StorageGovernance($this->app))->personalBreakdown($user['id']));
         }
-        $this->app->requireFeature('accounts');
-        $user = $this->app->requireUser();
-        if ($method !== 'GET') {
-            throw new HttpError(405, '存储统计接口仅支持 GET 请求');
+        if ($path === '/api/account/storage/dedupe') {
+            $this->app->requireFeature('accounts');
+            $user = $this->app->requireUser();
+            if ($method !== 'POST') {
+                throw new HttpError(405, '个人重复文件合并仅支持 POST 请求');
+            }
+            $this->app->authorizeMutation();
+            $input = $this->app->input();
+            if (array_diff(array_keys($input), ['sha256', 'keep_id']) !== []) {
+                throw new HttpError(422, '重复文件合并参数无效');
+            }
+            $sha256 = $input['sha256'] ?? null;
+            $keepId = $input['keep_id'] ?? null;
+            if (!is_string($sha256) || ($keepId !== null && !is_string($keepId))) {
+                throw new HttpError(422, '文件指纹或保留标识无效');
+            }
+            $result = (new StorageGovernance($this->app))->dedupeOwnGroup($user, $sha256, $keepId);
+            $this->app->json(['ok' => true, 'dedupe' => $result]);
         }
-        $this->app->json((new StorageGovernance($this->app))->personalBreakdown($user['id']));
+        return false;
     }
 }

@@ -346,9 +346,11 @@ export function createLightboxViewer({
     let fitHeight = Math.max(120, Number(image.height) || 240);
     let isPanoramaActive = false;
     let suppressClickUntil = 0;
+    let originalSwapRequested = false;
     const activePointers = new Map();
     let panSession = null;
     let swipeSession = null;
+    let pinchSession = null;
 
     const cleanups = [];
     const listen = (target, name, handler, opts) => {
@@ -373,6 +375,36 @@ export function createLightboxViewer({
       };
     };
 
+    const maybeUpgradeOriginal = () => {
+      if (videoMedia || isPanoramaActive || originalSwapRequested || !image.url) return;
+      if (viewer.classList.contains('sensitive-covered')) return;
+      const needsOriginal = zoom > 1.5 || (photo.naturalWidth > 0 && fitWidth * zoom > photo.naturalWidth * 1.05);
+      if (!needsOriginal) return;
+      let currentHref = '';
+      let targetHref = '';
+      try {
+        currentHref = new URL(photo.currentSrc || photo.src, location.href).href;
+        targetHref = new URL(image.url, location.href).href;
+      } catch {
+        return;
+      }
+      if (currentHref === targetHref) {
+        originalSwapRequested = true;
+        photo.dataset.fullresLoaded = '1';
+        return;
+      }
+      originalSwapRequested = true;
+      photo.dataset.fullresRequested = '1';
+      const loader = new Image();
+      loader.decoding = 'async';
+      loader.onload = () => {
+        if (version !== state.routeVersion || !photo.isConnected || videoMedia || isPanoramaActive) return;
+        photo.src = image.url;
+        photo.dataset.fullresLoaded = '1';
+      };
+      loader.src = image.url;
+    };
+
     const applyTransform = () => {
       if (videoMedia || isPanoramaActive) {
         photo.style.transform = '';
@@ -391,6 +423,7 @@ export function createLightboxViewer({
       stage.classList.toggle('zoomed', isZoomed);
       stage.classList.toggle('is-fit', !isZoomed && !viewer.classList.contains('sensitive-covered'));
       label.textContent = `${Math.max(1, Math.round((fitWidth * zoom) / Math.max(1, image.width) * 100))}%`;
+      maybeUpgradeOriginal();
     };
 
     const applyLayout = () => {
@@ -447,6 +480,11 @@ export function createLightboxViewer({
       stage.scrollTo(0, 0);
       applyLayout();
     };
+    const toggleZoom = () => {
+      if (!canInteractPhoto()) return;
+      if (zoom <= 1.01) setZoom(2);
+      else resetZoom();
+    };
 
     if (!videoMedia) {
       listen(stage, 'wheel', (event) => {
@@ -471,7 +509,20 @@ export function createLightboxViewer({
         if (!canInteractPhoto() || event.button !== 0) return;
         if (event.target instanceof Element && event.target.closest('button, a, .preview-error, .panorama-actions')) return;
         activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
-        if (activePointers.size > 1) {
+        if (activePointers.size === 2) {
+          const pts = [...activePointers.values()];
+          const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          pinchSession = {
+            startDist: Math.max(10, dist),
+            startZoom: zoom,
+          };
+          panSession = null;
+          swipeSession = null;
+          photo.style.transform = '';
+          stage.classList.remove('is-dragging', 'is-swiping');
+          return;
+        }
+        if (activePointers.size > 2) {
           panSession = null;
           swipeSession = null;
           stage.classList.remove('is-dragging', 'is-swiping');
@@ -500,6 +551,19 @@ export function createLightboxViewer({
       });
 
       listen(stage, 'pointermove', (event) => {
+        if (activePointers.has(event.pointerId)) {
+          activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
+        }
+        if (pinchSession && activePointers.size === 2) {
+          event.preventDefault();
+          const pts = [...activePointers.values()];
+          const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          const midX = (pts[0].x + pts[1].x) / 2;
+          const midY = (pts[0].y + pts[1].y) / 2;
+          setZoom(pinchSession.startZoom * (Math.max(10, dist) / pinchSession.startDist), midX, midY);
+          suppressClickUntil = performance.now() + 180;
+          return;
+        }
         if (panSession && event.pointerId === panSession.id) {
           const dx = event.clientX - panSession.startX;
           const dy = event.clientY - panSession.startY;
@@ -540,6 +604,7 @@ export function createLightboxViewer({
 
       const finishPointer = (event) => {
         activePointers.delete(event.pointerId);
+        if (activePointers.size < 2) pinchSession = null;
         if (panSession && event.pointerId === panSession.id) {
           const wasDragged = panSession.dragged;
           panSession = null;
@@ -606,6 +671,7 @@ export function createLightboxViewer({
       zoomIn,
       zoomOut,
       resetZoom,
+      toggleZoom,
       apply: applyLayout,
       setPanoramaActive: (active) => {
         isPanoramaActive = Boolean(active);
@@ -1104,10 +1170,12 @@ export function createLightboxViewer({
       $('#image-next', navigation).disabled = Boolean(state.viewerNavigationBusy) || (index < 0 || index >= state.galleryItems.length - 1) && !(position && position.page < context.pages);
       if (context) context.notify = () => { if (version === state.routeVersion && page.isConnected) updateNeighbors(); };
       thumbs.replaceChildren();
-      if (!activeImage.album_id) { thumbs.hidden = true; return; }
-      const albumItems = state.galleryItems.filter((item) => item.album_id === activeImage.album_id);
-      const firstThumb = Math.max(0, Math.min(albumItems.length - 24, albumItems.findIndex((item) => item.id === activeImage.id) - 11));
-      for (const item of albumItems.slice(firstThumb, firstThumb + 24)) {
+      const stripItems = state.galleryItems;
+      if (stripItems.length <= 1) { thumbs.hidden = true; return; }
+      thumbs.setAttribute('aria-label', activeImage.album_id ? t('相册图片') : t('缩略图胶片条'));
+      const activeIdx = Math.max(0, stripItems.findIndex((item) => item.id === activeImage.id));
+      const firstThumb = Math.max(0, Math.min(stripItems.length - 24, activeIdx - 11));
+      for (const item of stripItems.slice(firstThumb, firstThumb + 24)) {
         const link = routeLink('', imageViewerPath(item), item.id === activeImage.id ? 'active' : '');
         const thumb = el('img');
         thumb.src = item.thumb_url;
@@ -1415,6 +1483,11 @@ export function createLightboxViewer({
     syncAiCard(activeImage);
     about.append(aiCard);
 
+    const colorCard = buildColorInspector(photo, viewer, videoMedia, version);
+    if (colorCard) {
+      about.append(colorCard.node);
+    }
+
     const embed = el('section', 'viewer-tab-panel');
     embed.dataset.panel = 'embed';
     embed.hidden = true;
@@ -1542,12 +1615,156 @@ export function createLightboxViewer({
     const prevCleanup = stageCtrl.destroy;
     state.viewerCleanup = () => {
       prevCleanup();
+      colorCard?.destroy?.();
       if (activePageEl === page) activePageEl = null;
       if (activeZoomApi === stageCtrl) activeZoomApi = null;
     };
 
     view.replaceChildren(page);
     prefetchViewerBoundary(image, version);
+  }
+
+  function buildColorInspector(photo, viewer, videoMedia, version) {
+    if (videoMedia) return null;
+    const card = el('details', 'inspector-color-card');
+    card.id = 'viewer-color-inspector';
+    card.open = true;
+    const summary = el('summary', 'inspector-color-summary', t('色彩分布与主色'));
+    const body = el('div', 'inspector-color-body');
+    const histWrap = el('div', 'inspector-histogram-wrap');
+    histWrap.id = 'viewer-rgb-histogram';
+    const swatchesWrap = el('div', 'inspector-color-swatches');
+    swatchesWrap.id = 'viewer-color-swatches';
+    body.append(histWrap, swatchesWrap);
+    card.append(summary, body);
+    card.hidden = true;
+
+    let sampled = false;
+    const toHex = (r, g, b) => '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('').toUpperCase();
+
+    const buildChannelPath = (bins, maxVal) => {
+      const n = bins.length;
+      if (!maxVal) return '';
+      const step = 256 / (n - 1);
+      let d = 'M0,62 ';
+      for (let i = 0; i < n; i++) {
+        const x = (i * step).toFixed(1);
+        const y = (62 - (bins[i] / maxVal) * 56).toFixed(1);
+        d += `L${x},${y} `;
+      }
+      d += 'L256,62 Z';
+      return d;
+    };
+
+    const sample = () => {
+      if (sampled || version !== state.routeVersion || !card.isConnected) return;
+      if (!photo.complete || photo.naturalWidth <= 0 || viewer.classList.contains('image-failed')) return;
+      sampled = true;
+      try {
+        const size = 64;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx2d = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx2d) { card.hidden = true; return; }
+        ctx2d.drawImage(photo, 0, 0, size, size);
+        const data = ctx2d.getImageData(0, 0, size, size).data;
+
+        const rBins = new Uint32Array(32);
+        const gBins = new Uint32Array(32);
+        const bBins = new Uint32Array(32);
+        const buckets = new Map();
+        let opaqueCount = 0;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a < 128) continue;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          opaqueCount++;
+          rBins[r >> 3]++;
+          gBins[g >> 3]++;
+          bBins[b >> 3]++;
+          const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+          let entry = buckets.get(key);
+          if (!entry) { entry = { count: 0, r: 0, g: 0, b: 0 }; buckets.set(key, entry); }
+          entry.count++;
+          entry.r += r;
+          entry.g += g;
+          entry.b += b;
+        }
+        if (!opaqueCount) { card.hidden = true; return; }
+
+        let maxBin = 1;
+        for (let i = 0; i < 32; i++) {
+          if (rBins[i] > maxBin) maxBin = rBins[i];
+          if (gBins[i] > maxBin) maxBin = gBins[i];
+          if (bBins[i] > maxBin) maxBin = bBins[i];
+        }
+
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('viewBox', '0 0 256 64');
+        svg.setAttribute('class', 'inspector-histogram-svg');
+        svg.setAttribute('aria-hidden', 'true');
+        for (const [bins, color] of [[rBins, '#D95B4E'], [gBins, '#4A9E6D'], [bBins, '#4B7EC2']]) {
+          const p = document.createElementNS(svgNS, 'path');
+          p.setAttribute('d', buildChannelPath(bins, maxBin));
+          p.setAttribute('fill', color);
+          p.setAttribute('fill-opacity', '0.32');
+          p.setAttribute('stroke', color);
+          p.setAttribute('stroke-width', '1');
+          svg.append(p);
+        }
+        histWrap.replaceChildren(svg);
+
+        const ranked = [...buckets.values()].sort((a, b) => b.count - a.count).map((e) => ({
+          r: e.r / e.count, g: e.g / e.count, b: e.b / e.count, count: e.count,
+        }));
+        const chosen = [];
+        for (const cand of ranked) {
+          if (chosen.length >= 5) break;
+          const tooClose = chosen.some((c) => Math.hypot(c.r - cand.r, c.g - cand.g, c.b - cand.b) < 36);
+          if (!tooClose) chosen.push(cand);
+        }
+        for (const cand of ranked) {
+          if (chosen.length >= 5) break;
+          if (!chosen.includes(cand)) chosen.push(cand);
+        }
+
+        const frag = document.createDocumentFragment();
+        for (const c of chosen) {
+          const hex = toHex(c.r, c.g, c.b);
+          const btn = el('button', 'inspector-swatch-btn');
+          btn.type = 'button';
+          btn.dataset.hex = hex;
+          btn.title = `${t('复制色值')} ${hex}`;
+          btn.setAttribute('aria-label', `${t('复制色值')} ${hex}`);
+          const chip = el('span', 'inspector-swatch-chip');
+          chip.style.backgroundColor = hex;
+          const codeSpan = el('span', 'inspector-swatch-hex pg-mono', hex);
+          btn.append(chip, codeSpan);
+          btn.addEventListener('click', () => copyText(hex));
+          frag.append(btn);
+        }
+        swatchesWrap.replaceChildren(frag);
+        card.hidden = false;
+      } catch {
+        card.hidden = true;
+      }
+    };
+
+    const onLoad = () => sample();
+    if (photo.complete && photo.naturalWidth > 0) {
+      requestAnimationFrame(sample);
+    } else {
+      photo.addEventListener('load', onLoad, { once: true });
+    }
+    return {
+      node: card,
+      destroy: () => photo.removeEventListener('load', onLoad),
+    };
   }
 
   function handleKeyDown(event) {
@@ -1584,6 +1801,41 @@ export function createLightboxViewer({
     if (lower === 'c' && !event.shiftKey) {
       event.preventDefault();
       triggerQuickCopy();
+      return true;
+    }
+    if (lower === 'f' && !event.shiftKey) {
+      event.preventDefault();
+      const targetEl = state.listingViewer?.dialog || activePageEl;
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      } else if (typeof targetEl?.requestFullscreen === 'function') {
+        targetEl.requestFullscreen().catch(() => notify(t('此浏览器暂不支持全屏，请使用查看原图。')));
+      }
+      return true;
+    }
+    if (lower === 'd' && !event.shiftKey) {
+      const dl = $('.inspector-download-btn', activePageEl);
+      if (dl?.href) {
+        event.preventDefault();
+        dl.click();
+        return true;
+      }
+      return false;
+    }
+    if (event.key === ' ' && !event.shiftKey) {
+      if (event.target instanceof HTMLButtonElement || event.target instanceof HTMLAnchorElement) return false;
+      if (isVideoMedia(state.currentImage)) {
+        const video = $('video.video-media', activePageEl);
+        if (video) {
+          event.preventDefault();
+          if (video.paused) video.play().catch(() => {});
+          else video.pause();
+          return true;
+        }
+        return false;
+      }
+      event.preventDefault();
+      activeZoomApi?.toggleZoom?.();
       return true;
     }
     if (event.key === '+' || event.key === '=') {

@@ -195,6 +195,17 @@ final class StorageGovernance
     public function dedupeGroup(string $userId, string $sha256, ?string $keepId = null): array
     {
         Roles::requireAdmin($this->app);
+        return $this->dedupeGroupInternal($userId, $sha256, $keepId, 'storage.dedupe', null);
+    }
+
+    /** Owner self-service duplicate merge, strictly scoped to the authenticated owner's own images. */
+    public function dedupeOwnGroup(array $user, string $sha256, ?string $keepId = null): array
+    {
+        return $this->dedupeGroupInternal((string) $user['id'], $sha256, $keepId, 'account.storage.dedupe', $user);
+    }
+
+    private function dedupeGroupInternal(string $userId, string $sha256, ?string $keepId, string $auditAction, ?array $actor): array
+    {
         if (!preg_match('/^[a-f0-9]{20}$/D', $userId)) {
             throw new HttpError(422, '用户标识无效');
         }
@@ -285,7 +296,7 @@ final class StorageGovernance
                 $skippedShared += $counts['skipped_shared'];
             }
 
-            AuditLog::record($this->app, 'storage.dedupe', 'image', $canonicalId, [
+            AuditLog::record($this->app, $auditAction, 'image', $canonicalId, [
                 'user_id' => $userId,
                 'sha256' => $sha256,
                 'kept_id' => $canonicalId,
@@ -294,7 +305,7 @@ final class StorageGovernance
                 'reclaimed_bytes' => $reclaimedBytes,
                 'queued_objects' => $queuedObjects,
                 'skipped_shared_objects' => $skippedShared,
-            ]);
+            ], $actor);
 
             $db->commit();
         } catch (\Throwable $error) {

@@ -79,6 +79,7 @@ export function createCommandPalette({
   canUpload,
   openUpload,
   openAlbumForm,
+  openShortcutsDialog,
   toggleTheme,
   applyGridMode,
 }) {
@@ -378,6 +379,22 @@ export function createCommandPalette({
         notify(nextGrid === 'justified' ? t('已切换为自然布局') : t('已切换为方形布局'));
       },
     });
+
+    if (typeof openShortcutsDialog === 'function') {
+      commands.push({
+        id: 'cmd-shortcuts',
+        group: 'action',
+        icon: 'settings',
+        title: t('键盘快捷键速查'),
+        subtitle: t('查看全局、图库与灯箱快捷键'),
+        badge: '?',
+        keywords: 'shortcut hotkey keyboard help ? 快捷键 帮助 键盘',
+        run: () => {
+          close({ restoreFocus: false });
+          openShortcutsDialog();
+        },
+      });
+    }
 
     if (shellNav?.canCollapseSidebar?.()) {
       commands.push({

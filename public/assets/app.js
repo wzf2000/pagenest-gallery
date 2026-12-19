@@ -131,6 +131,7 @@ const shellNav = createShellNav({
   profilePath: (...args) => profilePath(...args),
   logoutUser: (...args) => logoutUser(...args),
   openCommandPalette: () => commandPalette?.open(),
+  openShortcutsDialog: () => openShortcutsDialog(),
 });
 function setMenu(open, restoreFocus = false) {
   shellNav.setDrawerOpen(open, restoreFocus);
@@ -216,7 +217,7 @@ commandPalette = createCommandPalette({
   state, preferences, shellNav, t, el, $, api, notify, bytes, navigate, imageViewerPath,
   canUpload: () => uploadFlow?.canUpload() ?? false,
   openUpload: (...args) => uploadFlow?.openUpload(...args),
-  openAlbumForm, toggleTheme,
+  openAlbumForm, openShortcutsDialog, toggleTheme,
   applyGridMode: (mode) => applyGridMode(mode),
 });
 
@@ -700,7 +701,7 @@ async function openAlbumForm(album = null, options = {}) {
     <div class="field"><label for="album-parent">上级相册</label><select id="album-parent" name="parent_id"><option value="">无 · 顶层相册</option></select><small class="muted">子相册同时遵守上级相册的访问限制。</small></div>
     <div class="field album-password-fields"><label for="album-password">${album ? '设置新相册密码' : '相册密码（可选）'}</label><input id="album-password" name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password"><small class="muted">至少 8 个字符。${album ? '留空保留现有设置。' : '留空不设置密码。'}</small></div>
     ${album?.password_protected ? '<label class="settings-checkbox"><input id="album-password-clear" type="checkbox">移除当前相册密码</label>' : ''}
-    ${album ? '<div class="field"><label for="album-cover">封面图片</label><select id="album-cover" name="cover_image_id"><option value="">自动选取可见图片</option></select></div>' : ''}
+    ${album ? '<div class="field"><label for="album-cover">封面图片</label><select id="album-cover" name="cover_image_id" class="screen-reader-only" tabindex="-1"><option value="">自动选取可见图片</option></select><div id="album-cover-picker" class="album-cover-picker" role="group" aria-label="选择相册封面"></div><div class="album-cover-picker-more"><button type="button" class="button ghost small" id="album-cover-load-more" hidden>加载更多图片</button></div></div>' : ''}
     <p class="muted form-hint">图片和子相册同时遵守自身、相册密码及上级相册的访问权限。</p>
     <div class="error-box" data-error hidden></div><div class="form-actions"><button type="submit" class="button primary">${album ? '保存修改' : '创建相册'}</button></div></form>`);
   $('h2', dialog).id = 'album-form-title'; const form = $('#album-form');
@@ -738,10 +739,103 @@ async function openAlbumForm(album = null, options = {}) {
     if (selectedParent && !items.some((item) => item.id === selectedParent)) { const option = el('option', '', album?.parent?.title || '当前上级相册'); option.value = selectedParent; $('#album-parent', form).append(option); }
     $('#album-parent', form).value = selectedParent;
     if (album) {
-      const select = $('#album-cover', form); const images = covers.items || [];
-      for (const image of images) { const option = el('option', '', image.title || image.filename); option.value = image.id; select.append(option); }
-      if (album.cover_image_id && !images.some((image) => image.id === album.cover_image_id)) { const option = el('option', '', '当前封面'); option.value = album.cover_image_id; select.append(option); }
-      select.value = album.cover_image_id || '';
+      const select = $('#album-cover', form);
+      const picker = $('#album-cover-picker', form);
+      const loadMoreBtn = $('#album-cover-load-more', form);
+      const loadedIds = new Set();
+      let coverPage = Number(covers.page || 1);
+      let coverPages = Number(covers.pages || 1);
+      let selectedCoverId = album.cover_image_id || '';
+
+      const syncCoverSelection = (nextId) => {
+        selectedCoverId = nextId || '';
+        select.value = selectedCoverId;
+        for (const tile of $$('.album-cover-tile', picker)) {
+          const active = (tile.dataset.coverId || '') === selectedCoverId;
+          tile.classList.toggle('is-selected', active);
+          tile.setAttribute('aria-pressed', String(active));
+        }
+      };
+
+      const appendCoverTile = (image) => {
+        const id = image.id;
+        if (loadedIds.has(id)) return;
+        loadedIds.add(id);
+        if (![...select.options].some((o) => o.value === id)) {
+          const opt = el('option', '', image.title || image.filename);
+          opt.value = id;
+          select.append(opt);
+        }
+        const tile = el('button', 'album-cover-tile');
+        tile.type = 'button';
+        tile.dataset.coverId = id;
+        tile.title = image.title || image.filename || id;
+        tile.setAttribute('aria-label', `${t('设为封面')}: ${image.title || image.filename || id}`);
+        tile.setAttribute('aria-pressed', String(selectedCoverId === id));
+        if (selectedCoverId === id) tile.classList.add('is-selected');
+        if (image.thumb_url) {
+          const thumb = el('img');
+          thumb.src = image.thumb_url;
+          thumb.alt = image.title || image.filename || '';
+          thumb.loading = 'lazy';
+          thumb.decoding = 'async';
+          if (image.sensitive_blurred) thumb.classList.add('sensitive-thumbnail');
+          tile.append(thumb);
+        }
+        const caption = el('span', 'album-cover-tile-label', image.title || image.filename || id);
+        tile.append(caption);
+        tile.addEventListener('click', () => syncCoverSelection(id));
+        picker.append(tile);
+      };
+
+      const autoTile = el('button', 'album-cover-tile is-auto');
+      autoTile.type = 'button';
+      autoTile.dataset.coverId = '';
+      autoTile.setAttribute('aria-pressed', String(selectedCoverId === ''));
+      if (selectedCoverId === '') autoTile.classList.add('is-selected');
+      autoTile.append(el('span', 'album-cover-tile-label', t('自动选取')));
+      autoTile.addEventListener('click', () => syncCoverSelection(''));
+      picker.append(autoTile);
+
+      const initialImages = covers.items || [];
+      for (const image of initialImages) appendCoverTile(image);
+      if (album.cover_image_id && !loadedIds.has(album.cover_image_id)) {
+        const option = el('option', '', '当前封面');
+        option.value = album.cover_image_id;
+        select.append(option);
+        appendCoverTile({
+          id: album.cover_image_id,
+          title: '当前封面',
+          thumb_url: album.cover_url || `/media/${encodeURIComponent(album.cover_image_id)}/thumb`,
+          sensitive_blurred: Boolean(album.cover_sensitive_blurred),
+        });
+      }
+      select.value = selectedCoverId;
+      select.addEventListener('change', () => syncCoverSelection(select.value));
+
+      const syncLoadMore = () => {
+        if (!loadMoreBtn) return;
+        loadMoreBtn.hidden = coverPage >= coverPages;
+        loadMoreBtn.textContent = `${t('加载更多图片')} (${coverPage}/${coverPages})`;
+      };
+      syncLoadMore();
+      loadMoreBtn?.addEventListener('click', async () => {
+        if (loadMoreBtn.disabled || coverPage >= coverPages) return;
+        loadMoreBtn.disabled = true;
+        try {
+          const next = await api(`/api/images?album=${encodeURIComponent(album.id)}&scope=mine&page=${coverPage + 1}`);
+          if (!form.isConnected || !dialog.open || state.user?.id !== actor) return;
+          for (const image of next.items || []) appendCoverTile(image);
+          coverPage = Number(next.page || coverPage + 1);
+          coverPages = Number(next.pages || coverPages);
+          syncCoverSelection(selectedCoverId);
+          syncLoadMore();
+        } catch (error) {
+          if (form.isConnected) errorArea(form, error);
+        } finally {
+          if (loadMoreBtn.isConnected) loadMoreBtn.disabled = false;
+        }
+      });
     }
     ready = true;
   } catch (error) { if (form.isConnected) errorArea(form, error); }
@@ -1041,7 +1135,7 @@ function routeParameters() {
   const query = new URLSearchParams(location.search);
   state.page = /^[1-9][0-9]{0,5}$/.test(query.get('page') || '') ? Number(query.get('page')) : 1;
   state.query = query.get('q') || '';
-  state.sort = ['recent', 'oldest', 'name', 'largest'].includes(query.get('sort')) ? query.get('sort') : 'recent';
+  state.sort = ['recent', 'oldest', 'captured', 'name', 'largest'].includes(query.get('sort')) ? query.get('sort') : 'recent';
 }
 function listingURL(changes = {}, path = location.pathname) {
   const query = new URLSearchParams(location.search);
@@ -1498,7 +1592,7 @@ function listingBar(title, { mine = false, album = null, albums = false, search 
   else if (!showcaseAlbum) tabs.append(el('span', 'active', search ? '搜索结果' : '图片'));
   if (!showcaseAlbum) header.append(tabs);
   const tools = el('div', 'listing-tools'); const sort = el('select', 'sort-select'); sort.id = 'gallery-sort'; sort.setAttribute('aria-label', '排序');
-  for (const [value, label] of [['recent', '最新'], ['oldest', '最早'], ['name', '名称'], ['largest', '大小']]) { const option = el('option', '', label); option.value = value; sort.append(option); }
+  for (const [value, label] of [['recent', '最新'], ['captured', '拍摄时间'], ['oldest', '最早'], ['name', '名称'], ['largest', '大小']]) { const option = el('option', '', label); option.value = value; sort.append(option); }
   sort.value = state.sort; sort.addEventListener('change', () => navigate(listingURL({ sort: sort.value, page: 1 })));
   if (!albums) tools.append(sort);
   const views = el('div', 'view-switch');
@@ -1829,19 +1923,254 @@ function renderBulkToolbar() {
     const clear = makeButton('清空', 'ghost small', () => { state.selected.clear(); renderBulkToolbar(); }); clear.id = 'bulk-clear-selection';
     const exit = makeButton('退出选择', 'ghost small', () => { state.selectionMode = false; state.selected.clear(); renderBulkToolbar(); });
     actions.append(summary, menu);
+    toolbar.append(actions);
+    if (state.features.uploads) {
+      const bulkEdit = makeButton(t('批量编辑'), 'secondary small', () => openBulkEditDialog());
+      bulkEdit.id = 'bulk-edit-btn';
+      bulkEdit.dataset.requiresSelection = '';
+      toolbar.append(bulkEdit);
+    }
     if (state.features.zip_export) {
       const zip = makeButton(t('打包下载 ZIP'), 'secondary small', () => exportZip({ imageIds: selected().map(image => image.id), button: zip }));
       zip.id = 'bulk-zip-export'; zip.dataset.requiresSelection = '';
-      toolbar.append(actions, zip, clear, exit);
-    } else {
-      toolbar.append(actions, clear, exit);
+      toolbar.append(zip);
     }
+    toolbar.append(clear, exit);
   }
   const owned = state.galleryItems.filter(image => image.owned), all = $('#gallery-select-all', toolbar);
   all.checked = owned.length > 0 && owned.every(image => state.selected.has(image.id)); all.indeterminate = state.selected.size > 0 && !all.checked;
   const count = $('#bulk-selection-count', toolbar), text = `全选 · ${state.selected.size} 项`; if (count.textContent !== text) count.textContent = text;
   $$('[data-requires-selection]', toolbar).forEach(button => { button.disabled = !state.selected.size || button.dataset.zipBusy === 'true'; });
 }
+async function openBulkEditDialog(options = {}) {
+  const ids = [...(options.ids || state.selected)];
+  if (!ids.length || !state.user) return;
+  let dialog = $('#bulk-edit-dialog');
+  if (!dialog) {
+    dialog = el('dialog', 'modal bulk-edit-dialog');
+    dialog.id = 'bulk-edit-dialog';
+    dialog.setAttribute('aria-labelledby', 'bulk-edit-title');
+    document.body.append(dialog);
+    bindDialogBackdrop(dialog);
+  }
+  const choices = [];
+  if (state.features.tags) {
+    choices.push(['add_tags', t('追加标签')], ['remove_tags', t('移除标签')], ['replace_tags', t('替换标签')]);
+  }
+  if (state.features.categories) choices.push(['category', t('设置分类')]);
+  choices.push(['visibility', t('调整可见范围')], ['sensitive', t('敏感内容标记')]);
+  if (state.features.ai_tagging) choices.push(['ai_analyze', t('批量入队 AI 分析')]);
+
+  const optionsHtml = choices.map(([val, label]) => `<option value="${val}">${label}</option>`).join('');
+  dialogFrame(dialog, `${t('批量编辑')} · ${ids.length} ${t('张')}`, `
+    <form id="bulk-edit-form">
+      <div class="field"><label for="bulk-edit-action">${t('操作类型')}</label><select id="bulk-edit-action">${optionsHtml}</select></div>
+      <div class="field" id="bulk-edit-tags-wrap"><label for="bulk-edit-tags">${t('标签（逗号分隔）')}</label><input id="bulk-edit-tags" type="text" maxlength="1100" placeholder="${t('旅行, 风景')}" autocomplete="off"><small class="muted">${t('每张图片最多 20 个标签；替换标签留空可清空标签。')}</small></div>
+      <div class="field" id="bulk-edit-category-wrap" hidden><label for="bulk-edit-category">${t('目标分类')}</label><select id="bulk-edit-category"><option value="">${t('未分类（清空）')}</option></select></div>
+      <div class="field" id="bulk-edit-visibility-wrap" hidden><label for="bulk-edit-visibility">${t('可见范围')}</label><select id="bulk-edit-visibility"><option value="public">${t('公开')}</option><option value="unlisted">${t('仅链接可见')}</option><option value="private">${t('私密')}</option></select></div>
+      <div class="field" id="bulk-edit-sensitive-wrap" hidden><label for="bulk-edit-sensitive">${t('敏感内容标记')}</label><select id="bulk-edit-sensitive"><option value="true">${t('标记为敏感内容')}</option><option value="false">${t('取消敏感标记')}</option></select></div>
+      <p class="muted form-hint" id="bulk-edit-ai-hint" hidden>${t('将为所选非视频图片异步入队 AI 识图与 OCR 任务，已在队列中的图片自动跳过。')}</p>
+      <div class="error-box" data-error hidden></div>
+      <div class="form-actions"><button type="submit" class="button primary" id="bulk-edit-submit">${t('应用更改')}</button></div>
+    </form>`);
+  $('h2', dialog).id = 'bulk-edit-title';
+  const form = $('#bulk-edit-form', dialog);
+  const actionSelect = $('#bulk-edit-action', form);
+  const tagsWrap = $('#bulk-edit-tags-wrap', form);
+  const catWrap = $('#bulk-edit-category-wrap', form);
+  const visWrap = $('#bulk-edit-visibility-wrap', form);
+  const sensWrap = $('#bulk-edit-sensitive-wrap', form);
+  const aiHint = $('#bulk-edit-ai-hint', form);
+  const actor = state.user.id;
+
+  const syncFields = () => {
+    const act = actionSelect.value;
+    tagsWrap.hidden = !['add_tags', 'remove_tags', 'replace_tags'].includes(act);
+    catWrap.hidden = act !== 'category';
+    visWrap.hidden = act !== 'visibility';
+    sensWrap.hidden = act !== 'sensitive';
+    aiHint.hidden = act !== 'ai_analyze';
+  };
+  actionSelect.addEventListener('change', syncFields);
+  syncFields();
+
+  if (state.features.categories) {
+    api('/api/categories').then(({ items }) => {
+      if (!form.isConnected || state.user?.id !== actor) return;
+      const select = $('#bulk-edit-category', form);
+      for (const cat of items || []) {
+        const opt = el('option', '', cat.name);
+        opt.value = cat.id;
+        select.append(opt);
+      }
+    }).catch(() => {});
+  }
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const action = actionSelect.value;
+    const payload = { action, ids };
+    if (['add_tags', 'remove_tags', 'replace_tags'].includes(action)) {
+      const raw = String($('#bulk-edit-tags', form).value || '').split(/[,，]/u).map((s) => s.trim()).filter(Boolean);
+      if (action !== 'replace_tags' && !raw.length) {
+        errorArea(form, new Error(t('请至少填写一个标签')));
+        return;
+      }
+      payload.tags = raw;
+    } else if (action === 'category') {
+      payload.category_id = $('#bulk-edit-category', form).value || null;
+    } else if (action === 'visibility') {
+      payload.visibility = $('#bulk-edit-visibility', form).value;
+    } else if (action === 'sensitive') {
+      payload.sensitive = $('#bulk-edit-sensitive', form).value === 'true';
+    }
+    setBusy(form, true);
+    $('[data-error]', form).hidden = true;
+    try {
+      const res = await api('/api/images/bulk', { method: 'POST', body: payload });
+      if (state.user?.id !== actor) return;
+      closeDialog(dialog);
+      if (!options.ids) state.selected.clear();
+      if (action === 'ai_analyze') {
+        notify(`${t('已入队')} ${Number(res.queued || 0)} ${t('张待分析图片')}${res.skipped ? `（${t('跳过')} ${res.skipped}）` : ''}`);
+      } else {
+        notify(`${res.count} ${t('张图片已更新')}`);
+      }
+      if (options.onSuccess) options.onSuccess(res, payload);
+      else await renderRoute();
+    } catch (error) {
+      if (form.isConnected) errorArea(form, error);
+    } finally {
+      if (form.isConnected) setBusy(form, false);
+    }
+  });
+  showDialog(dialog);
+}
+
+function openShortcutsDialog() {
+  let dialog = $('#shortcuts-help-dialog');
+  if (!dialog) {
+    dialog = el('dialog', 'modal shortcuts-dialog');
+    dialog.id = 'shortcuts-help-dialog';
+    dialog.setAttribute('aria-labelledby', 'shortcuts-help-title');
+    document.body.append(dialog);
+    bindDialogBackdrop(dialog);
+  }
+  if (dialog.open) {
+    closeDialog(dialog);
+    return;
+  }
+  const sections = [
+    {
+      title: t('全局'),
+      items: [
+        [['⌘K / Ctrl+K'], t('命令面板与快速搜索')],
+        [['?'], t('打开或关闭键盘快捷键速查')],
+        [['Esc'], t('关闭当前弹窗或返回')],
+      ],
+    },
+    {
+      title: t('图库列表'),
+      items: [
+        [['j', '↓', '→'], t('移动焦点到下一张图片')],
+        [['k', '↑', '←'], t('移动焦点到上一张图片')],
+        [['x'], t('切换当前焦点图片选中状态')],
+        [['Enter'], t('打开焦点图片灯箱预览')],
+        [['Space'], t('选择模式下勾选当前图片')],
+      ],
+    },
+    {
+      title: t('灯箱预览'),
+      items: [
+        [['←', '→'], t('切换上一张 / 下一张')],
+        [['Space'], t('视频播放/暂停，图片 1×/2× 缩放')],
+        [['+', '-', '0'], t('放大、缩小、适应窗口')],
+        [['f'], t('切换全屏预览')],
+        [['i'], t('展开或收起右侧信息栏')],
+        [['c'], t('一键复制当前默认格式')],
+        [['d'], t('下载原图 / 原视频')],
+      ],
+    },
+  ];
+  const groupsHtml = sections.map((sec) => {
+    const rows = sec.items.map(([keys, desc]) =>
+      `<div class="shortcuts-row"><span class="shortcuts-keys">${keys.map((k) => `<kbd>${k}</kbd>`).join('')}</span><span class="shortcuts-desc">${desc}</span></div>`
+    ).join('');
+    return `<section class="shortcuts-group"><h3>${sec.title}</h3>${rows}</section>`;
+  }).join('');
+  dialogFrame(dialog, t('键盘快捷键速查'), `<div class="shortcuts-grid">${groupsHtml}</div>`);
+  $('h2', dialog).id = 'shortcuts-help-title';
+  showDialog(dialog);
+}
+
+function handleGalleryKeyDown(event) {
+  if (event.isComposing || event.keyCode === 229) return false;
+  if (state.listingViewer || $$('dialog[open]').length) return false;
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (isEditingTarget(event.target)) return false;
+  const grid = $('#listing-grid');
+  if (!grid || grid.classList.contains('album-grid')) return false;
+  const cards = $$('.image-card[data-id]', grid);
+  if (!cards.length) return false;
+
+  const findFocusedIndex = () => {
+    const idx = cards.findIndex((c) => c.classList.contains('is-kbd-focused') || c.contains(document.activeElement));
+    return idx;
+  };
+  const focusCard = (nextIdx) => {
+    const clamped = Math.max(0, Math.min(cards.length - 1, nextIdx));
+    for (const c of cards) c.classList.remove('is-kbd-focused');
+    const target = cards[clamped];
+    target.classList.add('is-kbd-focused');
+    target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+    $('.image-card-link', target)?.focus({ preventScroll: true });
+    return clamped;
+  };
+
+  const lower = event.key.toLowerCase();
+  if (lower === 'j' || event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+    event.preventDefault();
+    const cur = findFocusedIndex();
+    focusCard(cur < 0 ? 0 : cur + 1);
+    return true;
+  }
+  if (lower === 'k' || event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+    event.preventDefault();
+    const cur = findFocusedIndex();
+    focusCard(cur < 0 ? cards.length - 1 : cur - 1);
+    return true;
+  }
+  if (lower === 'x') {
+    const cur = findFocusedIndex();
+    if (cur < 0) return false;
+    const card = cards[cur];
+    const checkbox = $('input[data-image-id]', card);
+    if (!checkbox) return false;
+    event.preventDefault();
+    if (!state.selectionMode) {
+      state.selectionMode = true;
+      renderBulkToolbar();
+    }
+    const id = checkbox.dataset.imageId;
+    if (state.selected.has(id)) state.selected.delete(id);
+    else state.selected.add(id);
+    renderBulkToolbar();
+    return true;
+  }
+  if (event.key === 'Enter' && document.activeElement === document.body) {
+    const cur = findFocusedIndex();
+    if (cur >= 0) {
+      const link = $('.image-card-link', cards[cur]);
+      if (link) {
+        event.preventDefault();
+        link.click();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function renderAlbumsPage(version, mine, profile = null) {
   if (!state.features.albums) { renderDisabled('相册功能已关闭'); return; }
   if (!profile) $('#view').replaceChildren(); siteTitle(profile ? userLabel(profile) + '的相册' : mine ? '我的相册' : '相册');
@@ -2025,9 +2354,16 @@ function wireShell() {
     if (shellNav.isDrawerOpen() && !target.closest('#site-menu,#top-left-toggle')) setMenu(false);
     if (!target.closest('#explore-menu,#explore-menu-toggle')) setExploreOpen(false);
   });
-  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { if (closeAccountMenu(true)) { event.preventDefault(); return; } const menuOpen = shellNav.isDrawerOpen(); if (menuOpen) { setMenu(false, true); event.preventDefault(); return; } const exploreOpen = $('#explore-menu') && !$('#explore-menu').hidden; setExploreOpen(false, exploreOpen); }
+  document.addEventListener('keydown', (event) => {
+    if (event.key === '?' && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !isEditingTarget(event.target)) {
+      event.preventDefault();
+      openShortcutsDialog();
+      return;
+    }
+    if (event.key === 'Escape') { if (closeAccountMenu(true)) { event.preventDefault(); return; } const menuOpen = shellNav.isDrawerOpen(); if (menuOpen) { setMenu(false, true); event.preventDefault(); return; } const exploreOpen = $('#explore-menu') && !$('#explore-menu').hidden; setExploreOpen(false, exploreOpen); }
     if (event.key === ' ' && state.selectionMode && !state.listingViewer && event.target instanceof Element && event.target.closest('.image-card-link')) { const checkbox = $('input[data-image-id]', event.target.closest('.image-card')); if (checkbox) { event.preventDefault(); checkbox.click(); return; } }
     if (lightboxViewer.handleKeyDown(event)) return;
+    handleGalleryKeyDown(event);
   });
   uploadFlow.bindGlobalEvents();
   window.addEventListener('popstate', handleBrowserHistory);

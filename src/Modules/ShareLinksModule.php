@@ -8,6 +8,7 @@ use Gallery\HttpError;
 use Gallery\MediaDelivery;
 use Gallery\ShareLinks;
 use Gallery\Storage\StorageManager;
+use Gallery\ZipStreamer;
 
 /** Revocable multi-link share management and token-scoped visitor showcase endpoints. */
 final class ShareLinksModule
@@ -89,6 +90,21 @@ final class ShareLinksModule
             header('Referrer-Policy: no-referrer');
             $password = $this->app->input()['password'] ?? null;
             $this->app->json((new ShareLinks($this->app))->unlock($match[1], $password));
+        }
+
+        // Visitor album ZIP download: POST /api/s/:token/zip
+        if (preg_match('#^/api/s/([A-Za-z0-9_-]{8,64})/zip$#D', $path, $match)) {
+            $this->app->requireFeature('share_links');
+            $this->app->requireFeature('zip_export');
+            if ($method !== 'POST') {
+                throw new HttpError(405, '分享打包导出仅支持 POST 请求');
+            }
+            $this->app->authorizeMutation(true);
+            header('X-Robots-Tag: noindex, nofollow');
+            header('Referrer-Policy: no-referrer');
+            $target = (new ShareLinks($this->app))->resolveAlbumZipTarget($match[1]);
+            $maxBytes = max(1, (int) ($this->app->config['zip_export_max_bytes'] ?? (512 * 1024 * 1024)));
+            ZipStreamer::stream(new StorageManager($this->app), $target['rows'], $target['download_name'], $maxBytes);
         }
 
         // Token-scoped media delivery: GET|HEAD /s/:token/media/:id/:variant

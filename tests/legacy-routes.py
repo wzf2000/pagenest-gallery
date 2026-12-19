@@ -131,7 +131,8 @@ def main():
         body, headers = request(guest, 'GET', encoded_media, headers={'Range': 'bytes=2-9'}, expected=206)
         assert body == data[2:10] and headers['Content-Range'] == f'bytes 2-9/{len(data)}'
         body, headers = request(guest, 'GET', '/images/preview.th.png')
-        assert body[:8] == b'\x89PNG\r\n\x1a\n' and headers.get_content_type() == 'image/png'
+        ct = headers.get_content_type()
+        assert (ct == 'image/webp' and body[:4] == b'RIFF' and body[8:12] == b'WEBP') or (ct == 'image/png' and body[:8] == b'\x89PNG\r\n\x1a\n'), (ct, body[:16])
         body, _ = request(guest, 'GET', '/images/unlisted.png')
         assert body == data
         request(guest, 'POST', encoded_media, {}, expected=405)

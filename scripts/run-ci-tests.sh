@@ -76,6 +76,7 @@ PY_TESTS=(
   tests/v3-fts5-timeline-zip.py
   tests/v3-shares-tokens-webhooks.py
   tests/v3-ai-ocr.py
+  tests/v31-core-perf.py
 )
 if [[ "$MODE" == "--full" ]]; then
   PY_TESTS+=(

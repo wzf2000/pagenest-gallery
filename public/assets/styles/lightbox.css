@@ -741,6 +741,85 @@ h1.viewer-heading {
   gap: 8px;
 }
 
+/* Wave A: Split Inspector Live RGB Histogram & Dominant Swatches */
+.inspector-color-card {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-surface-soft);
+  min-width: 0;
+}
+.inspector-color-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pg-ink-secondary);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.inspector-color-summary::-webkit-details-marker { display: none; }
+.inspector-color-summary::after { content: '▾'; font-size: 11px; color: var(--pg-ink-muted); }
+.inspector-color-card:not([open]) .inspector-color-summary::after { content: '▸'; }
+.inspector-color-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.inspector-histogram-wrap {
+  width: 100%;
+  border-radius: var(--pg-radius-sm);
+  border: 1px solid var(--pg-line);
+  background: var(--pg-surface);
+  overflow: hidden;
+  padding: 4px 2px 0;
+}
+.inspector-histogram-svg {
+  display: block;
+  width: 100%;
+  height: 54px;
+}
+.inspector-color-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.inspector-swatch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px 3px 4px;
+  border: 1px solid var(--pg-line-strong);
+  border-radius: 999px;
+  background: var(--pg-surface);
+  color: var(--pg-ink);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color var(--pg-duration) var(--pg-ease), transform var(--pg-duration) var(--pg-ease);
+}
+.inspector-swatch-btn:hover {
+  border-color: var(--pg-accent);
+  transform: translateY(-1px);
+}
+.inspector-swatch-chip {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 0, 0, 0.16);
+  flex-shrink: 0;
+}
+.inspector-swatch-hex {
+  font-size: 10.5px;
+  letter-spacing: 0.01em;
+}
+.viewer-thumbnails {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .viewer-panels .embed-format { width: 100%; margin-bottom: 10px; font-size: 12px; }
 .viewer-panels .code-output,
 .viewer-panels input {

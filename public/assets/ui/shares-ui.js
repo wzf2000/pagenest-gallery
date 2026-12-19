@@ -636,13 +636,44 @@ function openShareLightbox(ctx, items, startIndex, allowDownload) {
   dialog.id = 'share-lightbox-dialog';
 
   let index = Math.max(0, Math.min(startIndex, items.length - 1));
+  let zoom = 1;
+  let panX = 0;
+  let panY = 0;
+  let activeImg = null;
+  let panSession = null;
+  let swipeSession = null;
+  let pinchSession = null;
+  let suppressClickUntil = 0;
+  const activePointers = new Map();
 
   const shell = el('div', 'pg-share-lb-shell');
   const top = el('div', 'pg-share-lb-top');
+  const topLeft = el('div', 'pg-share-lb-top-left');
   const counter = el('span', 'muted pg-tabular');
   const title = el('strong', 'pg-share-lb-title');
+  topLeft.append(counter, title);
+
+  const zoomBar = el('div', 'pg-share-lb-zoom');
+  const zoomOutBtn = el('button', 'button ghost small', '−');
+  zoomOutBtn.type = 'button';
+  zoomOutBtn.id = 'share-lb-zoom-out';
+  zoomOutBtn.setAttribute('aria-label', t('缩小图片'));
+  const zoomLabel = el('span', 'pg-share-lb-zoom-label pg-tabular muted', '100%');
+  zoomLabel.id = 'share-lb-zoom-label';
+  const zoomInBtn = el('button', 'button ghost small', '+');
+  zoomInBtn.type = 'button';
+  zoomInBtn.id = 'share-lb-zoom-in';
+  zoomInBtn.setAttribute('aria-label', t('放大图片'));
+  const zoomResetBtn = el('button', 'button ghost small', t('适应'));
+  zoomResetBtn.type = 'button';
+  zoomResetBtn.id = 'share-lb-zoom-reset';
+  zoomResetBtn.setAttribute('aria-label', t('适应窗口'));
+  zoomBar.append(zoomOutBtn, zoomLabel, zoomInBtn, zoomResetBtn);
+
+  const topRight = el('div', 'pg-share-lb-top-right');
   const closeBtn = createCloseButton(t('关闭预览'));
-  top.append(counter, title, closeBtn);
+  topRight.append(zoomBar, closeBtn);
+  top.append(topLeft, topRight);
 
   const stage = el('div', 'pg-share-lb-stage');
   const prevBtn = el('button', 'lightbox-nav prev', '‹');
@@ -663,14 +694,76 @@ function openShareLightbox(ctx, items, startIndex, allowDownload) {
   dialog.append(shell);
   document.body.append(dialog);
 
+  const clampPan = (nx, ny, z) => {
+    if (z <= 1 || !activeImg) return { x: 0, y: 0 };
+    const stageW = stage.clientWidth || innerWidth;
+    const stageH = stage.clientHeight || innerHeight;
+    const baseW = activeImg.clientWidth || activeImg.naturalWidth || 320;
+    const baseH = activeImg.clientHeight || activeImg.naturalHeight || 240;
+    const maxX = Math.max(0, (baseW * z - stageW) / 2 + 80);
+    const maxY = Math.max(0, (baseH * z - stageH) / 2 + 80);
+    return {
+      x: Math.max(-maxX, Math.min(maxX, nx)),
+      y: Math.max(-maxY, Math.min(maxY, ny)),
+    };
+  };
+
+  const applyTransform = () => {
+    const isZoomed = zoom > 1.01;
+    stage.classList.toggle('is-zoomed', isZoomed);
+    zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+    if (!activeImg) return;
+    const clamped = clampPan(panX, panY, zoom);
+    panX = clamped.x;
+    panY = clamped.y;
+    activeImg.style.transform = zoom === 1 && panX === 0 && panY === 0
+      ? ''
+      : `translate3d(${panX.toFixed(1)}px, ${panY.toFixed(1)}px, 0) scale(${zoom.toFixed(3)})`;
+  };
+
+  const setZoom = (nextZoom, anchorX = null, anchorY = null) => {
+    if (!activeImg) return;
+    let target = Math.max(1, Math.min(4, Number(nextZoom) || 1));
+    if (Math.abs(target - 1) < 0.04) target = 1;
+    if (target === 1) {
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      applyTransform();
+      return;
+    }
+    if (anchorX !== null && anchorY !== null) {
+      const rect = stage.getBoundingClientRect();
+      const cx = anchorX - (rect.left + rect.width / 2);
+      const cy = anchorY - (rect.top + rect.height / 2);
+      panX = cx - ((cx - panX) / zoom) * target;
+      panY = cy - ((cy - panY) / zoom) * target;
+    }
+    zoom = target;
+    applyTransform();
+  };
+
+  const resetZoom = () => setZoom(1);
+
   function renderCurrent() {
     const item = items[index];
+    zoom = 1;
+    panX = 0;
+    panY = 0;
+    activeImg = null;
+    panSession = null;
+    swipeSession = null;
+    pinchSession = null;
+    activePointers.clear();
+    stage.classList.remove('is-zoomed', 'is-dragging', 'is-swiping');
+
     counter.textContent = `${index + 1} / ${items.length}`;
     title.textContent = item.title || item.filename || t('分享图片');
     prevBtn.hidden = items.length <= 1;
     nextBtn.hidden = items.length <= 1;
 
     if (isVideoItem(item)) {
+      zoomBar.hidden = true;
       const video = document.createElement('video');
       video.className = 'pg-share-lb-video';
       video.controls = true;
@@ -683,14 +776,23 @@ function openShareLightbox(ctx, items, startIndex, allowDownload) {
       }
       mediaSlot.replaceChildren(video);
     } else {
+      zoomBar.hidden = false;
       const img = el('img', 'pg-share-lb-img');
       img.src = item.medium_url || item.url;
       img.alt = item.title || item.filename || '';
+      img.draggable = false;
       if (!allowDownload) {
-        img.draggable = false;
         img.addEventListener('contextmenu', (e) => e.preventDefault());
       }
+      img.addEventListener('click', (event) => {
+        if (performance.now() < suppressClickUntil) return;
+        event.stopPropagation();
+        if (zoom <= 1.01) setZoom(2, event.clientX, event.clientY);
+        else resetZoom();
+      });
+      activeImg = img;
       mediaSlot.replaceChildren(img);
+      applyTransform();
     }
 
     const parts = [];
@@ -715,6 +817,117 @@ function openShareLightbox(ctx, items, startIndex, allowDownload) {
     }
   }
 
+  zoomOutBtn.addEventListener('click', () => setZoom(zoom - 0.25));
+  zoomInBtn.addEventListener('click', () => setZoom(zoom + 0.25));
+  zoomResetBtn.addEventListener('click', resetZoom);
+
+  stage.addEventListener('wheel', (event) => {
+    if (!activeImg || Math.abs(event.deltaY) < 0.5) return;
+    event.preventDefault();
+    const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+    setZoom(zoom * factor, event.clientX, event.clientY);
+  }, { passive: false });
+
+  stage.addEventListener('pointerdown', (event) => {
+    if (!activeImg || event.button !== 0) return;
+    if (event.target instanceof Element && event.target.closest('button, a')) return;
+    activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (activePointers.size === 2) {
+      const pts = [...activePointers.values()];
+      pinchSession = { startDist: Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)), startZoom: zoom };
+      panSession = null;
+      swipeSession = null;
+      return;
+    }
+    if (zoom > 1.01) {
+      panSession = { id: event.pointerId, startX: event.clientX, startY: event.clientY, basePanX: panX, basePanY: panY, dragged: false };
+      try { stage.setPointerCapture(event.pointerId); } catch {}
+    } else if (event.pointerType === 'touch' && items.length > 1) {
+      swipeSession = { id: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), swiping: false, cancelled: false };
+    }
+  });
+
+  stage.addEventListener('pointermove', (event) => {
+    if (!activeImg) return;
+    if (activePointers.has(event.pointerId)) {
+      activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+    if (pinchSession && activePointers.size === 2) {
+      event.preventDefault();
+      const pts = [...activePointers.values()];
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      setZoom(pinchSession.startZoom * (Math.max(10, dist) / pinchSession.startDist), (pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2);
+      suppressClickUntil = performance.now() + 180;
+      return;
+    }
+    if (panSession && event.pointerId === panSession.id) {
+      const dx = event.clientX - panSession.startX;
+      const dy = event.clientY - panSession.startY;
+      if (!panSession.dragged && Math.hypot(dx, dy) > 4) {
+        panSession.dragged = true;
+        stage.classList.add('is-dragging');
+      }
+      if (panSession.dragged) {
+        event.preventDefault();
+        panX = panSession.basePanX + dx;
+        panY = panSession.basePanY + dy;
+        applyTransform();
+      }
+      return;
+    }
+    if (swipeSession && event.pointerId === swipeSession.id && !swipeSession.cancelled) {
+      const dx = event.clientX - swipeSession.startX;
+      const dy = event.clientY - swipeSession.startY;
+      if (!swipeSession.swiping) {
+        if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+          if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+            swipeSession.swiping = true;
+            stage.classList.add('is-swiping');
+          } else {
+            swipeSession.cancelled = true;
+            return;
+          }
+        } else return;
+      }
+      if (swipeSession.swiping) {
+        event.preventDefault();
+        activeImg.style.transform = `translate3d(${Math.round(dx * 0.45)}px, 0, 0)`;
+      }
+    }
+  });
+
+  const endPointer = (event) => {
+    activePointers.delete(event.pointerId);
+    if (activePointers.size < 2) pinchSession = null;
+    if (panSession && event.pointerId === panSession.id) {
+      const wasDragged = panSession.dragged;
+      panSession = null;
+      stage.classList.remove('is-dragging');
+      try { stage.releasePointerCapture(event.pointerId); } catch {}
+      if (wasDragged) suppressClickUntil = performance.now() + 120;
+    }
+    if (swipeSession && event.pointerId === swipeSession.id) {
+      const s = swipeSession;
+      swipeSession = null;
+      stage.classList.remove('is-swiping');
+      if (s.swiping) {
+        suppressClickUntil = performance.now() + 120;
+        const dx = event.clientX - s.startX;
+        const elapsed = Math.max(1, performance.now() - s.startTime);
+        const triggered = event.type === 'pointerup' && (Math.abs(dx) >= 56 || (Math.abs(dx) >= 28 && Math.abs(dx) / elapsed > 0.35));
+        if (triggered) {
+          if (dx < 0) nextBtn.click();
+          else prevBtn.click();
+        } else {
+          applyTransform();
+        }
+      }
+    }
+  };
+  stage.addEventListener('pointerup', endPointer);
+  stage.addEventListener('pointercancel', endPointer);
+  stage.addEventListener('lostpointercapture', endPointer);
+
   prevBtn.addEventListener('click', () => {
     index = (index - 1 + items.length) % items.length;
     renderCurrent();
@@ -730,12 +943,21 @@ function openShareLightbox(ctx, items, startIndex, allowDownload) {
     } else if (event.key === 'ArrowRight' && items.length > 1) {
       event.preventDefault();
       nextBtn.click();
+    } else if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      setZoom(zoom + 0.25);
+    } else if (event.key === '-' || event.key === '_') {
+      event.preventDefault();
+      setZoom(zoom - 0.25);
+    } else if (event.key === '0') {
+      event.preventDefault();
+      resetZoom();
     }
   };
   dialog.addEventListener('keydown', onKey);
   closeBtn.addEventListener('click', () => dialog.close());
   dialog.addEventListener('click', (event) => {
-    if (event.target === dialog || event.target === stage) dialog.close();
+    if (event.target === dialog || (event.target === stage && zoom <= 1.01)) dialog.close();
   });
   dialog.addEventListener('close', () => {
     dialog.removeEventListener('keydown', onKey);
@@ -928,6 +1150,61 @@ export async function renderShareVisitorView(ctx, view, token, version) {
     // Album showcase
     const subStats = el('span', 'muted pg-share-album-count', `${payload.total ?? items.length} ${t('张图片')}`);
     actions.append(subStats);
+
+    if (allowDownload && state.features.zip_export && (payload.total ?? items.length) > 0) {
+      const zipBtn = makeButton(t('打包下载 ZIP'), 'secondary small', async () => {
+        if (zipBtn.dataset.zipBusy === 'true') return;
+        const originalText = zipBtn.textContent;
+        zipBtn.dataset.zipBusy = 'true';
+        zipBtn.disabled = true;
+        zipBtn.textContent = t('正在打包…');
+        try {
+          const response = await fetch(`/api/s/${encodeURIComponent(token)}/zip`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+              'X-CSRF-Token': state.csrf || '',
+            },
+            body: '{}',
+          });
+          if (!response.ok) {
+            const errData = await response.json().catch(() => null);
+            throw new Error(errData?.error?.message || `${t('打包导出失败')}（${response.status}）`);
+          }
+          const blob = await response.blob();
+          const disp = response.headers.get('Content-Disposition') || '';
+          const utfMatch = disp.match(/filename\*=UTF-8''([^;]+)/i);
+          const asciiMatch = disp.match(/filename="([^"]+)"/i);
+          let filename = 'share-album.zip';
+          try {
+            if (utfMatch) filename = decodeURIComponent(utfMatch[1]);
+            else if (asciiMatch) filename = asciiMatch[1];
+          } catch {}
+          const objectUrl = URL.createObjectURL(blob);
+          const dlLink = document.createElement('a');
+          dlLink.href = objectUrl;
+          dlLink.download = filename;
+          dlLink.style.display = 'none';
+          document.body.append(dlLink);
+          dlLink.click();
+          dlLink.remove();
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+          ctx.notify?.(t('ZIP 归档已开始下载'));
+        } catch (error) {
+          ctx.notify?.(error?.message || t('打包导出失败'), 'error');
+        } finally {
+          if (zipBtn.isConnected) {
+            delete zipBtn.dataset.zipBusy;
+            zipBtn.disabled = false;
+            zipBtn.textContent = originalText;
+          }
+        }
+      });
+      zipBtn.id = 'share-album-zip-btn';
+      actions.append(zipBtn);
+    }
 
     const viewSwitch = el('div', 'view-switch');
     for (const [mode, label] of [['justified', '自然'], ['square', '方形']]) {

@@ -111,7 +111,7 @@ def test_ai_ocr_pipeline_and_security() -> None:
             user_msg = body['messages'][1]['content']
             assert isinstance(user_msg, list) and any(p.get('type') == 'image_url' for p in user_msg)
             image_url = next(p['image_url']['url'] for p in user_msg if p.get('type') == 'image_url')
-            assert image_url.startswith('data:image/png;base64,')
+            assert image_url.startswith(('data:image/webp;base64,', 'data:image/png;base64,')), image_url[:40]
 
             result_json = {
                 'caption': 'Sunset Pine Harbor Dashboard Screenshot',

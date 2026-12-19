@@ -154,7 +154,7 @@ function buildDistributionCards(ctx, data, { showOwner = false } = {}) {
 }
 
 export async function renderPersonalStorage(ctx, body, version) {
-  const { state, api, el, t, bytes, routeLink } = ctx;
+  const { state, api, el, t, bytes, routeLink, notify, makeButton } = ctx;
   const active = () => body.isConnected && state.routeVersion === version;
   body.replaceChildren(el('div', 'loading', t('正在读取存储空间统计…')));
   let data;
@@ -194,25 +194,64 @@ export async function renderPersonalStorage(ctx, body, version) {
   }
 
   const dupCard = el('section', 'pg-settings-card pg-settings-card-wide');
+  dupCard.id = 'personal-dedupe-card';
   const dupGroups = Array.isArray(data.duplicate_groups) ? data.duplicate_groups : [];
-  dupCard.append(cardHead(ctx, t('重复内容检测'), t('按文件指纹统计账号内完全相同的活跃副本。')));
+  dupCard.append(cardHead(ctx, t('重复内容检测'), t('按文件指纹统计账号内完全相同的活跃副本，可安全合并并迁移封面、标签与分享关系。')));
   if (!dupGroups.length) {
     dupCard.append(el('p', 'muted', t('当前账号没有重复文件副本。')));
   } else {
     for (const group of dupGroups) {
-      const box = el('div', 'pg-dedupe-group');
+      const box = el('article', 'pg-dedupe-group');
       const gHead = el('div', 'pg-dedupe-group-head');
-      gHead.append(
+      const gMeta = el('div', 'pg-dedupe-group-meta');
+      gMeta.append(
         el('strong', 'pg-tabular', `${group.count} ${t('份重复副本')} · ${t('可释放')} ${bytes(group.reclaimable_bytes)}`),
         el('code', 'pg-mono muted', String(group.sha256 || '').slice(0, 12)),
       );
-      const list = el('ul', 'pg-dedupe-list');
+
+      let selectedKeepId = group.recommended_keep_id || group.items?.[0]?.id;
+      const mergeBtn = makeButton(t('安全合并重复项'), 'danger small pg-self-dedupe-btn', async () => {
+        await openConfirmModal(ctx, {
+          title: t('确认安全合并重复文件'),
+          message: `${t('将保留所选记录')}（${selectedKeepId}），${t('并将相册封面、标签与分享关系迁移到该记录，随后删除其余重复数据库记录。')}`,
+          notice: t('若物理存储对象仍被站内其他图片或留存记录引用，将自动跳过物理删除以保证数据安全。'),
+          confirmLabel: t('确认合并清理'),
+          danger: true,
+          onConfirm: async () => {
+            const res = await api('/api/account/storage/dedupe', {
+              method: 'POST',
+              body: {
+                sha256: group.sha256,
+                keep_id: selectedKeepId,
+              },
+            });
+            const d = res.dedupe || {};
+            notify(`${t('已合并')} ${Number(d.removed_count || 0)} ${t('条重复记录')} · ${t('释放')} ${bytes(d.reclaimed_bytes || 0)}`);
+            await renderPersonalStorage(ctx, body, version);
+          },
+        });
+      });
+      gHead.append(gMeta, mergeBtn);
+
+      const list = el('ul', 'pg-dedupe-list pg-dedupe-selectable');
+      const radioName = `self-dedupe-${String(group.sha256 || '').slice(0, 12)}`;
       for (const item of group.items || []) {
-        const li = el('li', '');
-        li.append(
-          routeLink(item.title || item.filename || item.id, '/image/' + encodeURIComponent(item.id)),
+        const li = el('li', 'pg-dedupe-item');
+        const label = el('label', 'pg-dedupe-radio-label');
+        const radio = el('input');
+        radio.type = 'radio';
+        radio.name = radioName;
+        radio.value = item.id;
+        radio.checked = item.id === selectedKeepId;
+        radio.addEventListener('change', () => {
+          if (radio.checked) selectedKeepId = item.id;
+        });
+        label.append(
+          radio,
+          el('span', '', item.title || item.filename || item.id),
           el('span', 'muted pg-tabular', ` · ${bytes(item.size)} · ${ctx.dateText(item.created_at)}`),
         );
+        li.append(label, routeLink(t('查看'), '/image/' + encodeURIComponent(item.id), 'button ghost small'));
         list.append(li);
       }
       box.append(gHead, list);

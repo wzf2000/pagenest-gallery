@@ -28,6 +28,15 @@ final class UploadService
         'video/webm' => 'webm',
     ];
 
+    public static function supportsWebp(): bool
+    {
+        if (!function_exists('imagewebp')) {
+            return false;
+        }
+        $gd = gd_info();
+        return (bool) ($gd['WebP Support'] ?? false);
+    }
+
     /** Public capabilities reflect this server's actual GD decoder support. */
     public static function supportedMimes(): array
     {
@@ -442,7 +451,7 @@ final class UploadService
             $duplicate = $this->duplicate($sourceHash, $visibility, $albumId, $input, $options, $title, $description);
             if ($duplicate !== null) return $duplicate + ['duplicate_reused' => true];
             if (!$isVideo) {
-                $image = $this->orient($image, (int) ($capture['orientation'] ?? 1));
+                $image = self::orientImage($image, (int) ($capture['orientation'] ?? 1));
                 $width = imagesx($image);
                 $height = imagesy($image);
             }
@@ -466,14 +475,15 @@ final class UploadService
             $this->policy->applyWatermark($image);
             // Video previews may be decoded at a bounded lower resolution.
             // Keep source dimensions in metadata and use actual frame pixels
-            // when generating the PNG derivatives.
+            // when generating derivatives.
             $frameWidth = imagesx($image);
             $frameHeight = imagesy($image);
             $id = $this->app->id();
             $dateDir = gmdate('Y/m/d');
             $original = $dateDir . '/' . $id . '.' . $extension;
-            $thumb = $dateDir . '/' . $id . '.th.png';
-            $medium = $dateDir . '/' . $id . '.md.png';
+            $derivativeExt = self::supportsWebp() ? 'webp' : 'png';
+            $thumb = $dateDir . '/' . $id . '.th.' . $derivativeExt;
+            $medium = $dateDir . '/' . $id . '.md.' . $derivativeExt;
             $this->storage->reserve([
                 'id' => $id, 'mime' => $mime, 'original_path' => $original,
                 'thumb_path' => $thumb, 'medium_path' => $medium,
@@ -490,8 +500,8 @@ final class UploadService
                 throw new \RuntimeException('Unable to move uploaded image.');
             }
             $written[] = $originalPath;
-            $this->derivative($image, $frameWidth, $frameHeight, 320, $this->path($thumb), $written);
-            $this->derivative($image, $frameWidth, $frameHeight, 1280, $this->path($medium), $written);
+            $this->derivative($image, $frameWidth, $frameHeight, 320, $this->path($thumb), $written, 82);
+            $this->derivative($image, $frameWidth, $frameHeight, 1280, $this->path($medium), $written, 85);
         } finally {
             if ($image instanceof GdImage) imagedestroy($image);
             if (is_string($cleanOriginal) && is_file($cleanOriginal)) @unlink($cleanOriginal);
@@ -580,7 +590,7 @@ final class UploadService
         return null;
     }
 
-    private function orient(GdImage $image, int $orientation): GdImage
+    public static function orientImage(GdImage $image, int $orientation): GdImage
     {
         $flip = match ($orientation) { 2, 5, 7 => IMG_FLIP_HORIZONTAL, 4 => IMG_FLIP_VERTICAL, default => null };
         if ($flip !== null && !imageflip($image, $flip)) {
@@ -608,7 +618,7 @@ final class UploadService
         return mb_substr($name, 0, 180) ?: 'image';
     }
 
-    private function derivative(GdImage $source, int $width, int $height, int $maximum, string $path, array &$written): void
+    public static function writeDerivative(GdImage $source, int $width, int $height, int $maximum, string $path, int $webpQuality = 82, bool $asWebp = false): void
     {
         $scale = min(1.0, $maximum / max($width, $height));
         $targetWidth = max(1, (int) round($width * $scale));
@@ -624,13 +634,20 @@ final class UploadService
             if (!imagecopyresampled($target, $source, 0, 0, 0, 0, $targetWidth, $targetHeight, $width, $height)) {
                 throw new \RuntimeException('Unable to resize uploaded image.');
             }
-            $written[] = $path;
-            if (!imagepng($target, $path, 6)) {
+            $useWebp = $asWebp || str_ends_with(strtolower($path), '.webp');
+            $ok = $useWebp ? imagewebp($target, $path, max(1, min(100, $webpQuality))) : imagepng($target, $path, 6);
+            if (!$ok) {
                 throw new \RuntimeException('Unable to write image derivative.');
             }
         } finally {
             imagedestroy($target);
         }
+    }
+
+    private function derivative(GdImage $source, int $width, int $height, int $maximum, string $path, array &$written, int $webpQuality = 82): void
+    {
+        $written[] = $path;
+        self::writeDerivative($source, $width, $height, $maximum, $path, $webpQuality);
     }
 
     private function checkMemory(int $width, int $height, int $size): void

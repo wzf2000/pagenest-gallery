@@ -71,7 +71,7 @@ final class MediaDelivery
             || !hash_equals(StorageManager::fingerprint($profile), $image['storage_fingerprint'])) {
             throw new HttpError(503, '媒体存储配置暂不可用');
         }
-        if (($profile['driver'] ?? null) !== 'oss') return false;
+        if (!in_array($profile['driver'] ?? null, ['oss', 's3'], true)) return false;
         $ttl = $this->app->config['media_url_ttl'] ?? 60;
         if (!is_int($ttl) || $ttl < 30 || $ttl > 300) throw new \RuntimeException('Invalid media read lifetime.');
         $now = time();
@@ -81,7 +81,8 @@ final class MediaDelivery
         if ($origin !== null && !is_string($origin)) throw new \RuntimeException('Invalid browser media origin.');
         $download = ($_GET['download'] ?? '') === '1';
         $previewWidth = null;
-        if (!$download && $variant === 'medium' && in_array($image['mime'] ?? '', ['image/jpeg', 'image/png', 'image/webp'], true)
+        if (!$download && ($profile['driver'] ?? '') === 'oss' && $variant === 'medium'
+            && in_array($image['mime'] ?? '', ['image/jpeg', 'image/png', 'image/webp'], true)
             && isset($_GET['preview_width'])) {
             $value = $_GET['preview_width'];
             if (!is_string($value) || !in_array($value, ['320', '480', '768', '1024'], true)) {
@@ -138,7 +139,7 @@ final class MediaDelivery
         if (($this->app->config['media_delivery'] ?? 'proxy') !== 'oss-redirect') return [];
         $origins=[];
         foreach ($this->app->config['storage']['profiles'] ?? [] as $id => $profile) {
-            if (!is_array($profile) || ($profile['driver'] ?? '') !== 'oss') continue;
+            if (!is_array($profile) || !in_array($profile['driver'] ?? '', ['oss', 's3'], true)) continue;
             $override=$this->app->config['media_origins'][$id] ?? null;
             if ($override!==null && !is_string($override)) throw new \RuntimeException('Invalid browser media origin.');
             $origin=ObjectClient::browserOrigin($profile, $override);
@@ -153,7 +154,7 @@ final class MediaDelivery
         if (($this->app->config['media_delivery'] ?? 'proxy') !== 'oss-redirect') return null;
         $active = $this->app->config['storage']['active'] ?? 'local';
         $profile = $this->app->config['storage']['profiles'][$active] ?? null;
-        if (!is_array($profile) || ($profile['driver'] ?? '') !== 'oss') return null;
+        if (!is_array($profile) || !in_array($profile['driver'] ?? '', ['oss', 's3'], true)) return null;
         return ObjectClient::browserOrigin($profile, $this->app->config['media_origins'][$active] ?? null);
     }
 }

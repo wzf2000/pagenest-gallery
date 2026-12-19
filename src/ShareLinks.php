@@ -447,11 +447,67 @@ final class ShareLinks
         if (!$belongs) {
             throw new HttpError(404, '未找到该分享图片');
         }
+        $isVideo = str_starts_with((string) ($image['mime'] ?? ''), 'video/');
+        if (!$allowDownload && $variant === 'original' && !$isVideo) {
+            throw new HttpError(403, '该分享链接已禁止访问原图');
+        }
 
         return [
             'share' => $share,
             'image' => $image,
             'allow_download' => $allowDownload,
+        ];
+    }
+
+    public function resolveAlbumZipTarget(string $token): array
+    {
+        $resolved = $this->resolveActive($token);
+        $share = $resolved['share'];
+        if (!$this->isUnlocked($share)) {
+            throw new HttpError(403, '请先输入密码解锁此分享链接');
+        }
+        if ($share['target_type'] !== 'album' || !is_array($resolved['album'])) {
+            throw new HttpError(422, '仅相册分享支持打包下载 ZIP');
+        }
+        if (!(bool) (int) $share['allow_download']) {
+            throw new HttpError(403, '该分享链接已禁止下载原图');
+        }
+
+        $maxFiles = max(1, (int) ($this->app->config['zip_export_max_files'] ?? 100));
+        $maxBytes = max(1, (int) ($this->app->config['zip_export_max_bytes'] ?? (512 * 1024 * 1024)));
+        $album = $resolved['album'];
+
+        $stmt = $this->app->db->prepare(
+            "SELECT * FROM images WHERE album_id = ? AND user_id = ? AND deleted_at IS NULL AND moderation_status = 'approved' ORDER BY created_at DESC, id DESC"
+        );
+        $stmt->execute([$album['id'], $share['user_id']]);
+        $exportRows = [];
+        $totalBytes = 0;
+        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+            if (!MediaPolicy::expiryVisible($row['expires_at'] ?? null)) {
+                continue;
+            }
+            $exportRows[] = $row;
+            if (count($exportRows) > $maxFiles) {
+                $stmt->closeCursor();
+                throw new HttpError(422, '单次最多打包导出 ' . $maxFiles . ' 个文件');
+            }
+            $totalBytes += max(0, (int) ($row['size'] ?? 0));
+            if ($totalBytes > $maxBytes) {
+                $stmt->closeCursor();
+                throw new HttpError(413, '导出文件总大小超过限制');
+            }
+        }
+        $stmt->closeCursor();
+        if ($exportRows === []) {
+            throw new HttpError(422, '该相册中没有可导出的图片');
+        }
+
+        return [
+            'share' => $share,
+            'album' => $album,
+            'rows' => $exportRows,
+            'download_name' => ((string) ($album['title'] ?: ('album-' . $album['id']))) . '.zip',
         ];
     }
 
@@ -512,6 +568,7 @@ final class ShareLinks
     {
         $base = $this->app->baseUrl() . '/s/' . rawurlencode($token) . '/media/' . rawurlencode($row['id']);
         $exifMode = $row['exif_mode'] ?? 'preserve';
+        $isVideo = str_starts_with((string) ($row['mime'] ?? ''), 'video/');
         return [
             'id' => $row['id'],
             'title' => $row['title'],
@@ -528,7 +585,7 @@ final class ShareLinks
             'created_at' => $row['created_at'],
             'thumb_url' => $base . '/thumb',
             'medium_url' => $base . '/medium',
-            'url' => $base . '/original',
+            'url' => (!$allowDownload && !$isVideo) ? ($base . '/medium') : ($base . '/original'),
             'download_url' => $allowDownload ? ($base . '/original?download=1') : null,
         ];
     }

@@ -54,7 +54,7 @@ function navIcon(name) {
 }
 
 export function createShellNav({
-  state, preferences = null, t, el, $, $$, routeLink, canonicalHere, canonicalPath, profilePath, logoutUser, openCommandPalette = null,
+  state, preferences = null, t, el, $, $$, routeLink, canonicalHere, canonicalPath, profilePath, logoutUser, openCommandPalette = null, openShortcutsDialog = null,
 }) {
   let collapsed = preferences ? preferences.getSidebarCollapsed() : readCollapsedPreference();
   let drawerOpen = false;
@@ -274,6 +274,24 @@ export function createShellNav({
 
       const footer = el('div', 'pg-nav-footer');
       if (existingLang) footer.append(existingLang);
+      if (typeof openShortcutsDialog === 'function') {
+        const shortcutBtn = el('button', 'pg-nav-item pg-shortcuts-trigger');
+        shortcutBtn.type = 'button';
+        shortcutBtn.id = 'sidebar-shortcuts-btn';
+        shortcutBtn.title = `${t('键盘快捷键速查')} (?)`;
+        shortcutBtn.setAttribute('aria-label', `${t('键盘快捷键速查')} (?)`);
+        const sIcon = el('span', 'menu-icon');
+        sIcon.setAttribute('aria-hidden', 'true');
+        sIcon.textContent = '?';
+        const sText = el('span', '', t('快捷键速查'));
+        sText.dataset.i18n = '快捷键速查';
+        shortcutBtn.append(sIcon, sText);
+        shortcutBtn.addEventListener('click', () => {
+          setDrawerOpen(false);
+          openShortcutsDialog();
+        });
+        footer.append(shortcutBtn);
+      }
 
       const accountList = el('ul', 'pg-nav-list pg-nav-drawer-only');
       accountList.append(buildNavItem('个人主页', profilePath(state.user.username), 'user', { drawerOnly: true }));
@@ -322,6 +340,24 @@ export function createShellNav({
 
       const footer = el('div', 'pg-nav-footer');
       if (existingLang) footer.append(existingLang);
+      if (typeof openShortcutsDialog === 'function') {
+        const shortcutBtn = el('button', 'pg-nav-item pg-shortcuts-trigger');
+        shortcutBtn.type = 'button';
+        shortcutBtn.id = 'sidebar-shortcuts-btn';
+        shortcutBtn.title = `${t('键盘快捷键速查')} (?)`;
+        shortcutBtn.setAttribute('aria-label', `${t('键盘快捷键速查')} (?)`);
+        const sIcon = el('span', 'menu-icon');
+        sIcon.setAttribute('aria-hidden', 'true');
+        sIcon.textContent = '?';
+        const sText = el('span', '', t('快捷键速查'));
+        sText.dataset.i18n = '快捷键速查';
+        shortcutBtn.append(sIcon, sText);
+        shortcutBtn.addEventListener('click', () => {
+          setDrawerOpen(false);
+          openShortcutsDialog();
+        });
+        footer.append(shortcutBtn);
+      }
       nodes.push(footer);
     }
 

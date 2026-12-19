@@ -86,7 +86,7 @@ def main():
             reused = upload(alice, image, {'visibility': 'private', 'title': 'Owned original', 'deduplicate': 'true'})
             assert private['id'] == reused['id'] and reused['duplicate_reused'] is True
             assert sql(var, 'SELECT COUNT(*) FROM images WHERE user_id=?', (alice_user['id'],), True)[0] == 1
-            assert len(list((var / 'media').rglob('*.png'))) == 3
+            assert len([p for p in (var / 'media').rglob('*') if p.is_file() and p.suffix in ('.png', '.webp')]) == 3
             upload(alice, image, {'visibility': 'public', 'deduplicate': 'true'}, expected=409)
             upload(alice, image, {'visibility': 'private', 'title': 'Must not overwrite', 'deduplicate': 'true'}, expected=409)
             original = sql(var, 'SELECT visibility,title FROM images WHERE id=?', (private['id'],), True)
