@@ -156,6 +156,104 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
   return form;
 }
 
+function buildEmbedSnippetPanel(ctx, { embedPath, title = '' } = {}) {
+  const { el, t, copyText, makeButton } = ctx;
+  const panel = el('div', 'pg-share-embed-panel');
+  panel.hidden = true;
+
+  const controls = el('div', 'pg-share-embed-controls');
+
+  const themeField = el('label', 'pg-share-embed-field');
+  themeField.append(el('span', '', t('主题')));
+  const themeSelect = el('select');
+  themeSelect.name = 'embed_theme';
+  for (const [val, label] of [['auto', t('跟随系统')], ['light', t('浅色')], ['dark', t('深色')]]) {
+    const opt = el('option', '', label);
+    opt.value = val;
+    themeSelect.append(opt);
+  }
+  themeField.append(themeSelect);
+
+  const layoutField = el('label', 'pg-share-embed-field');
+  layoutField.append(el('span', '', t('布局')));
+  const layoutSelect = el('select');
+  layoutSelect.name = 'embed_layout';
+  for (const [val, label] of [['justified', t('自适应')], ['grid', t('网格')], ['strip', t('胶片条')]]) {
+    const opt = el('option', '', label);
+    opt.value = val;
+    layoutSelect.append(opt);
+  }
+  layoutField.append(layoutSelect);
+
+  const colsField = el('label', 'pg-share-embed-field');
+  colsField.append(el('span', '', t('列数')));
+  const colsSelect = el('select');
+  colsSelect.name = 'embed_cols';
+  for (const c of ['2', '3', '4', '5', '6']) {
+    const opt = el('option', '', `${c}`);
+    opt.value = c;
+    if (c === '3') opt.selected = true;
+    colsSelect.append(opt);
+  }
+  colsField.append(colsSelect);
+
+  const captionLabel = el('label', 'check-option pg-share-embed-caption-opt');
+  const captionCheck = el('input');
+  captionCheck.type = 'checkbox';
+  captionCheck.checked = true;
+  captionLabel.append(captionCheck, el('span', '', t('显示标题')));
+
+  controls.append(themeField, layoutField, colsField, captionLabel);
+
+  const textarea = el('textarea', 'code-output pg-share-embed-code');
+  textarea.readOnly = true;
+  textarea.rows = 3;
+  textarea.setAttribute('aria-label', t('嵌入博客代码'));
+
+  const escAttr = (val) => String(val || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const updateCode = () => {
+    const qs = new URLSearchParams({
+      theme: themeSelect.value,
+      layout: layoutSelect.value,
+      cols: colsSelect.value,
+      caption: captionCheck.checked ? '1' : '0',
+    });
+    const absUrl = `${location.origin}${embedPath}?${qs.toString()}`;
+    const height = layoutSelect.value === 'strip' ? 250 : 420;
+    const safeTitle = escAttr(title || t('嵌入式相册'));
+    textarea.value = `<iframe src="${escAttr(absUrl)}" loading="lazy" width="100%" height="${height}" title="${safeTitle}" referrerpolicy="no-referrer" style="border:0;border-radius:10px;overflow:hidden"></iframe>`;
+    colsSelect.disabled = layoutSelect.value === 'strip';
+  };
+
+  for (const ctrl of [themeSelect, layoutSelect, colsSelect, captionCheck]) {
+    ctrl.addEventListener('change', updateCode);
+  }
+  updateCode();
+
+  const copyRow = el('div', 'pg-share-embed-actions');
+  const copyEmbedBtn = makeButton(t('复制嵌入代码'), 'primary small', () => copyText?.(textarea.value));
+  const previewLink = el('a', 'button ghost small', t('预览嵌入页'));
+  previewLink.target = '_blank';
+  previewLink.rel = 'noopener noreferrer';
+  const syncPreviewHref = () => {
+    const qs = new URLSearchParams({
+      theme: themeSelect.value,
+      layout: layoutSelect.value,
+      cols: colsSelect.value,
+      caption: captionCheck.checked ? '1' : '0',
+    });
+    previewLink.href = `${embedPath}?${qs.toString()}`;
+  };
+  for (const ctrl of [themeSelect, layoutSelect, colsSelect, captionCheck]) {
+    ctrl.addEventListener('change', syncPreviewHref);
+  }
+  syncPreviewHref();
+  copyRow.append(copyEmbedBtn, previewLink);
+
+  panel.append(controls, textarea, copyRow);
+  return panel;
+}
+
 function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted } = {}) {
   const { el, t, api, notify, copyText, makeButton, routeLink } = ctx;
   const card = el('article', 'pg-share-card');
@@ -339,6 +437,22 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
   });
 
   const actions = el('div', 'pg-share-card-actions');
+  let embedPanel = null;
+  const canEmbed = ctx.state?.features?.embed_widgets !== false && item.active && !item.has_password && item.token;
+  if (canEmbed) {
+    embedPanel = buildEmbedSnippetPanel(ctx, {
+      embedPath: `/embed/s/${encodeURIComponent(item.token)}`,
+      title: item.label || item.target?.title || '',
+    });
+    const embedToggleBtn = makeButton(t('嵌入博客'), 'secondary small pg-share-embed-toggle', () => {
+      embedPanel.hidden = !embedPanel.hidden;
+    });
+    embedToggleBtn.setAttribute('aria-expanded', 'false');
+    embedToggleBtn.addEventListener('click', () => {
+      embedToggleBtn.setAttribute('aria-expanded', String(!embedPanel.hidden));
+    });
+    actions.append(embedToggleBtn);
+  }
   const editToggleBtn = makeButton(t('编辑'), 'secondary small', () => {
     editForm.hidden = !editForm.hidden;
     if (!editForm.hidden) eLabelInput.focus();
@@ -381,11 +495,11 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
   deleteBtn.dataset.action = 'delete';
 
   actions.append(editToggleBtn, toggleRevokeBtn, deleteBtn);
-  card.append(top, urlRow, actions, editForm);
+  card.append(top, urlRow, actions, ...(embedPanel ? [embedPanel] : []), editForm);
   return card;
 }
 
-export async function openShareManagerDialog(ctx, { targetType, targetId, title = '' } = {}) {
+export async function openShareManagerDialog(ctx, { targetType, targetId, title = '', visibility = 'private', passwordProtected = false } = {}) {
   const { el, t, api, notify, copyText, makeButton } = ctx;
   if (!ctx.state.features.share_links) {
     notify?.(t('分享链接功能未开启'), 'error');
@@ -457,7 +571,24 @@ export async function openShareManagerDialog(ctx, { targetType, targetId, title 
   });
 
   listWrap.append(el('p', 'muted', t('正在读取分享链接…')));
-  body.append(subtitle, form, createdBanner, el('h3', 'pg-share-section-title', t('已有分享链接')), listWrap);
+  const extraEmbedNodes = [];
+  if (targetType === 'album'
+      && ctx.state?.features?.embed_widgets !== false
+      && !ctx.state?.site?.private
+      && (visibility === 'public' || visibility === 'unlisted')
+      && !passwordProtected
+      && /^[a-f0-9]{20}$/.test(targetId || '')) {
+    const albumEmbedBox = el('section', 'pg-share-album-embed');
+    const albumEmbedPanel = buildEmbedSnippetPanel(ctx, {
+      embedPath: `/embed/album/${encodeURIComponent(targetId)}`,
+      title,
+    });
+    albumEmbedPanel.hidden = false;
+    const embedHeading = el('h3', 'pg-share-section-title', t('嵌入博客 (<iframe>)'));
+    albumEmbedBox.append(embedHeading, el('p', 'muted form-hint', t('将此公开/仅链接可见且无密码的相册直接嵌入外部博客或文章。')), albumEmbedPanel);
+    extraEmbedNodes.push(albumEmbedBox);
+  }
+  body.append(subtitle, form, createdBanner, ...extraEmbedNodes, el('h3', 'pg-share-section-title', t('已有分享链接')), listWrap);
   dialog.append(header, body);
   document.body.append(dialog);
 
@@ -1150,6 +1281,19 @@ export async function renderShareVisitorView(ctx, view, token, version) {
     // Album showcase
     const subStats = el('span', 'muted pg-share-album-count', `${payload.total ?? items.length} ${t('张图片')}`);
     actions.append(subStats);
+
+    if (items.length > 0) {
+      const slideBtn = makeButton(t('幻灯片放映'), 'secondary small', async () => {
+        try {
+          const { openSlideshow } = await import('./slideshow.js');
+          openSlideshow(ctx, { items, startIndex: 0, title: targetTitle });
+        } catch (error) {
+          ctx.notify?.(error?.message || t('无法启动幻灯片放映'), 'error');
+        }
+      });
+      slideBtn.id = 'share-slideshow-btn';
+      actions.append(slideBtn);
+    }
 
     if (allowDownload && state.features.zip_export && (payload.total ?? items.length) > 0) {
       const zipBtn = makeButton(t('打包下载 ZIP'), 'secondary small', async () => {

@@ -11,7 +11,7 @@ final class SiteRoutes
     private const RESERVED = ['api','auth','assets','media','profile-media','brand-assets','upload','uploads','upload-plugin',
         'login','signup','logout','account','settings','manage','mine','albums','smart-albums','smart-album','timeline','trash','shares','s','modules','explore','search','tag','tags',
         'category','categories','page','pages','plugin','json','api-v1','oembed','consent','favicon.ico','robots.txt',
-        'image','album','user','system','admin','health','metrics','favicon'];
+        'image','album','user','embed','system','admin','health','metrics','favicon'];
 
     public function __construct(private readonly App $app) {}
 

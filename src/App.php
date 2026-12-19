@@ -31,6 +31,7 @@ use Gallery\Modules\TrashModule;
 use Gallery\Modules\TimelineModule;
 use Gallery\Modules\ExportModule;
 use Gallery\Modules\ShareLinksModule;
+use Gallery\Modules\EmbedModule;
 use Gallery\Modules\SmartAlbumsModule;
 use Gallery\Modules\AiModule;
 use Gallery\Modules\WebhooksModule;
@@ -136,6 +137,7 @@ final class App
         $isPage = $isPage || ($legacyAlias !== null && $legacyAlias['kind'] !== 'media');
         $isShareVisitor = ($this->features['share_links'] ?? false) && (
             preg_match('#^/s/[A-Za-z0-9_-]{8,64}(?:/media/[a-f0-9]{20}/(?:original|thumb|medium))?$#D', $path) === 1
+            || (($this->features['embed_widgets'] ?? false) && preg_match('#^/embed/s/[A-Za-z0-9_-]{8,64}$#D', $path) === 1)
             || preg_match('#^/api/(?:s|shares)/[A-Za-z0-9_-]{8,64}/unlock$#D', $path) === 1
             || preg_match('#^/api/s/[A-Za-z0-9_-]{8,64}$#D', $path) === 1
         );
@@ -227,7 +229,7 @@ final class App
             }
             $this->json(['public' => ['images' => $publicImages], 'mine' => $mine]);
         }
-        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
+        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, EmbedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
             $module = new $moduleClass($this);
             if ($module->handle($method, $path)) {
                 return;
@@ -239,18 +241,25 @@ final class App
                 $shell = file_get_contents($this->config['root_dir'] . '/public/shell.html');
                 if ($shell === false) throw new \RuntimeException('Application shell is unavailable.');
                 $siteName = htmlspecialchars((string) ($this->config['site']['name'] ?? 'PageNest Gallery'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                $accent = (new SitePresentation($this))->themeAccent();
+                $accentAttr = htmlspecialchars($accent['is_custom'] ? 'custom' : $accent['preset'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                $accentHex = htmlspecialchars($accent['hex'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
                 $shell = str_replace(
-                    ['<title>PageNest Gallery</title>', '<span id="site-name">PageNest Gallery</span>'],
-                    ['<title>' . $siteName . '</title>', '<span id="site-name">' . $siteName . '</span>'],
+                    ['<html lang="zh-CN" data-theme="light">', '<title>PageNest Gallery</title>', '<span id="site-name">PageNest Gallery</span>'],
+                    ['<html lang="zh-CN" data-theme="light" data-accent="' . $accentAttr . '">', '<title>' . $siteName . '</title>', '<span id="site-name">' . $siteName . '</span>'],
                     $shell
                 );
+                $headExtra = '<meta name="pg-accent" content="' . $accentHex . '">';
+                if ($accent['is_custom']) {
+                    $headExtra .= '<link id="site-theme-css" rel="stylesheet" href="/api/theme.css?a=' . rawurlencode(substr($accent['hex'], 1)) . '">';
+                }
                 $origin = (new MediaDelivery($this))->activeOrigin();
                 if ($origin !== null) {
                     $host = htmlspecialchars($origin, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-                    $hints = '<link rel="preconnect" href="'.$host.'" crossorigin>'
+                    $headExtra .= '<link rel="preconnect" href="'.$host.'" crossorigin>'
                         . '<link rel="dns-prefetch" href="'.$host.'">';
-                    $shell = str_replace('</head>', $hints.'</head>', $shell);
                 }
+                $shell = str_replace('</head>', $headExtra.'</head>', $shell);
                 echo AssetDelivery::html($shell, $this->config['root_dir']);
             }
             return;
@@ -263,7 +272,7 @@ final class App
         (new LanguagePreferences($this))->headers();
         header('X-Content-Type-Options: nosniff');
         header('Referrer-Policy: same-origin');
-        header('X-Frame-Options: SAMEORIGIN');
+        header('X-Frame-Options: DENY');
         header('Content-Security-Policy: ' . $this->contentSecurityPolicy());
         header('Cache-Control: no-store');
     }
@@ -274,7 +283,7 @@ final class App
         $directives = [
             'default-src' => ["'self'"], 'script-src' => ["'self'"], 'style-src' => ["'self'"],
             'img-src' => ["'self'", 'blob:', 'data:'], 'font-src' => ["'self'"], 'connect-src' => ["'self'"],
-            'object-src' => ["'none'"], 'base-uri' => ["'none'"], 'frame-ancestors' => ["'self'"], 'form-action' => ["'self'"],
+            'object-src' => ["'none'"], 'base-uri' => ["'none'"], 'frame-ancestors' => ["'none'"], 'form-action' => ["'self'"],
         ];
         if ($frameAncestor !== null) {
             $origin = parse_url($frameAncestor);

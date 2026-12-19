@@ -2,6 +2,28 @@
 const BANNER_TAGS = new Set(['P', 'BR', 'H2', 'H3', 'H4', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE', 'CODE', 'STRONG', 'EM', 'A']);
 const PROVIDERS = new Set(['none', 'plausible', 'umami']);
 const ENDPOINTS = { plausible: 'https://plausible.io/api/event', umami: 'https://gateway.umami.is/api/send' };
+const ACCENT_PRESETS = [
+  { id: 'forest', label: '森林松针', hex: '#2f6f4e' },
+  { id: 'terracotta', label: '暖陶土红', hex: '#b85a3a' },
+  { id: 'slate', label: '深岩板灰', hex: '#3b556e' },
+  { id: 'olive', label: '苔藓橄榄', hex: '#5a6b3f' },
+  { id: 'plum', label: '墨李紫', hex: '#6b4c7a' },
+];
+const ACCENT_HEX_MAP = new Map(ACCENT_PRESETS.map((p) => [p.id, p.hex]));
+
+function relativeLuminance(hex) {
+  const ch = (start) => {
+    const s = parseInt(hex.slice(start, start + 2), 16) / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5);
+}
+
+function contrastWithWhite(hex) {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return 0;
+  const lum = relativeLuminance(hex.toLowerCase());
+  return 1.05 / (lum + 0.05);
+}
 
 function node(ctx, tag, className = '', text) {
   if (ctx.el) return ctx.el(tag, className, text);
@@ -199,8 +221,116 @@ export async function renderDisplayAdmin(ctx, root, version = ctx.state.routeVer
   try {
     const result = await ctx.api('/api/manage/presentation', { signal: ctx.state.routeController?.signal }); if (!active()) return;
     loading.remove(); const settings = result.settings || {}; const form = node(ctx, 'form', 'account-settings-form'); form.id = 'site-display-form'; section.append(form);
+    const t = typeof ctx.t === 'function' ? ctx.t : (s) => s;
+
+    // Brand Accent Theme Customizer
+    const accentBlock = node(ctx, 'section', 'pg-accent-section');
+    accentBlock.id = 'accent-theme-section';
+    accentBlock.append(
+      node(ctx, 'h2', '', t('品牌主色（Accent Theme）')),
+      node(ctx, 'p', 'muted form-hint', t('为站点按钮、链接与激活态选择克制的编辑感主色，自定义色值需满足与白字 WCAG AA 对比度（≥ 4.5:1）。'))
+    );
+    const accentHidden = document.createElement('input');
+    accentHidden.type = 'hidden';
+    accentHidden.id = 'display-theme_accent';
+    accentHidden.name = 'theme_accent';
+    accentHidden.value = typeof settings.theme_accent === 'string' && settings.theme_accent ? settings.theme_accent : 'forest';
+
+    const swatchRow = node(ctx, 'div', 'pg-accent-swatches');
+    swatchRow.setAttribute('role', 'radiogroup');
+    swatchRow.setAttribute('aria-label', t('预设品牌主色'));
+    const swatchButtons = [];
+    for (const preset of ACCENT_PRESETS) {
+      const btn = node(ctx, 'button', `pg-accent-swatch is-${preset.id}`);
+      btn.type = 'button';
+      btn.dataset.accentPreset = preset.id;
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', String(accentHidden.value === preset.id));
+      const dot = node(ctx, 'span', `pg-accent-swatch-dot is-${preset.id}`);
+      const copy = node(ctx, 'span', 'pg-accent-swatch-copy');
+      copy.append(node(ctx, 'strong', '', t(preset.label)), node(ctx, 'small', 'pg-mono', preset.hex.toUpperCase()));
+      btn.append(dot, copy);
+      swatchButtons.push(btn);
+      swatchRow.append(btn);
+    }
+
+    const customRow = node(ctx, 'div', 'pg-accent-custom-row');
+    const customLabel = node(ctx, 'label', '', t('自定义主色 Hex'));
+    const customInput = document.createElement('input');
+    customInput.type = 'text';
+    customInput.id = 'display-accent-custom';
+    customInput.className = 'pg-mono';
+    customInput.maxLength = 7;
+    customInput.placeholder = '#8B3A2B';
+    customInput.value = ACCENT_HEX_MAP.has(accentHidden.value) ? '' : accentHidden.value.toUpperCase();
+    customLabel.htmlFor = customInput.id;
+    const customDot = node(ctx, 'span', 'pg-accent-live-dot');
+    customDot.setAttribute('aria-hidden', 'true');
+    const contrastBadge = node(ctx, 'span', 'badge pg-accent-contrast-badge');
+    contrastBadge.id = 'display-accent-contrast';
+    const previewBtn = node(ctx, 'span', 'pg-accent-preview-pill', t('按钮预览'));
+    previewBtn.id = 'display-accent-preview';
+    const resetAccentBtn = node(ctx, 'button', 'button ghost small', t('恢复默认'));
+    resetAccentBtn.type = 'button';
+    resetAccentBtn.id = 'display-accent-reset';
+    customRow.append(customLabel, customDot, customInput, contrastBadge, previewBtn, resetAccentBtn);
+
+    const syncAccentUi = () => {
+      const val = String(accentHidden.value || 'forest').trim().toLowerCase();
+      const hex = ACCENT_HEX_MAP.get(val) || (/^#[0-9a-f]{6}$/.test(val) ? val : '#2f6f4e');
+      for (const btn of swatchButtons) {
+        const selected = btn.dataset.accentPreset === val;
+        btn.classList.toggle('is-selected', selected);
+        btn.setAttribute('aria-checked', String(selected));
+      }
+      customDot.style.backgroundColor = hex;
+      previewBtn.style.backgroundColor = hex;
+      previewBtn.style.color = '#FFFFFF';
+      const ratio = contrastWithWhite(hex);
+      const pass = ratio >= 4.5;
+      contrastBadge.textContent = `${t('对比度')} ${ratio.toFixed(2)}:1 · ${pass ? 'AA ✓' : t('不足 4.5:1')}`;
+      contrastBadge.classList.toggle('is-pass', pass);
+      contrastBadge.classList.toggle('is-fail', !pass);
+    };
+
+    const setAccentValue = (nextValue) => {
+      accentHidden.value = nextValue;
+      accentHidden.dispatchEvent(new Event('change', { bubbles: true }));
+      syncAccentUi();
+    };
+
+    for (const btn of swatchButtons) {
+      btn.addEventListener('click', () => {
+        customInput.value = '';
+        setAccentValue(btn.dataset.accentPreset);
+      });
+    }
+    customInput.addEventListener('input', () => {
+      const raw = customInput.value.trim().toLowerCase();
+      if (/^#[0-9a-f]{6}$/.test(raw)) {
+        setAccentValue(raw);
+      } else if (raw === '') {
+        setAccentValue('forest');
+      } else {
+        accentHidden.value = raw;
+        const ratio = contrastWithWhite(raw);
+        contrastBadge.textContent = `${t('格式需为 #RRGGBB')}${ratio ? ` · ${ratio.toFixed(2)}:1` : ''}`;
+        contrastBadge.classList.remove('is-pass');
+        contrastBadge.classList.add('is-fail');
+      }
+    });
+    resetAccentBtn.addEventListener('click', () => {
+      customInput.value = '';
+      setAccentValue('forest');
+    });
+
+    accentBlock.append(accentHidden, swatchRow, customRow);
+    form.append(accentBlock);
+    syncAccentUi();
+
     form.append(node(ctx, 'h2', '', '站点横幅'), node(ctx, 'p', 'muted form-hint', '支持安全 Markdown；原始 HTML 只显示为文本，不执行脚本。'));
     const fields = {
+      theme_accent: accentHidden,
       top_banner: textField(ctx, form, 'top_banner', '顶部横幅', settings.top_banner, true, 4000),
       bottom_banner: textField(ctx, form, 'bottom_banner', '底部横幅', settings.bottom_banner, true, 4000),
       cookie_notice_enabled: checkbox(ctx, form, 'cookie_notice_enabled', '显示 Cookie 说明和选择', settings.cookie_notice_enabled),
@@ -239,13 +369,18 @@ export async function renderDisplayAdmin(ctx, root, version = ctx.state.routeVer
         else field.value = typeof source[name] === 'string' ? source[name] : '';
       }
       if (source?.analytics_provider) provider.value = PROVIDERS.has(source.analytics_provider) ? source.analytics_provider : 'none';
+      if (source?.theme_accent) {
+        accentHidden.value = source.theme_accent;
+        customInput.value = ACCENT_HEX_MAP.has(source.theme_accent) ? '' : String(source.theme_accent).toUpperCase();
+        syncAccentUi();
+      }
       chooseProvider();
     };
     dirtyBar = ctx.attachDirtyBar?.(form, {
       label: '保存展示设置',
       cleanText: '展示设置已保存；统计仍需要访问者明确选择。',
       existingSubmit: save,
-      getSnapshot: () => JSON.stringify([fields.top_banner.value, fields.bottom_banner.value, fields.cookie_notice_enabled.checked, fields.cookie_title.value, fields.cookie_text.value, fields.analytics_enabled.checked, provider.value, fields.analytics_domain.value, fields.analytics_site_id.value]),
+      getSnapshot: () => JSON.stringify([fields.theme_accent.value, fields.top_banner.value, fields.bottom_banner.value, fields.cookie_notice_enabled.checked, fields.cookie_title.value, fields.cookie_text.value, fields.analytics_enabled.checked, provider.value, fields.analytics_domain.value, fields.analytics_site_id.value]),
       onRevert: () => { applyDisplayValues(settings); dirtyBar?.markClean(); },
     });
     form.addEventListener('submit', async (event) => {

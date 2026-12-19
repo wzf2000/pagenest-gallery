@@ -81,6 +81,7 @@ PY_TESTS=(
   tests/v32-creator-editor.py
   tests/v33-visual-smart-albums.py
   tests/v34-storage-takeout.py
+  tests/v35-embed-theme.py
 )
 if [[ "$MODE" == "--full" ]]; then
   PY_TESTS+=(

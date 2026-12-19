@@ -299,6 +299,22 @@ async function mountNearDuplicatesCard(ctx, card, endpoint, { allowTrash = false
         el('span', 'muted pg-tabular', `${t('可释放')} ${bytes(group.reclaimable_bytes || 0)}`)
       );
       gHead.append(gMeta);
+      if (Array.isArray(group.items) && group.items.length >= 2) {
+        const compareBtn = makeButton(t('拉帘对比'), 'secondary small pg-compare-dup-btn', async () => {
+          try {
+            const { openCompareViewer } = await import('./compare-viewer.js');
+            openCompareViewer(ctx, {
+              left: group.items[0],
+              right: group.items[1],
+              allowTrash: Boolean(allowTrash && (!group.user_id || group.user_id === state.user?.id)),
+              onChanged,
+            });
+          } catch (error) {
+            notify?.(error?.message || t('无法打开双图对比'), 'error');
+          }
+        });
+        gHead.append(compareBtn);
+      }
 
       const list = el('div', 'pg-near-dup-grid');
       for (const item of group.items || []) {

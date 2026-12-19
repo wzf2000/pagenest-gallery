@@ -35,4 +35,6 @@ return [
     'heic_server_transcode' => false,
     // v3.3.0 feature switches
     'smart_albums' => true,
+    // v3.5.0 feature switches
+    'embed_widgets' => true,
 ];

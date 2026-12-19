@@ -83,7 +83,20 @@ export async function renderTimelineView(ctx, view, version) {
   chooseBtn.id = 'selection-toggle';
   chooseBtn.hidden = true;
 
-  tools.append(monthSelect, views, chooseBtn);
+  let timelineItems = [];
+  const slideBtn = makeButton(t('幻灯片放映'), 'ghost small', async () => {
+    if (!timelineItems.length) return;
+    try {
+      const { openSlideshow } = await import('./slideshow.js');
+      openSlideshow(ctx, { items: timelineItems, startIndex: 0, title: t('时间轴') });
+    } catch (error) {
+      ctx.notify?.(error?.message || t('无法启动幻灯片放映'), 'error');
+    }
+  });
+  slideBtn.id = 'timeline-slideshow-btn';
+  slideBtn.hidden = true;
+
+  tools.append(monthSelect, views, slideBtn, chooseBtn);
   header.append(...(scopeGroup ? [scopeGroup] : []), mediaBar, tools);
   subbar.append(header);
 
@@ -219,6 +232,8 @@ export async function renderTimelineView(ctx, view, version) {
   function renderData(data, qs) {
     clearGrids();
     const items = Array.isArray(data.items) ? data.items : [];
+    timelineItems = items;
+    slideBtn.hidden = !items.length;
     const monthsMeta = Array.isArray(data.months) ? data.months : [];
     const total = Number(data.total || 0);
     const pages = Math.max(1, Number(data.pages || 1));

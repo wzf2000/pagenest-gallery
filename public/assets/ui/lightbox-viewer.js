@@ -24,6 +24,7 @@ function viewerIcon(name) {
     next: ['m9 18 6-6-6-6'],
     sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z'],
     star: ['m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2Z'],
+    play: ['M6 4l14 8-14 8V4Z'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({
@@ -782,6 +783,27 @@ export function createLightboxViewer({
       favBtn.title = `${t(isFav ? '取消收藏' : '收藏')} (s)`;
       actions.append(favBtn);
     }
+
+    const launchSlideshow = async () => {
+      const current = state.currentImage;
+      if (!current) return;
+      const pool = Array.isArray(state.galleryItems) && state.galleryItems.some((item) => item.id === current.id)
+        ? state.galleryItems
+        : [current];
+      const startIndex = Math.max(0, pool.findIndex((item) => item.id === current.id));
+      try {
+        const { openSlideshow } = await import('./slideshow.js');
+        openSlideshow({ t, el, notify, dateText }, { items: pool, startIndex, title: state.album?.title || current.title || '' });
+      } catch (error) {
+        notify(error?.message || t('无法启动幻灯片放映'), 'error');
+      }
+    };
+    const slideBtn = makeButton('', 'ghost small viewer-slideshow-btn', launchSlideshow);
+    slideBtn.id = 'viewer-slideshow-btn';
+    slideBtn.append(viewerIcon('play'));
+    slideBtn.setAttribute('aria-label', `${t('幻灯片放映')} (p)`);
+    slideBtn.title = `${t('幻灯片放映')} (p)`;
+    actions.append(slideBtn);
 
     actions.append(inspectorBtn);
 
@@ -2038,6 +2060,15 @@ export function createLightboxViewer({
       if (favBtn && !favBtn.disabled) {
         event.preventDefault();
         favBtn.click();
+        return true;
+      }
+      return false;
+    }
+    if (lower === 'p' && !event.shiftKey) {
+      const slideBtn = $('#viewer-slideshow-btn', activePageEl);
+      if (slideBtn) {
+        event.preventDefault();
+        slideBtn.click();
         return true;
       }
       return false;

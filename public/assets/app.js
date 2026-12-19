@@ -102,6 +102,37 @@ function setTheme(theme) {
     }
   }
   $('meta[name="theme-color"]')?.setAttribute('content', dark ? '#141816' : '#F7F6F2');
+  applyAccentTheme(state.site?.display?.theme_accent_meta);
+}
+function applyAccentTheme(meta) {
+  const root = document.documentElement;
+  if (!meta || typeof meta !== 'object') return;
+  const preset = meta.is_custom ? 'custom' : (meta.preset || 'forest');
+  root.dataset.accent = preset;
+  const existingLink = document.getElementById('site-theme-css');
+  const dark = root.dataset.theme === 'dark';
+  if (meta.is_custom && typeof meta.hex === 'string' && /^#[0-9a-f]{6}$/i.test(meta.hex)) {
+    const href = `/api/theme.css?a=${encodeURIComponent(meta.hex.slice(1).toLowerCase())}`;
+    if (existingLink) {
+      if (existingLink.getAttribute('href') !== href) existingLink.setAttribute('href', href);
+    } else {
+      const link = document.createElement('link');
+      link.id = 'site-theme-css';
+      link.rel = 'stylesheet';
+      link.href = href;
+      document.head.append(link);
+    }
+    root.style.setProperty('--pg-accent', dark ? meta.dark : meta.hex);
+    root.style.setProperty('--pg-accent-hover', dark ? meta.dark_hover : meta.hover);
+    root.style.setProperty('--pg-accent-tint', dark ? meta.dark_tint : meta.tint);
+    root.style.setProperty('--pg-accent-dark', meta.dark);
+    root.style.setProperty('--pg-accent-ink', dark ? meta.dark_ink : (meta.ink || '#ffffff'));
+  } else {
+    existingLink?.remove();
+    for (const prop of ['--pg-accent', '--pg-accent-hover', '--pg-accent-tint', '--pg-accent-dark', '--pg-accent-ink']) {
+      root.style.removeProperty(prop);
+    }
+  }
 }
 let themeSwitchFrame = 0;
 function applyThemeAnimated(value) {
@@ -1883,13 +1914,31 @@ async function renderGallery(version, { mine = false, album = null, search = fal
       const shareLinksBtn = makeButton(t('管理分享链接'), 'secondary small', async () => {
         try {
           const { openShareManagerDialog } = await import('./ui/shares-ui.js');
-          await openShareManagerDialog(uiContext(), { targetType: 'album', targetId: album.id, title: album.title });
+          await openShareManagerDialog(uiContext(), {
+            targetType: 'album',
+            targetId: album.id,
+            title: album.title,
+            visibility: album.visibility,
+            passwordProtected: Boolean(album.password_protected),
+          });
         } catch (error) {
           notify(error.message, 'error');
         }
       });
       shareLinksBtn.id = 'album-share-links';
       actions.append(shareLinksBtn);
+    }
+    if (Number(album.image_count) > 0) {
+      const slideBtn = makeButton(t('幻灯片放映'), 'secondary small', async () => {
+        try {
+          const { openSlideshow } = await import('./ui/slideshow.js');
+          openSlideshow(uiContext(), { items: state.galleryItems, startIndex: 0, title: album.title || t('幻灯片放映') });
+        } catch (error) {
+          notify(error.message, 'error');
+        }
+      });
+      slideBtn.id = 'album-slideshow-btn';
+      actions.append(slideBtn);
     }
     const first = el('div', 'album-owner-row'); first.append(owner, actions);
     const details = el('div', 'album-details');
@@ -1963,8 +2012,20 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   setGalleryContext(params, result); grid.replaceChildren(); grid.removeAttribute('aria-busy');
   listing.title.textContent = album && !album.owned ? `共 ${result.total} 张图片` : `${title} (${result.total})`;
   listing.title.title = `${title} (${result.total})`;
-  if (!result.items.length) { $('#album-zip-export')?.remove(); const empty = emptyState(isFavorites ? t('还没有收藏的图片') : state.query ? '没有找到匹配的图片' : '这里还没有图片', isFavorites ? t('在灯箱或图片卡片上点击星标即可加入收藏。') : state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && !isFavorites && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
+  if (!result.items.length) { $('#album-zip-export')?.remove(); $('#album-slideshow-btn')?.remove(); const empty = emptyState(isFavorites ? t('还没有收藏的图片') : state.query ? '没有找到匹配的图片' : '这里还没有图片', isFavorites ? t('在灯箱或图片卡片上点击星标即可加入收藏。') : state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && !isFavorites && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
   fillGrid(grid, result.items);
+  if (isFavorites && result.items.length > 0) {
+    const favSlideBtn = makeButton(t('幻灯片放映'), 'ghost small', async () => {
+      try {
+        const { openSlideshow } = await import('./ui/slideshow.js');
+        openSlideshow(uiContext(), { items: state.galleryItems, startIndex: 0, title: t('我的收藏') });
+      } catch (error) {
+        notify(error.message, 'error');
+      }
+    });
+    favSlideBtn.id = 'favorites-slideshow-btn';
+    listing.tools.append(favSlideBtn);
+  }
   if (album && album.owned && result.items.length > 1) {
     mountAlbumReorder(grid, reorderBar, album, listing.tools, version);
   }
@@ -2172,12 +2233,32 @@ function renderBulkToolbar() {
       zip.id = 'bulk-zip-export'; zip.dataset.requiresSelection = '';
       toolbar.append(zip);
     }
+    const compareBtn = makeButton(t('对比两张图片'), 'secondary small', async () => {
+      const picked = selected();
+      if (picked.length !== 2) return;
+      try {
+        const { openCompareViewer } = await import('./ui/compare-viewer.js');
+        openCompareViewer(uiContext(), {
+          left: picked[0],
+          right: picked[1],
+          allowTrash: picked.every((img) => Boolean(img.owned)),
+          onChanged: () => renderRoute(),
+        });
+      } catch (error) {
+        notify(error.message, 'error');
+      }
+    });
+    compareBtn.id = 'bulk-compare-btn';
+    compareBtn.disabled = state.selected.size !== 2;
+    toolbar.append(compareBtn);
     toolbar.append(clear, exit);
   }
   const owned = state.galleryItems.filter(image => image.owned), all = $('#gallery-select-all', toolbar);
   all.checked = owned.length > 0 && owned.every(image => state.selected.has(image.id)); all.indeterminate = state.selected.size > 0 && !all.checked;
   const count = $('#bulk-selection-count', toolbar), text = `全选 · ${state.selected.size} 项`; if (count.textContent !== text) count.textContent = text;
   $$('[data-requires-selection]', toolbar).forEach(button => { button.disabled = !state.selected.size || button.dataset.zipBusy === 'true'; });
+  const compareBtn = $('#bulk-compare-btn', toolbar);
+  if (compareBtn) compareBtn.disabled = selected().length !== 2;
 }
 async function openBulkEditDialog(options = {}) {
   const ids = [...(options.ids || state.selected)];
@@ -2326,6 +2407,7 @@ function openShortcutsDialog() {
         [['i'], t('展开或收起右侧信息栏')],
         [['c'], t('一键复制当前默认格式')],
         [['s'], t('收藏或取消收藏')],
+        [['p'], t('启动幻灯片放映')],
         [['d'], t('下载原图 / 原视频')],
       ],
     },
@@ -2720,7 +2802,7 @@ async function renderSharedAdministration(path, version) {
   table.append(thead, body); wrap.append(table); card.append(wrap); content.append(card);
 }
 
-function applySite(site) { const previous = state.site.name; state.site = site; updateAccount(); refreshSiteChrome(); if (typeof previous === 'string' && document.title.endsWith(previous)) document.title = document.title.slice(0, -previous.length) + site.name; }
+function applySite(site) { const previous = state.site.name; state.site = site; applyAccentTheme(site?.display?.theme_accent_meta); updateAccount(); refreshSiteChrome(); if (typeof previous === 'string' && document.title.endsWith(previous)) document.title = document.title.slice(0, -previous.length) + site.name; }
 async function refreshSite() {
   const consentAccepted = state.site.consent?.accepted === true;
   const result = await api('/api/site'); applySite(result.site);

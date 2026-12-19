@@ -410,6 +410,66 @@ final class ShareLinks
         ];
     }
 
+    /** Active, passwordless payload strictly for /embed/s/:token widgets. */
+    public function embedPayload(string $token, int $limit = 24): array
+    {
+        $resolved = $this->resolveActive($token);
+        $share = $resolved['share'];
+        if (!empty($share['password_hash'])) {
+            throw new HttpError(403, '受密码保护的分享链接不支持嵌入');
+        }
+        $allowDownload = (bool) (int) $share['allow_download'];
+        $limit = max(1, min(48, $limit));
+
+        if ($share['target_type'] === 'image') {
+            $item = $this->visitorImageView($resolved['image'], $share['token'], $allowDownload);
+            return [
+                'target_type' => 'image',
+                'title' => (string) ($item['title'] ?: $item['filename'] ?: $share['label'] ?: '分享图片'),
+                'allow_download' => $allowDownload,
+                'items' => [$item],
+                'total' => 1,
+            ];
+        }
+
+        $album = $resolved['album'];
+        $orderSql = ($album['default_sort'] ?? 'recent') === 'manual'
+            ? 'COALESCE(album_position, 2147483647) ASC, created_at DESC, id DESC'
+            : match ($album['default_sort'] ?? 'recent') {
+                'oldest' => 'created_at ASC, id ASC',
+                'captured' => 'COALESCE(captured_at, created_at) DESC, id DESC',
+                'title' => 'LOWER(title) ASC, created_at DESC',
+                default => 'created_at DESC, id DESC',
+            };
+        $stmt = $this->app->db->prepare(
+            "SELECT * FROM images WHERE album_id = ? AND user_id = ? AND deleted_at IS NULL AND moderation_status = 'approved' ORDER BY $orderSql LIMIT " . ($limit * 2)
+        );
+        $stmt->execute([$album['id'], $share['user_id']]);
+        $visibleRows = [];
+        $total = 0;
+        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+            if (!MediaPolicy::expiryVisible($row['expires_at'] ?? null)) {
+                continue;
+            }
+            $total++;
+            if (count($visibleRows) < $limit) {
+                $visibleRows[] = $row;
+            }
+        }
+        $stmt->closeCursor();
+        $items = array_map(
+            fn (array $row): array => $this->visitorImageView($row, $share['token'], $allowDownload),
+            $visibleRows
+        );
+        return [
+            'target_type' => 'album',
+            'title' => (string) ($album['title'] ?: $share['label'] ?: '分享相册'),
+            'allow_download' => $allowDownload,
+            'items' => $items,
+            'total' => $total,
+        ];
+    }
+
     public function resolveMediaTarget(string $token, string $imageId, string $variant, bool $download): array
     {
         if (!in_array($variant, ['original', 'thumb', 'medium'], true)) {

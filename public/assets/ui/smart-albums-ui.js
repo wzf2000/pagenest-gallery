@@ -405,6 +405,18 @@ export async function renderSmartAlbumDetail(ctx, root, id, version = ctx.state?
     if (album.query_text) {
       actions.append(routeLink(t('在高级搜索中打开'), '/search/images?q=' + encodeURIComponent(album.query_text), 'button secondary small'));
     }
+    if (items.length > 0) {
+      const slideBtn = makeButton(t('幻灯片放映'), 'secondary small', async () => {
+        try {
+          const { openSlideshow } = await import('./slideshow.js');
+          openSlideshow(ctx, { items, startIndex: 0, title: album.title || t('智能相册') });
+        } catch (error) {
+          notify?.(error?.message || t('无法启动幻灯片放映'), 'error');
+        }
+      });
+      slideBtn.id = 'smart-album-slideshow-btn';
+      actions.append(slideBtn);
+    }
     if (album.owned) {
       const editBtn = makeButton(t('编辑'), 'secondary small', () => {
         openSmartAlbumDialog(ctx, {

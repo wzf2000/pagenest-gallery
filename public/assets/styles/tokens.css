@@ -19,8 +19,9 @@
   --pg-line-strong: #CFC8BA;
   --pg-control-border: #8A8478;
 
-  --pg-accent: #355848;
-  --pg-accent-hover: #254034;
+  --pg-accent: #2F6F4E;
+  --pg-accent-hover: #23553B;
+  --pg-accent-dark: #7CB897;
   --pg-accent-ink: #FFFFFF;
   --pg-secondary: #7A6348;
   --pg-danger: #B9382C;
@@ -96,8 +97,9 @@
   --pg-line-strong: #3F4E46;
   --pg-control-border: #5E7267;
 
-  --pg-accent: #7CB096;
-  --pg-accent-hover: #9BC6B1;
+  --pg-accent: #7CB897;
+  --pg-accent-hover: #9CCAB0;
+  --pg-accent-dark: #7CB897;
   --pg-accent-ink: #0F1A14;
   --pg-secondary: #C4AD8D;
   --pg-danger: #F28B82;
@@ -132,8 +134,9 @@
     --pg-line-strong: #3F4E46;
     --pg-control-border: #5E7267;
 
-    --pg-accent: #7CB096;
-    --pg-accent-hover: #9BC6B1;
+    --pg-accent: #7CB897;
+    --pg-accent-hover: #9CCAB0;
+    --pg-accent-dark: #7CB897;
     --pg-accent-ink: #0F1A14;
     --pg-secondary: #C4AD8D;
     --pg-danger: #F28B82;
@@ -148,6 +151,97 @@
 
     --pg-scrim: rgba(8, 12, 10, 0.68);
     --pg-shadow-float: 0 14px 36px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.28);
+  }
+}
+
+/* Wave E: Curated Editorial Brand Accent Presets (WCAG AA >= 4.5:1) */
+:root[data-accent="forest"] {
+  --pg-accent: #2F6F4E;
+  --pg-accent-hover: #23553B;
+  --pg-accent-tint: #E8F0EC;
+  --pg-accent-dark: #7CB897;
+  --pg-accent-ink: #FFFFFF;
+}
+:root[data-accent="terracotta"] {
+  --pg-accent: #B85A3A;
+  --pg-accent-hover: #94462C;
+  --pg-accent-tint: #F7ECE8;
+  --pg-accent-dark: #E19175;
+  --pg-accent-ink: #FFFFFF;
+}
+:root[data-accent="slate"] {
+  --pg-accent: #3B556E;
+  --pg-accent-hover: #2C4155;
+  --pg-accent-tint: #E9EEF2;
+  --pg-accent-dark: #8EAAC5;
+  --pg-accent-ink: #FFFFFF;
+}
+:root[data-accent="olive"] {
+  --pg-accent: #5A6B3F;
+  --pg-accent-hover: #455330;
+  --pg-accent-tint: #EDF0E8;
+  --pg-accent-dark: #A5B584;
+  --pg-accent-ink: #FFFFFF;
+}
+:root[data-accent="plum"] {
+  --pg-accent: #6B4C7A;
+  --pg-accent-hover: #52395F;
+  --pg-accent-tint: #F0EBF3;
+  --pg-accent-dark: #B797C6;
+  --pg-accent-ink: #FFFFFF;
+}
+
+:root[data-theme="dark"][data-accent="forest"] {
+  --pg-accent: #7CB897;
+  --pg-accent-hover: #9CCAB0;
+  --pg-accent-tint: #21332A;
+  --pg-accent-dark: #7CB897;
+  --pg-accent-ink: #0F1A14;
+}
+:root[data-theme="dark"][data-accent="terracotta"] {
+  --pg-accent: #E19175;
+  --pg-accent-hover: #ECB09B;
+  --pg-accent-tint: #36221C;
+  --pg-accent-dark: #E19175;
+  --pg-accent-ink: #1A100C;
+}
+:root[data-theme="dark"][data-accent="slate"] {
+  --pg-accent: #8EAAC5;
+  --pg-accent-hover: #AEC3D7;
+  --pg-accent-tint: #202B35;
+  --pg-accent-dark: #8EAAC5;
+  --pg-accent-ink: #0E161D;
+}
+:root[data-theme="dark"][data-accent="olive"] {
+  --pg-accent: #A5B584;
+  --pg-accent-hover: #BCC9A2;
+  --pg-accent-tint: #293020;
+  --pg-accent-dark: #A5B584;
+  --pg-accent-ink: #14190E;
+}
+:root[data-theme="dark"][data-accent="plum"] {
+  --pg-accent: #B797C6;
+  --pg-accent-hover: #CBB3D7;
+  --pg-accent-tint: #2F2435;
+  --pg-accent-dark: #B797C6;
+  --pg-accent-ink: #17101B;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-accent="forest"] {
+    --pg-accent: #7CB897; --pg-accent-hover: #9CCAB0; --pg-accent-tint: #21332A; --pg-accent-dark: #7CB897; --pg-accent-ink: #0F1A14;
+  }
+  :root:not([data-theme="light"])[data-accent="terracotta"] {
+    --pg-accent: #E19175; --pg-accent-hover: #ECB09B; --pg-accent-tint: #36221C; --pg-accent-dark: #E19175; --pg-accent-ink: #1A100C;
+  }
+  :root:not([data-theme="light"])[data-accent="slate"] {
+    --pg-accent: #8EAAC5; --pg-accent-hover: #AEC3D7; --pg-accent-tint: #202B35; --pg-accent-dark: #8EAAC5; --pg-accent-ink: #0E161D;
+  }
+  :root:not([data-theme="light"])[data-accent="olive"] {
+    --pg-accent: #A5B584; --pg-accent-hover: #BCC9A2; --pg-accent-tint: #293020; --pg-accent-dark: #A5B584; --pg-accent-ink: #14190E;
+  }
+  :root:not([data-theme="light"])[data-accent="plum"] {
+    --pg-accent: #B797C6; --pg-accent-hover: #CBB3D7; --pg-accent-tint: #2F2435; --pg-accent-dark: #B797C6; --pg-accent-ink: #17101B;
   }
 }
 
