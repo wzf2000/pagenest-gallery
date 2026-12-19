@@ -105,6 +105,44 @@ final class AssetDelivery
             }, $shell);
     }
 
+    private const ROOT_PWA = [
+        '/manifest.webmanifest' => ['file' => 'manifest.webmanifest', 'mime' => 'application/manifest+json; charset=utf-8', 'cache' => 'public, no-cache, must-revalidate'],
+        '/sw.js' => ['file' => 'sw.js', 'mime' => 'application/javascript; charset=utf-8', 'cache' => 'no-cache'],
+    ];
+
+    /** Public PWA manifest and Service Worker at webroot; never opens an app session. */
+    public static function serveRootAsset(string $path, string $method, ?string $root = null): never
+    {
+        $root ??= dirname(__DIR__);
+        header('X-Content-Type-Options: nosniff');
+        $spec = self::ROOT_PWA[$path] ?? null;
+        if ($spec === null) self::missing();
+        if (!in_array($method, ['GET', 'HEAD'], true)) {
+            header('Allow: GET, HEAD'); header('Cache-Control: no-store'); http_response_code(405); exit;
+        }
+        $publicDir = realpath($root . '/public');
+        $candidate = $root . '/public/' . $spec['file'];
+        if ($publicDir === false || is_link($root . '/public') || is_link($candidate)) self::missing();
+        $file = realpath($candidate);
+        if ($file === false || !str_starts_with($file, $publicDir . '/') || !is_file($file)) self::missing();
+        $etag = '"' . hash_file('sha256', $file) . '"';
+        $mtime = filemtime($file);
+        header('Content-Type: ' . $spec['mime']);
+        header('Cache-Control: ' . $spec['cache']);
+        if ($path === '/sw.js') header('Service-Worker-Allowed: /');
+        header('ETag: ' . $etag);
+        header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $mtime) . ' GMT');
+        $condition = $_SERVER['HTTP_IF_NONE_MATCH'] ?? null;
+        if (is_string($condition) && self::matches($condition, $etag)) { http_response_code(304); exit; }
+        if ($condition === null && is_string($_SERVER['HTTP_IF_MODIFIED_SINCE'] ?? null)) {
+            $since = strtotime($_SERVER['HTTP_IF_MODIFIED_SINCE']);
+            if ($since !== false && $since >= $mtime) { http_response_code(304); exit; }
+        }
+        header('Content-Length: ' . filesize($file));
+        if ($method !== 'HEAD') readfile($file);
+        exit;
+    }
+
     /** PHP development-server equivalent of the production Nginx static locations. */
     public static function serve(string $path, string $method, ?string $root = null): never
     {

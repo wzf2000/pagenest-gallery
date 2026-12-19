@@ -52,17 +52,17 @@ final class ContentMetadata
      * $createdUpload is trusted caller context for a newly inserted guest upload.
      * Never obtain this flag from request input. Existing guest content is immutable.
      */
-    public function apply(string $imageId, array $input, bool $createdUpload = false): void
+    public function apply(string $imageId, array $input, bool $createdUpload = false, bool $syncSearch = true): void
     {
         $fields = $this->validateInput($input);
         if ($fields === []) {
             return;
         }
         if (self::$readModels !== null) unset(self::$readModels[$this->app]);
-        $query = $this->app->db->prepare('SELECT user_id FROM images WHERE id = ?');
+        $query = $this->app->db->prepare('SELECT user_id, deleted_at FROM images WHERE id = ?');
         $query->execute([$imageId]);
         $image = $query->fetch();
-        if (!$image) {
+        if (!$image || ($image['deleted_at'] ?? null) !== null) {
             throw new HttpError(404, '未找到该图片');
         }
         if (!$createdUpload) {
@@ -93,6 +93,9 @@ final class ContentMetadata
                 }
                 $query = $this->app->db->prepare('UPDATE images SET updated_at = ? WHERE id = ?');
                 $query->execute([$this->app->now(), $imageId]);
+                if ($syncSearch) {
+                    SearchIndex::syncImage($this->app->db, $imageId);
+                }
             }
             if ($transaction) {
                 $this->app->db->commit();

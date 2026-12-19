@@ -25,4 +25,20 @@ return [
     'upload_limits' => true,
     'ip_bans' => true,
     'custom_pages' => true,
+    // v3.0.0 feature switches
+    'trash' => true,
+    'zip_export' => true,
+    'timeline' => true,
+    'share_links' => true,
+    'webhooks' => true,
+    'ai_tagging' => false,
+    'heic_server_transcode' => false,
+    // v3.3.0 feature switches
+    'smart_albums' => true,
+    // v3.5.0 feature switches
+    'embed_widgets' => true,
+    // v3.6.0 feature switches
+    'photo_map' => true,
+    // v3.7.0 feature switches
+    'rss_feeds' => true,
 ];

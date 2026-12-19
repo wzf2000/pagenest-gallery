@@ -44,14 +44,14 @@ Configure local gitignored `ops/deploy.env` (see `deploy/deploy.env.example`), t
 Create a tagged release via Git + GitHub Actions:
 
 ```sh
-git tag -a v1.0.0 -m "Release v1.0.0"
-git push origin v1.0.0
+git tag -a v3.0.0 -m "Release v3.0.0"
+git push origin v3.0.0
 ```
 
 Once `.github/workflows/release.yml` finishes publishing the verified tarball and `SHA256SUMS.txt`:
 
 ```sh
-./scripts/deploy.sh --from-release v1.0.0 --confirm-production
+./scripts/deploy.sh --from-release v3.0.0 --confirm-production
 ```
 
 ### 3. Deploy Directly from Clean Local Git HEAD
@@ -67,3 +67,89 @@ Atomically flip `current` back to the previous retained code release and reload 
 ```sh
 ./scripts/deploy.sh --rollback --confirm-production
 ```
+
+### 5. Upgrading Existing `schema 7` / `schema 8` / `schema 9` Databases to `schema 10` (`v3.7`)
+
+Before switching production traffic (or right after deploying the release before opening public requests), back up and migrate the SQLite database explicitly with `APP_VAR_DIR` pointing to the private runtime directory (`bin/migrate.php` handles `schema 7 → 8 → 9 → 10`, `8 → 9 → 10`, and `9 → 10` atomically):
+
+```sh
+# 1. Inspect current schema version and integrity (read-only)
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/migrate.php --check
+
+# 2. Create a verified timestamped backup via VACUUM INTO under <APP_VAR_DIR>/backups/
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/migrate.php --backup-only
+
+# 3. Apply additive migration inside BEGIN IMMEDIATE and verify integrity_check
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/migrate.php --execute
+
+# 4. Backfill EXIF captured_at and populate the SQLite FTS5 search index
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/rebuild-search-index.php
+
+# 5. Backfill pure PHP GD perceptual dHash & 5-color palettes (preview first)
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/backfill-visual-index.php --dry-run --limit=200
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/backfill-visual-index.php --execute --limit=200
+
+# 6. Optional: convert legacy .th.png / .md.png derivatives to WebP (bounded batches)
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/rebuild-derivatives.php --dry-run --limit=50
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/rebuild-derivatives.php --execute --limit=50
+```
+
+### 6. Resumable Cross-Profile Storage Migration (`bin/storage-migrate.php`)
+
+Never modify an existing storage profile's bucket, endpoint, prefix, or fingerprint in place. Instead, register a second profile in `APP_STORAGE_PROFILES` and migrate batches safely:
+
+```sh
+# Preview candidate count (read-only, zero DB/object writes)
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime \
+  php current/bin/storage-migrate.php --from=local --to=s3_target --batch=50 --dry-run
+
+# Migrate a verified batch and enqueue unreferenced source keys in storage_cleanup AFTER commit
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime \
+  php current/bin/storage-migrate.php --from=local --to=s3_target --batch=50 --verify-sha256 --delete-source --execute
+
+# Drain storage_cleanup only after validating live HTTP reads on the target profile
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime php current/bin/storage-cleanup.php 50
+```
+
+### 7. Portable Takeout Archive Export & Import (`pagenest-takeout-v1`)
+
+Export structured metadata (excluding password hashes, emails, TOTP secrets, API keys, delete hashes, and internal storage paths) plus SHA-256-verified originals outside `public/` and `APP_VAR_DIR`:
+
+```sh
+# Dry-run & export (creates 0700 dirs and 0600 manifest/media)
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime \
+  php current/bin/export-archive.php --out=/abs/takeout-dir --user=alice --dry-run
+APP_VAR_DIR=/srv/pagenest-gallery/private/runtime \
+  php current/bin/export-archive.php --out=/abs/takeout-dir --user=alice --execute
+
+# Validate & idempotently import into an existing active target account on another instance
+APP_VAR_DIR=/srv/new-gallery/private/runtime \
+  php current/bin/import-archive.php --in=/abs/takeout-dir --user=alice --dry-run
+APP_VAR_DIR=/srv/new-gallery/private/runtime \
+  php current/bin/import-archive.php --in=/abs/takeout-dir --user=alice --execute
+```
+
+### 8. Background Workers & Optional systemd Timers
+
+Install the maintenance unit templates from `deploy/systemd/` as needed:
+
+- **Core Maintenance (`gallery-img-maintain.timer`)**: runs `bin/media-expiry.php --execute` (including soft-delete Recycle Bin purge) and `bin/storage-cleanup.php` + `bin/uploads-cleanup.php`.
+- **Async Webhooks (`deploy/systemd/gallery-img-webhook.{service,timer}.example`)**: runs `bin/webhook-deliver.php --limit=50` every 30s when `webhooks` is enabled.
+- **Optional AI Vision & OCR (`deploy/systemd/gallery-img-ai.{service,timer}.example`)**: runs `bin/ai-worker.php --limit=10` every 30s (exits immediately as a no-op unless `ai_tagging => true`).
+
+```sh
+sudo cp deploy/systemd/gallery-img-webhook.service.example /etc/systemd/system/gallery-img-webhook.service
+sudo cp deploy/systemd/gallery-img-webhook.timer.example /etc/systemd/system/gallery-img-webhook.timer
+sudo cp deploy/systemd/gallery-img-ai.service.example /etc/systemd/system/gallery-img-ai.service
+sudo cp deploy/systemd/gallery-img-ai.timer.example /etc/systemd/system/gallery-img-ai.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now gallery-img-webhook.timer
+# Enable AI worker only if APP_FEATURES enables ai_tagging:
+sudo systemctl enable --now gallery-img-ai.timer
+```
+
+### 9. Reverse-Proxy Notes for Waves E–G Features
+
+- **Embed Widgets (`embed_widgets => true`)**: Do not override `X-Frame-Options` globally in Nginx with `add_header ... always;` if you want `/embed/album/:id` and `/embed/s/:token` to remain iframe-embeddable. PageNest already emits `X-Frame-Options: DENY` and `frame-ancestors 'none'` on every other route and every error response, and emits `frame-ancestors *` strictly on `200 OK` `/embed/*` responses.
+- **Public Atom Feeds (`rss_feeds => true`)**: `/feed.xml` and `/user/:username/feed.xml` emit `Cache-Control: public, max-age=60` and weak `ETag` headers for conditional `304 Not Modified` responses. Disable via `APP_FEATURES='{"rss_feeds":false}'`; private-site mode (`APP_SITE_PRIVATE=1`) automatically returns `404` and omits HTML auto-discovery tags.
+- **Privacy GPS Map (`photo_map => true`)**: `/map` uses strictly embedded self-hosted SVG continent paths (zero external tile hosts) and requires zero CSP relaxations. `users.store_location` defaults to `0` (OFF) for every account.

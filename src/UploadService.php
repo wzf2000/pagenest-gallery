@@ -28,6 +28,15 @@ final class UploadService
         'video/webm' => 'webm',
     ];
 
+    public static function supportsWebp(): bool
+    {
+        if (!function_exists('imagewebp')) {
+            return false;
+        }
+        $gd = gd_info();
+        return (bool) ($gd['WebP Support'] ?? false);
+    }
+
     /** Public capabilities reflect this server's actual GD decoder support. */
     public static function supportedMimes(): array
     {
@@ -229,7 +238,59 @@ final class UploadService
             }
             throw $error;
         }
+        $this->dispatchUploadWebhooks($items);
+        AiVision::enqueueOnUpload($this->app, $items);
         return ['items' => $items, 'delete_tokens' => $tokens];
+    }
+
+    private function dispatchUploadWebhooks(array $items): void
+    {
+        if (!($this->app->features['webhooks'] ?? false) || $items === []) {
+            return;
+        }
+        $addedBytes = 0;
+        $routes = new SiteRoutes($this->app);
+        foreach ($items as $item) {
+            if (!empty($item['duplicate_reused'])) {
+                continue;
+            }
+            $addedBytes += max(0, (int) ($item['size'] ?? 0));
+            Webhooks::dispatch($this->app, 'image.uploaded', [
+                'image_id' => $item['id'],
+                'title' => $item['title'],
+                'filename' => $item['filename'],
+                'mime' => $item['mime'],
+                'width' => (int) $item['width'],
+                'height' => (int) $item['height'],
+                'size' => (int) $item['size'],
+                'visibility' => $item['visibility'],
+                'moderation_status' => $item['moderation_status'] ?? 'approved',
+                'album_id' => $item['album_id'],
+                'user_id' => $item['user_id'],
+                'username' => $this->app->user['username'] ?? '',
+                'url_viewer' => $this->app->baseUrl() . $routes->viewer('image', (string) $item['id'], (string) $item['title']),
+            ]);
+        }
+        if ($this->app->user !== null && $addedBytes > 0) {
+            $usage = StorageQuota::userUsage($this->app, $this->app->user['id']);
+            $limit = $usage['limit_bytes'];
+            if ($limit !== null && $limit > 0 && ($usage['usage_percent'] ?? 0.0) >= 80.0) {
+                $prevUsed = max(0, (int) $usage['used_bytes'] - $addedBytes);
+                $prevPct = ($prevUsed / $limit) * 100.0;
+                $crossed = ($prevPct < 80.0 && $usage['usage_percent'] >= 80.0)
+                    || ($prevPct < 95.0 && $usage['usage_percent'] >= 95.0);
+                if ($crossed) {
+                    Webhooks::dispatch($this->app, 'quota.warning', [
+                        'user_id' => $this->app->user['id'],
+                        'username' => $this->app->user['username'] ?? '',
+                        'used_bytes' => $usage['used_bytes'],
+                        'limit_bytes' => $limit,
+                        'remaining_bytes' => $usage['remaining_bytes'],
+                        'usage_percent' => $usage['usage_percent'],
+                    ]);
+                }
+            }
+        }
     }
 
     public function visibility(mixed $value): string
@@ -245,8 +306,19 @@ final class UploadService
 
     public function albumId(mixed $value): ?string
     {
+        $pinned = $this->app->apiAuthenticated ? ($this->app->apiKey['album_id'] ?? null) : null;
         if ($value === null || $value === '') {
-            return null;
+            if ($pinned === null) {
+                return null;
+            }
+            $value = $pinned;
+        } elseif ($pinned !== null) {
+            if (!is_string($value) || !preg_match('/^[a-f0-9]{20}$/D', $value)) {
+                throw new HttpError(422, '相册标识无效');
+            }
+            if ($value !== $pinned) {
+                throw new HttpError(403, '该 API 密钥已限定只能上传到指定相册');
+            }
         }
         $this->app->requireFeature('albums');
         $user = $this->app->requireUser();
@@ -295,50 +367,104 @@ final class UploadService
         }
         $detectedMime = (new \finfo(FILEINFO_MIME_TYPE))->file($source);
         $mime = is_string($detectedMime) ? self::canonicalImageMime($detectedMime) : '';
-        $isVideo = isset(self::VIDEO_TYPES[$mime]);
-        if ($isVideo) $this->app->requireFeature('video_uploads');
-        $allowed = $this->app->config['allowed_upload_mimes'] ?? [...self::supportedMimes(), ...array_keys(self::VIDEO_TYPES)];
-        if (!in_array($mime, $allowed, true)) throw new HttpError(415, '该媒体格式已被站点上传设置禁用');
         $sourceHash = hash_file('sha256', $source);
         if (!is_string($sourceHash)) throw new \RuntimeException('Unable to hash uploaded media.');
-        try {
-            $capture = $isVideo ? ['exif' => [], 'orientation' => 1, 'panorama' => false] : ImageMetadata::read($source, $mime);
-        } catch (\UnexpectedValueException) {
-            throw new HttpError(415, '图片的拍摄信息结构无效，请检查文件后重新上传');
-        }
-        if ($isVideo) {
-            $video = (new VideoService($this->app))->decodeFrame($source, $mime);
-            $image = $video['image'];
-            $width = $video['width'];
-            $height = $video['height'];
-            $extension = self::VIDEO_TYPES[$mime];
-        } else {
-            $info = @getimagesize($source);
-            if (!in_array($mime, self::supportedMimes(), true) || $info === false
-                || self::canonicalImageMime($info['mime'] ?? '') !== $mime) {
-                throw new HttpError(415, '该媒体格式不受当前环境支持，或文件内容无效');
-            }
-            [$width, $height] = $info;
-            if ($width < 1 || $height < 1 || $width > intdiv($this->app->config['max_pixels'], $height)) {
-                throw new HttpError(413, '图片像素数量超过限制');
-            }
-            $this->checkMemory($width, $height, $size);
-            $bytes = file_get_contents($source);
-            $image = $bytes === false ? false : @imagecreatefromstring($bytes);
-            unset($bytes);
-            if (!$image instanceof GdImage) {
-                throw new HttpError(415, '图片无法解码');
-            }
-            $extension = self::TYPES[$mime];
-        }
+        $allowed = $this->app->config['allowed_upload_mimes'] ?? [...self::supportedMimes(), ...array_keys(self::VIDEO_TYPES)];
+        $rawName = $file['name'] ?? 'image';
+        $transcodedOriginal = null;
         $cleanOriginal = null;
+        $image = null;
+        $visual = VisualIndex::emptyFields();
+        $location = null;
         try {
+            $isHeic = MediaCapabilities::isHeicBytes(
+                $source,
+                is_string($detectedMime) ? $detectedMime : '',
+                is_string($rawName) ? $rawName : ''
+            );
+            if ($isHeic) {
+                if (!($this->app->features['heic_server_transcode'] ?? false)) {
+                    throw new HttpError(
+                        415,
+                        '当前服务器未开启 HEIC/HEIF 服务端转码，请在支持原生解码的浏览器（如 Safari）上传或先转为 WebP/JPEG。(HEIC/HEIF server transcode is disabled; upload via Safari or convert to WebP/JPEG first.)'
+                    );
+                }
+                $targetMime = null;
+                foreach (['image/jpeg', 'image/webp'] as $candidateMime) {
+                    if (in_array($candidateMime, $allowed, true) && in_array($candidateMime, self::supportedMimes(), true)) {
+                        $targetMime = $candidateMime;
+                        break;
+                    }
+                }
+                if ($targetMime === null) {
+                    throw new HttpError(415, '站点未开放 JPEG 或 WebP 上传，无法转码 HEIC/HEIF 图片');
+                }
+                $transcoded = (new MediaCapabilities($this->app))->transcodeHeicToSafeImage(
+                    $source,
+                    $this->app->config['var_dir'] . '/incoming',
+                    (int) $this->app->config['max_pixels'],
+                    (int) $this->app->config['max_upload_bytes'],
+                    $targetMime
+                );
+                $transcodedOriginal = $transcoded['path'];
+                $source = $transcodedOriginal;
+                $mime = $transcoded['mime'];
+                $size = filesize($source);
+                if ($size === false || $size === 0 || $size > $this->app->config['max_upload_bytes']) {
+                    throw new HttpError(413, '转码后的图片为空或超过上传大小限制');
+                }
+                if (is_string($rawName) && preg_match('/\.(?:heic|heif)$/i', $rawName)) {
+                    $rawName = preg_replace('/\.(?:heic|heif)$/i', '.' . $transcoded['extension'], $rawName) ?? $rawName;
+                }
+            }
+            $isVideo = isset(self::VIDEO_TYPES[$mime]);
+            if ($isVideo) $this->app->requireFeature('video_uploads');
+            if (!in_array($mime, $allowed, true)) throw new HttpError(415, '该媒体格式已被站点上传设置禁用');
+            try {
+                $capture = $isVideo ? ['exif' => [], 'orientation' => 1, 'panorama' => false] : ImageMetadata::read($source, $mime);
+            } catch (\UnexpectedValueException) {
+                throw new HttpError(415, '图片的拍摄信息结构无效，请检查文件后重新上传');
+            }
+            if (!$isVideo && $this->app->user !== null && $options['exif_mode'] === 'preserve'
+                && ($this->details->preferences()['store_location'] ?? false) === true) {
+                $location = ImageMetadata::readLocation($source, $mime);
+            }
+            if ($isVideo) {
+                $video = (new VideoService($this->app))->decodeFrame($source, $mime);
+                $image = $video['image'];
+                $width = $video['width'];
+                $height = $video['height'];
+                $extension = self::VIDEO_TYPES[$mime];
+            } else {
+                $info = @getimagesize($source);
+                if (!in_array($mime, self::supportedMimes(), true) || $info === false
+                    || self::canonicalImageMime($info['mime'] ?? '') !== $mime) {
+                    throw new HttpError(415, '该媒体格式不受当前环境支持，或文件内容无效');
+                }
+                [$width, $height] = $info;
+                if ($width < 1 || $height < 1 || $width > intdiv($this->app->config['max_pixels'], $height)) {
+                    throw new HttpError(413, '图片像素数量超过限制');
+                }
+                $this->checkMemory($width, $height, $size);
+                $bytes = file_get_contents($source);
+                $image = $bytes === false ? false : @imagecreatefromstring($bytes);
+                unset($bytes);
+                if (!$image instanceof GdImage) {
+                    throw new HttpError(415, '图片无法解码');
+                }
+                $extension = self::TYPES[$mime];
+            }
             $duplicate = $this->duplicate($sourceHash, $visibility, $albumId, $input, $options, $title, $description);
             if ($duplicate !== null) return $duplicate + ['duplicate_reused' => true];
             if (!$isVideo) {
-                $image = $this->orient($image, (int) ($capture['orientation'] ?? 1));
+                $image = self::orientImage($image, (int) ($capture['orientation'] ?? 1));
                 $width = imagesx($image);
                 $height = imagesy($image);
+                try {
+                    $visual = VisualIndex::extractFromGd($image);
+                } catch (Throwable) {
+                    $visual = VisualIndex::emptyFields();
+                }
             }
             if ($options['exif_mode'] === 'remove') {
                 if (!in_array($mime, ['image/jpeg','image/png','image/webp'], true)) {
@@ -356,17 +482,19 @@ final class UploadService
                 $size = filesize($source);
                 if ($size === false || $size < 1 || $size > $this->app->config['max_upload_bytes']) throw new HttpError(413, '处理后的图片超过上传大小限制');
             }
+            StorageQuota::assertAvailable($this->app, $this->app->user['id'] ?? null, (int) $size);
             $this->policy->applyWatermark($image);
             // Video previews may be decoded at a bounded lower resolution.
             // Keep source dimensions in metadata and use actual frame pixels
-            // when generating the PNG derivatives.
+            // when generating derivatives.
             $frameWidth = imagesx($image);
             $frameHeight = imagesy($image);
             $id = $this->app->id();
             $dateDir = gmdate('Y/m/d');
             $original = $dateDir . '/' . $id . '.' . $extension;
-            $thumb = $dateDir . '/' . $id . '.th.png';
-            $medium = $dateDir . '/' . $id . '.md.png';
+            $derivativeExt = self::supportsWebp() ? 'webp' : 'png';
+            $thumb = $dateDir . '/' . $id . '.th.' . $derivativeExt;
+            $medium = $dateDir . '/' . $id . '.md.' . $derivativeExt;
             $this->storage->reserve([
                 'id' => $id, 'mime' => $mime, 'original_path' => $original,
                 'thumb_path' => $thumb, 'medium_path' => $medium,
@@ -376,20 +504,21 @@ final class UploadService
                 throw new \RuntimeException('Unable to create media directory.');
             }
             $originalPath = $this->path($original);
-            $moved = $ownedTemporary === null && $cleanOriginal === null
+            $moved = $ownedTemporary === null && $cleanOriginal === null && $transcodedOriginal === null
                 ? move_uploaded_file($source, $originalPath)
                 : rename($source, $originalPath);
             if (!$moved) {
                 throw new \RuntimeException('Unable to move uploaded image.');
             }
             $written[] = $originalPath;
-            $this->derivative($image, $frameWidth, $frameHeight, 320, $this->path($thumb), $written);
-            $this->derivative($image, $frameWidth, $frameHeight, 1280, $this->path($medium), $written);
+            $this->derivative($image, $frameWidth, $frameHeight, 320, $this->path($thumb), $written, 82);
+            $this->derivative($image, $frameWidth, $frameHeight, 1280, $this->path($medium), $written, 85);
         } finally {
-            imagedestroy($image);
+            if ($image instanceof GdImage) imagedestroy($image);
             if (is_string($cleanOriginal) && is_file($cleanOriginal)) @unlink($cleanOriginal);
+            if (is_string($transcodedOriginal) && is_file($transcodedOriginal)) @unlink($transcodedOriginal);
         }
-        $filename = $this->filename($file['name'] ?? 'image');
+        $filename = $this->filename($rawName);
         $defaultTitle = pathinfo($filename, PATHINFO_FILENAME);
         $token = $this->app->user === null ? bin2hex(random_bytes(24)) : null;
         $now = $this->app->now();
@@ -411,6 +540,9 @@ final class UploadService
             'expires_at' => $options['expires_at'],
             'exif_mode' => $options['exif_mode'],
             'exif_json' => json_encode($options['exif_mode'] === 'remove' ? new \stdClass() : (object) ($capture['exif'] ?? []), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+            'captured_at' => $options['exif_mode'] === 'preserve' ? ImageMetadata::normalizeCapturedAt($capture['exif']['captured_at'] ?? null) : null,
+            'gps_lat' => ($options['exif_mode'] === 'preserve' && $location !== null) ? $location['lat'] : null,
+            'gps_lng' => ($options['exif_mode'] === 'preserve' && $location !== null) ? $location['lng'] : null,
             'is_panorama' => (int) ($options['is_panorama'] ?? ($capture['panorama'] ?? false)),
             'visibility' => $visibility,
             'original_path' => $original,
@@ -420,12 +552,14 @@ final class UploadService
             'created_at' => $now,
             'updated_at' => $now,
         ];
+        $row += $visual;
         $row += $this->policy->fieldsForUpload();
         $row = $this->storage->store($row);
         $columns = array_keys($row);
         $query = $this->app->db->prepare('INSERT INTO images (' . implode(', ', $columns) . ') VALUES (' . implode(', ', array_fill(0, count($columns), '?')) . ')');
         $query->execute(array_values($row));
-        $this->metadata->apply($row['id'], $input, true);
+        $this->metadata->apply($row['id'], $input, true, false);
+        SearchIndex::syncImage($this->app->db, $row['id'], true);
         // Metadata and defaults are persisted by their respective modules; use
         // the stored row for the immediate upload response as well.
         $query = $this->app->db->prepare('SELECT * FROM images WHERE id = ?');
@@ -441,7 +575,7 @@ final class UploadService
     private function duplicate(string $hash, string $visibility, ?string $albumId, array $input, array $options, ?string $title, string $description): ?array
     {
         if (!$options['deduplicate'] || $this->app->user === null) return null;
-        $q = $this->app->db->prepare('SELECT * FROM images WHERE user_id=? AND (source_sha256=? OR sha256=?) ORDER BY created_at,id LIMIT 100');
+        $q = $this->app->db->prepare('SELECT * FROM images WHERE user_id=? AND deleted_at IS NULL AND (source_sha256=? OR sha256=?) ORDER BY created_at,id LIMIT 100');
         $q->execute([$this->app->user['id'], $hash, $hash]);
         $rows = $q->fetchAll();
         $conflicting = false;
@@ -470,7 +604,7 @@ final class UploadService
         return null;
     }
 
-    private function orient(GdImage $image, int $orientation): GdImage
+    public static function orientImage(GdImage $image, int $orientation): GdImage
     {
         $flip = match ($orientation) { 2, 5, 7 => IMG_FLIP_HORIZONTAL, 4 => IMG_FLIP_VERTICAL, default => null };
         if ($flip !== null && !imageflip($image, $flip)) {
@@ -498,7 +632,7 @@ final class UploadService
         return mb_substr($name, 0, 180) ?: 'image';
     }
 
-    private function derivative(GdImage $source, int $width, int $height, int $maximum, string $path, array &$written): void
+    public static function writeDerivative(GdImage $source, int $width, int $height, int $maximum, string $path, int $webpQuality = 82, bool $asWebp = false): void
     {
         $scale = min(1.0, $maximum / max($width, $height));
         $targetWidth = max(1, (int) round($width * $scale));
@@ -514,13 +648,20 @@ final class UploadService
             if (!imagecopyresampled($target, $source, 0, 0, 0, 0, $targetWidth, $targetHeight, $width, $height)) {
                 throw new \RuntimeException('Unable to resize uploaded image.');
             }
-            $written[] = $path;
-            if (!imagepng($target, $path, 6)) {
+            $useWebp = $asWebp || str_ends_with(strtolower($path), '.webp');
+            $ok = $useWebp ? imagewebp($target, $path, max(1, min(100, $webpQuality))) : imagepng($target, $path, 6);
+            if (!$ok) {
                 throw new \RuntimeException('Unable to write image derivative.');
             }
         } finally {
             imagedestroy($target);
         }
+    }
+
+    private function derivative(GdImage $source, int $width, int $height, int $maximum, string $path, array &$written, int $webpQuality = 82): void
+    {
+        $written[] = $path;
+        self::writeDerivative($source, $width, $height, $maximum, $path, $webpQuality);
     }
 
     private function checkMemory(int $width, int $height, int $size): void

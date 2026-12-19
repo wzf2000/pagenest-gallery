@@ -4,9 +4,11 @@ declare(strict_types=1);
 namespace Gallery\Modules;
 
 use Gallery\App;
+use Gallery\AuditLog;
 use Gallery\AuthSession;
 use Gallery\HttpError;
 use Gallery\AccountRecovery;
+use Gallery\ShareLinks;
 use PDOException;
 
 final class AuthModule
@@ -22,10 +24,14 @@ final class AuthModule
     {
         if ((new AccountRecovery($this->app))->handle($method, $path)) return true;
         if ($method === 'GET' && $path === '/api/session') {
+            $accent = (new \Gallery\SitePresentation($this->app))->themeAccent();
             $this->app->json([
                 'user' => $this->app->features['accounts'] ? $this->publicUser($this->app->user) : null,
                 'csrf' => $_SESSION['csrf'],
                 'two_factor_pending' => $this->app->user === null && is_array($_SESSION['pending_2fa'] ?? null) && ($_SESSION['pending_2fa']['expires_at'] ?? 0) >= time(),
+                'media_capabilities' => \Gallery\MediaCapabilities::detect($this->app),
+                'theme_accent' => $accent['value'],
+                'theme_accent_meta' => $accent,
             ]);
         }
         if ($path === '/api/account/password/set') {
@@ -59,9 +65,34 @@ final class AuthModule
             $this->app->requireFeature('api_keys');
             $user = $this->app->requireUser();
             if ($path === '/api/keys' && $method === 'GET') {
-                $query = $this->app->db->prepare('SELECT id, name, created_at FROM api_keys WHERE user_id = ? ORDER BY created_at DESC, id');
+                $query = $this->app->db->prepare(
+                    'SELECT k.id, k.name, k.scopes, k.album_id, a.title AS album_title, k.expires_at, k.last_used_at, k.last_used_ip, k.created_at '
+                    . 'FROM api_keys k LEFT JOIN albums a ON a.id = k.album_id AND a.user_id = k.user_id '
+                    . 'WHERE k.user_id = ? ORDER BY k.created_at DESC, k.id'
+                );
                 $query->execute([$user['id']]);
-                $this->app->json(['items' => $query->fetchAll()]);
+                $items = [];
+                foreach ($query->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+                    $rawScopes = is_string($row['scopes'] ?? null) ? $row['scopes'] : 'upload,read,manage';
+                    $scopes = array_values(array_intersect(
+                        ['upload', 'read', 'manage'],
+                        array_filter(array_map('trim', explode(',', $rawScopes)))
+                    ));
+                    $expiresAt = is_string($row['expires_at'] ?? null) && $row['expires_at'] !== '' ? $row['expires_at'] : null;
+                    $items[] = [
+                        'id' => $row['id'],
+                        'name' => $row['name'],
+                        'scopes' => $scopes,
+                        'album_id' => $row['album_id'] ?: null,
+                        'album_title' => $row['album_title'] ?: null,
+                        'expires_at' => $expiresAt,
+                        'expired' => $expiresAt !== null && !ShareLinks::isFutureTime($expiresAt),
+                        'last_used_at' => $row['last_used_at'] ?: null,
+                        'last_used_ip' => (string) ($row['last_used_ip'] ?? ''),
+                        'created_at' => $row['created_at'],
+                    ];
+                }
+                $this->app->json(['items' => $items]);
             }
             if ($path === '/api/keys' && $method === 'POST') {
                 $this->app->authorizeMutation();
@@ -74,6 +105,7 @@ final class AuthModule
                 if ($query->rowCount() !== 1) {
                     throw new HttpError(404, '未找到该 API 密钥');
                 }
+                AuditLog::record($this->app, 'api_key.revoke', 'api_key', $matches[1], [], $user);
                 $this->app->json(['ok' => true]);
             }
             throw new HttpError(405, '该接口不支持此请求方法');
@@ -198,6 +230,7 @@ final class AuthModule
             $this->app->db->prepare('DELETE FROM account_tokens WHERE user_id=?')->execute([$row['id']]);
             $query = $this->app->db->prepare('DELETE FROM rate_limits WHERE bucket = ?');
             $query->execute(['password-user-ip:' . hash('sha256', $identity)]);
+            AuditLog::record($this->app, 'auth.password_change', 'user', $row['id'], ['revoked_keys' => $revokeKeys], $row);
             $this->app->db->commit();
         } catch (\Throwable $error) {
             if ($this->app->db->inTransaction()) {
@@ -274,15 +307,64 @@ final class AuthModule
         if ($name === '' || !mb_check_encoding($name, 'UTF-8') || mb_strlen($name, 'UTF-8') > 80 || preg_match('/[\x00-\x1F\x7F]/', $name)) {
             throw new HttpError(422, '密钥名称需要 1–80 个字符');
         }
+        $allowedScopes = ['upload', 'read', 'manage'];
+        $scopes = $allowedScopes;
+        if (array_key_exists('scopes', $input)) {
+            $rawScopes = $input['scopes'];
+            if (!is_array($rawScopes) || !array_is_list($rawScopes) || $rawScopes === []) {
+                throw new HttpError(422, 'API 密钥权限 scopes 需为非空数组（upload / read / manage）');
+            }
+            $selected = [];
+            foreach ($rawScopes as $scope) {
+                if (!is_string($scope) || !in_array($scope, $allowedScopes, true)) {
+                    throw new HttpError(422, 'API 密钥包含无效权限范围：仅支持 upload、read、manage');
+                }
+                $selected[$scope] = true;
+            }
+            $scopes = array_values(array_filter($allowedScopes, static fn (string $s): bool => isset($selected[$s])));
+        }
+
+        $albumId = null;
+        $albumTitle = null;
+        if (array_key_exists('album_id', $input) && $input['album_id'] !== null && $input['album_id'] !== '') {
+            $this->app->requireFeature('albums');
+            $candidateAlbum = $input['album_id'];
+            if (!is_string($candidateAlbum) || !preg_match('/^[a-f0-9]{20}$/D', $candidateAlbum)) {
+                throw new HttpError(422, '绑定相册标识无效');
+            }
+            $albStmt = $this->app->db->prepare('SELECT id, title, user_id FROM albums WHERE id = ?');
+            $albStmt->execute([$candidateAlbum]);
+            $albRow = $albStmt->fetch(\PDO::FETCH_ASSOC);
+            if (!$albRow || $albRow['user_id'] !== $userId) {
+                throw new HttpError(404, '未找到可绑定的相册');
+            }
+            $albumId = $albRow['id'];
+            $albumTitle = $albRow['title'];
+        }
+
+        $expiresAt = $this->parseKeyExpiry($input);
+
+        if ($this->app->apiAuthenticated && $this->app->apiKey !== null) {
+            $this->app->requireApiScope('manage');
+            if (array_diff($scopes, $this->app->apiKey['scopes']) !== []) {
+                throw new HttpError(403, '当前 API 密钥无权授予超出自身范围的权限');
+            }
+            if ($this->app->apiKey['album_id'] !== null && $albumId !== $this->app->apiKey['album_id']) {
+                throw new HttpError(403, '受相册绑定的 API 密钥不能创建其他相册或全局密钥');
+            }
+        }
+
         $key = 'gw_' . rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
         $id = $this->app->id();
+        $createdAt = $this->app->now();
+        $scopesText = implode(',', $scopes);
         $this->app->db->exec('BEGIN IMMEDIATE');
         try {
             $query = $this->app->db->prepare('SELECT COUNT(*) FROM api_keys WHERE user_id = ?');
             $query->execute([$userId]); $count=(int)$query->fetchColumn(); $query->closeCursor();
             if ($count >= 50) throw new HttpError(409, '每个账号最多可保留50个API密钥，请先撤销不再使用的密钥');
-            $sql = "INSERT INTO api_keys(id,user_id,token_hash,name,created_at) SELECT ?,u.id,?,?,? FROM users u WHERE u.id=? AND u.status='active' AND u.email_verified=1";
-            $params = [$id,hash('sha256',$key),$name,$this->app->now(),$userId];
+            $sql = "INSERT INTO api_keys(id,user_id,token_hash,name,scopes,album_id,expires_at,created_at) SELECT ?,u.id,?,?,?,?,?,? FROM users u WHERE u.id=? AND u.status='active' AND u.email_verified=1";
+            $params = [$id, hash('sha256', $key), $name, $scopesText, $albumId, $expiresAt, $createdAt, $userId];
             if ($this->app->apiAuthenticated) {
                 $authorization=$_SERVER['HTTP_AUTHORIZATION']??'';
                 if (!preg_match('/^Bearer ([A-Za-z0-9_-]{20,200})$/D',$authorization,$matches)) throw new HttpError(401,'API凭据已失效');
@@ -293,9 +375,60 @@ final class AuthModule
             }
             $query=$this->app->db->prepare($sql);$query->execute($params);
             if ($query->rowCount()!==1) throw new HttpError(401,'账号凭据已失效，请重新登录');
+            AuditLog::record($this->app, 'api_key.create', 'api_key', $id, [
+                'name' => $name,
+                'scopes' => $scopes,
+                'album_id' => $albumId,
+                'expires_at' => $expiresAt,
+            ], ['id' => $userId]);
             $this->app->db->exec('COMMIT');
         } catch (\Throwable $error) { $this->app->db->exec('ROLLBACK'); throw $error; }
-        $this->app->json(['id' => $id, 'name' => $name, 'key' => $key], 201);
+        $this->app->json([
+            'id' => $id,
+            'name' => $name,
+            'key' => $key,
+            'scopes' => $scopes,
+            'album_id' => $albumId,
+            'album_title' => $albumTitle,
+            'expires_at' => $expiresAt,
+            'created_at' => $createdAt,
+        ], 201);
+    }
+
+    private function parseKeyExpiry(array $input): ?string
+    {
+        if (array_key_exists('expires_days', $input) && !array_key_exists('expires_at', $input)) {
+            $raw = $input['expires_days'];
+        } else {
+            $raw = $input['expires_at'] ?? null;
+        }
+        if ($raw === null || $raw === '') {
+            return null;
+        }
+        if (is_int($raw) || (is_string($raw) && preg_match('/^[1-9][0-9]{0,3}$/D', $raw))) {
+            $days = (int) $raw;
+            if ($days < 1 || $days > 3650) {
+                throw new HttpError(422, 'API 密钥有效天数需在 1–3650 天以内');
+            }
+            return gmdate('Y-m-d\TH:i:s\Z', time() + $days * 86400);
+        }
+        if (!is_string($raw) || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/D', $raw)) {
+            throw new HttpError(422, 'API 密钥到期时间需为有效天数或带时区的 ISO 8601 日期');
+        }
+        try {
+            $date = new \DateTimeImmutable($raw);
+            $errors = \DateTimeImmutable::getLastErrors();
+            if (is_array($errors) && ($errors['warning_count'] > 0 || $errors['error_count'] > 0)) {
+                throw new \RuntimeException('Invalid date');
+            }
+            $ts = $date->getTimestamp();
+            if ($ts <= time() || $ts > time() + 10 * 366 * 86400) {
+                throw new \RuntimeException('Out of range');
+            }
+            return $date->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z');
+        } catch (\Throwable) {
+            throw new HttpError(422, '请设置未来十年以内的 API 密钥有效到期时间');
+        }
     }
 
     private function publicUser(?array $user): ?array

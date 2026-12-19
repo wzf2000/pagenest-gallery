@@ -9,6 +9,58 @@ final class SitePresentation
     private const SETTING = 'site.display';
     private const COOKIE = 'gallery_cookie_choice';
     private const TTL = 30 * 86400;
+    public const ACCENT_PRESETS = [
+        'forest' => [
+            'label' => '森林松针',
+            'hex' => '#2f6f4e',
+            'hover' => '#23553b',
+            'tint' => '#e8f0ec',
+            'dark' => '#7cb897',
+            'dark_hover' => '#9ccab0',
+            'dark_tint' => '#21332a',
+            'dark_ink' => '#0f1a14',
+        ],
+        'terracotta' => [
+            'label' => '暖陶土红',
+            'hex' => '#b85a3a',
+            'hover' => '#94462c',
+            'tint' => '#f7ece8',
+            'dark' => '#e19175',
+            'dark_hover' => '#ecb09b',
+            'dark_tint' => '#36221c',
+            'dark_ink' => '#1a100c',
+        ],
+        'slate' => [
+            'label' => '深岩板灰',
+            'hex' => '#3b556e',
+            'hover' => '#2c4155',
+            'tint' => '#e9eef2',
+            'dark' => '#8eaac5',
+            'dark_hover' => '#aec3d7',
+            'dark_tint' => '#202b35',
+            'dark_ink' => '#0e161d',
+        ],
+        'olive' => [
+            'label' => '苔藓橄榄',
+            'hex' => '#5a6b3f',
+            'hover' => '#455330',
+            'tint' => '#edf0e8',
+            'dark' => '#a5b584',
+            'dark_hover' => '#bcc9a2',
+            'dark_tint' => '#293020',
+            'dark_ink' => '#14190e',
+        ],
+        'plum' => [
+            'label' => '墨李紫',
+            'hex' => '#6b4c7a',
+            'hover' => '#52395f',
+            'tint' => '#f0ebf3',
+            'dark' => '#b797c6',
+            'dark_hover' => '#cbb3d7',
+            'dark_tint' => '#2f2435',
+            'dark_ink' => '#17101b',
+        ],
+    ];
     private ?array $loaded = null;
 
     public function __construct(private readonly App $app) {}
@@ -18,7 +70,7 @@ final class SitePresentation
         return ['top_banner'=>'','bottom_banner'=>'','cookie_notice_enabled'=>false,
             'cookie_title'=>'Cookie 使用选择','cookie_text'=>'本站使用必要 Cookie 保存登录和访问确认。可选的访问统计仅在你明确同意后启用。',
             'analytics_enabled'=>false,'analytics_provider'=>'none','analytics_endpoint'=>'',
-            'analytics_site_id'=>'','analytics_domain'=>'','version'=>str_repeat('0',32)];
+            'analytics_site_id'=>'','analytics_domain'=>'','theme_accent'=>'forest','version'=>str_repeat('0',32)];
     }
 
     public function settings(): array
@@ -30,7 +82,19 @@ final class SitePresentation
         try {
             if (!is_string($raw)||strlen($raw)>65536) throw new \RuntimeException();
             $data=json_decode($raw,true,8,JSON_THROW_ON_ERROR);
-            if (!is_array($data)||array_is_list($data)||array_keys($data)!==array_keys(self::defaults())
+            if (!is_array($data)||array_is_list($data)) throw new \RuntimeException();
+            // Gracefully accept legacy records written before theme_accent existed.
+            if (!array_key_exists('theme_accent',$data) && array_key_exists('version',$data)) {
+                $withAccent = [];
+                foreach (self::defaults() as $k => $v) {
+                    if ($k === 'theme_accent') $withAccent[$k] = 'forest';
+                    elseif (array_key_exists($k, $data)) $withAccent[$k] = $data[$k];
+                }
+                if (array_keys($withAccent) === array_keys(self::defaults())) {
+                    $data = $withAccent;
+                }
+            }
+            if (array_keys($data)!==array_keys(self::defaults())
                 ||!is_string($data['version'])||!preg_match('/^[a-f0-9]{32}$/D',$data['version'])) throw new \RuntimeException();
             self::validate(array_diff_key($data,['version'=>true]));
             return $this->loaded=$data;
@@ -44,13 +108,16 @@ final class SitePresentation
     {
         $allowed=array_diff_key(self::defaults(),['version'=>true]);
         if ($input===[]||array_diff(array_keys($input),array_keys($allowed))) throw new HttpError(422,'站点展示设置字段无效');
+        if (array_key_exists('theme_accent', $input) && is_string($input['theme_accent'])) {
+            $input['theme_accent'] = strtolower(trim($input['theme_accent']));
+        }
         $current=$this->settings();
         if (($current['unavailable']??false)&&count($input)!==count($allowed)) throw new HttpError(422,'展示设置已损坏，请完整填写后保存');
         $next=array_replace($allowed,array_intersect_key($current,$allowed),$input);
         self::validate($next);
-        // Consent follows its disclosure and analytics scope. Unrelated banners
-        // and idempotent saves must not repeatedly discard a user's choice.
-        $consentFields = array_diff_key($allowed, ['top_banner'=>true, 'bottom_banner'=>true]);
+        // Consent follows its disclosure and analytics scope. Unrelated banners,
+        // brand accent theme, and idempotent saves must not repeatedly discard a user's choice.
+        $consentFields = array_diff_key($allowed, ['top_banner'=>true, 'bottom_banner'=>true, 'theme_accent'=>true]);
         $policyChanged = array_intersect_key($next, $consentFields) !== array_intersect_key($current, $consentFields);
         $next['version'] = ($current['unavailable'] ?? false) || $policyChanged
             ? bin2hex(random_bytes(16)) : $current['version'];
@@ -64,6 +131,7 @@ final class SitePresentation
     {
         $expected=array_diff_key(self::defaults(),['version'=>true]);
         if (array_keys($data)!==array_keys($expected)) throw new HttpError(422,'站点展示设置字段无效');
+        self::validateAccent($data['theme_accent']);
         foreach (['cookie_notice_enabled','analytics_enabled'] as $name) if (!is_bool($data[$name])) throw new HttpError(422,'请正确选择展示开关');
         foreach (['top_banner','bottom_banner'] as $name) {
             $body=PageContent::validate($data[$name]);
@@ -113,10 +181,179 @@ final class SitePresentation
         return !preg_match('/^(?:0x[a-f0-9]+|[0-9]+)(?:\.(?:0x[a-f0-9]+|[0-9]+))*$/D',$host);
     }
 
+    public static function validateAccent(mixed $value): string
+    {
+        if (!is_string($value)) {
+            throw new HttpError(422, '品牌主色需为预设名称或 #RRGGBB 十六进制色值');
+        }
+        $normalized = strtolower(trim($value));
+        if (isset(self::ACCENT_PRESETS[$normalized])) {
+            return $normalized;
+        }
+        if (!preg_match('/^#[0-9a-f]{6}$/D', $normalized)) {
+            throw new HttpError(422, '品牌主色需为预设名称或 #RRGGBB 十六进制色值');
+        }
+        $ratio = self::contrastRatio($normalized, '#ffffff');
+        if ($ratio < 4.5) {
+            throw new HttpError(
+                422,
+                '自定义主色与白色文字的对比度需达到 WCAG AA（至少 4.5:1），当前仅为 '
+                . number_format($ratio, 2) . ':1，请选择更深的颜色'
+            );
+        }
+        return $normalized;
+    }
+
+    public static function resolveAccent(mixed $value): array
+    {
+        $normalized = is_string($value) ? strtolower(trim($value)) : 'forest';
+        if (isset(self::ACCENT_PRESETS[$normalized])) {
+            $preset = self::ACCENT_PRESETS[$normalized];
+            return [
+                'value' => $normalized,
+                'preset' => $normalized,
+                'is_custom' => false,
+                'label' => $preset['label'],
+                'hex' => $preset['hex'],
+                'hover' => $preset['hover'],
+                'tint' => $preset['tint'],
+                'ink' => '#ffffff',
+                'dark' => $preset['dark'],
+                'dark_hover' => $preset['dark_hover'],
+                'dark_tint' => $preset['dark_tint'],
+                'dark_ink' => $preset['dark_ink'],
+                'contrast_ratio' => round(self::contrastRatio($preset['hex'], '#ffffff'), 2),
+                'presets' => self::presetList(),
+            ];
+        }
+        if (preg_match('/^#[0-9a-f]{6}$/D', $normalized) && self::contrastRatio($normalized, '#ffffff') >= 4.5) {
+            $hover = self::mixHex($normalized, '#000000', 0.22);
+            $tint = self::mixHex('#ffffff', $normalized, 0.11);
+            $dark = $normalized;
+            for ($step = 0; $step < 18; $step++) {
+                $candidate = self::mixHex($normalized, '#ffffff', 0.30 + ($step * 0.03));
+                $dark = $candidate;
+                if (self::contrastRatio($candidate, '#141816') >= 5.2) {
+                    break;
+                }
+            }
+            $darkHover = self::mixHex($dark, '#ffffff', 0.22);
+            $darkTint = self::mixHex('#1b211e', $dark, 0.22);
+            $darkInk = self::contrastRatio($dark, '#111613') >= self::contrastRatio($dark, '#ffffff')
+                ? '#111613'
+                : '#ffffff';
+            return [
+                'value' => $normalized,
+                'preset' => 'custom',
+                'is_custom' => true,
+                'label' => '自定义主色',
+                'hex' => $normalized,
+                'hover' => $hover,
+                'tint' => $tint,
+                'ink' => '#ffffff',
+                'dark' => $dark,
+                'dark_hover' => $darkHover,
+                'dark_tint' => $darkTint,
+                'dark_ink' => $darkInk,
+                'contrast_ratio' => round(self::contrastRatio($normalized, '#ffffff'), 2),
+                'presets' => self::presetList(),
+            ];
+        }
+        return self::resolveAccent('forest');
+    }
+
+    public static function presetList(): array
+    {
+        $list = [];
+        foreach (self::ACCENT_PRESETS as $id => $preset) {
+            $list[] = [
+                'id' => $id,
+                'label' => $preset['label'],
+                'hex' => $preset['hex'],
+                'hover' => $preset['hover'],
+                'tint' => $preset['tint'],
+                'dark' => $preset['dark'],
+                'dark_hover' => $preset['dark_hover'],
+                'dark_tint' => $preset['dark_tint'],
+                'dark_ink' => $preset['dark_ink'],
+                'contrast_ratio' => round(self::contrastRatio($preset['hex'], '#ffffff'), 2),
+            ];
+        }
+        return $list;
+    }
+
+    public static function themeCss(array $accent): string
+    {
+        $hex = $accent['hex'];
+        $hover = $accent['hover'];
+        $tint = $accent['tint'];
+        $ink = $accent['ink'];
+        $dark = $accent['dark'];
+        $darkHover = $accent['dark_hover'];
+        $darkTint = $accent['dark_tint'];
+        $darkInk = $accent['dark_ink'];
+        foreach ([$hex, $hover, $tint, $ink, $dark, $darkHover, $darkTint, $darkInk] as $token) {
+            if (!is_string($token) || !preg_match('/^#[0-9a-f]{6}$/D', $token)) {
+                return '';
+            }
+        }
+        return ":root{--pg-accent:{$hex};--pg-accent-hover:{$hover};--pg-accent-tint:{$tint};--pg-accent-dark:{$dark};--pg-accent-ink:{$ink};--accent:{$hex};--accent-hover:{$hover};}\n"
+            . ":root[data-theme=\"dark\"]{--pg-accent:{$dark};--pg-accent-hover:{$darkHover};--pg-accent-tint:{$darkTint};--pg-accent-dark:{$dark};--pg-accent-ink:{$darkInk};--accent:{$dark};--accent-hover:{$darkHover};}\n"
+            . "@media (prefers-color-scheme: dark){:root:not([data-theme=\"light\"]){--pg-accent:{$dark};--pg-accent-hover:{$darkHover};--pg-accent-tint:{$darkTint};--pg-accent-dark:{$dark};--pg-accent-ink:{$darkInk};--accent:{$dark};--accent-hover:{$darkHover};}}\n";
+    }
+
+    public function themeAccent(): array
+    {
+        $settings = $this->settings();
+        if (($settings['unavailable'] ?? false) === true) {
+            return self::resolveAccent('forest');
+        }
+        return self::resolveAccent($settings['theme_accent'] ?? 'forest');
+    }
+
+    private static function srgbChannelToLinear(int $channel): float
+    {
+        $s = $channel / 255.0;
+        return $s <= 0.03928 ? $s / 12.92 : pow(($s + 0.055) / 1.055, 2.4);
+    }
+
+    public static function relativeLuminance(string $hex): float
+    {
+        $r = (int) hexdec(substr($hex, 1, 2));
+        $g = (int) hexdec(substr($hex, 3, 2));
+        $b = (int) hexdec(substr($hex, 5, 2));
+        return 0.2126 * self::srgbChannelToLinear($r)
+            + 0.7152 * self::srgbChannelToLinear($g)
+            + 0.0722 * self::srgbChannelToLinear($b);
+    }
+
+    public static function contrastRatio(string $hexA, string $hexB): float
+    {
+        $l1 = self::relativeLuminance($hexA);
+        $l2 = self::relativeLuminance($hexB);
+        return (max($l1, $l2) + 0.05) / (min($l1, $l2) + 0.05);
+    }
+
+    private static function mixHex(string $hexA, string $hexB, float $ratioB): string
+    {
+        $t = max(0.0, min(1.0, $ratioB));
+        $rA = (int) hexdec(substr($hexA, 1, 2));
+        $gA = (int) hexdec(substr($hexA, 3, 2));
+        $bA = (int) hexdec(substr($hexA, 5, 2));
+        $rB = (int) hexdec(substr($hexB, 1, 2));
+        $gB = (int) hexdec(substr($hexB, 3, 2));
+        $bB = (int) hexdec(substr($hexB, 5, 2));
+        $r = max(0, min(255, (int) round($rA + ($rB - $rA) * $t)));
+        $g = max(0, min(255, (int) round($gA + ($gB - $gA) * $t)));
+        $b = max(0, min(255, (int) round($bA + ($bB - $bA) * $t)));
+        return sprintf('#%02x%02x%02x', $r, $g, $b);
+    }
+
     public function publicState(): array
     {
         $settings=$this->settings(); $choice=$this->choice();
         $enabled=$settings['analytics_enabled']&&$settings['analytics_provider']!=='none';
+        $accent=$this->themeAccent();
         return ['banners'=>['top_html'=>$settings['top_banner']===''?'':PageContent::render($settings['top_banner'],'markdown'),
                 'bottom_html'=>$settings['bottom_banner']===''?'':PageContent::render($settings['bottom_banner'],'markdown')],
             'cookie_notice'=>['enabled'=>$settings['cookie_notice_enabled']||$enabled,'title'=>$settings['cookie_title'],'text'=>$settings['cookie_text'],
@@ -124,6 +361,8 @@ final class SitePresentation
             'analytics'=>['enabled'=>$enabled,'provider'=>$enabled?$settings['analytics_provider']:'none',
                 'endpoint'=>$enabled?$settings['analytics_endpoint']:'','site_id'=>$enabled?$settings['analytics_site_id']:'',
                 'domain'=>$enabled?$settings['analytics_domain']:''],
+            'theme_accent'=>$accent['value'],
+            'theme_accent_meta'=>$accent,
             'unavailable'=>(bool)($settings['unavailable']??false)];
     }
 

@@ -155,20 +155,21 @@ final class ObjectClient
     }
 
     /**
-     * Read-only OSS V4 capability. Never log the returned URL or include it in
-     * analytics. The AccessKeySecret is used only in the local HMAC derivation.
-     * Source: Alibaba OSS "V4 signatures in presigned URLs" reference.
+     * Read-only OSS V4 / AWS S3 SigV4 query-string capability. Never log the
+     * returned URL or include it in analytics. Secrets are used strictly in the
+     * local HMAC derivation.
      */
     public static function presignedUrl(array $profile, string $method, string $key, int $ttl = 60, ?string $datetime = null, ?string $deliveryOrigin = null, ?string $disposition = null, ?string $downloadFilename = null, ?int $cacheUntil = null, ?int $previewWidth = null): string
     {
         $profile = self::validatedProfile($profile);
-        if ($profile['driver'] !== 'oss' || !in_array($method, ['GET','HEAD'], true) || $ttl < 1 || $ttl > 300) {
-            throw new \InvalidArgumentException('Only bounded OSS read capabilities are supported.');
+        $driver = $profile['driver'];
+        if (!in_array($driver, ['oss', 's3'], true) || !in_array($method, ['GET', 'HEAD'], true) || $ttl < 1 || $ttl > 300) {
+            throw new \InvalidArgumentException('Only bounded object storage read capabilities are supported.');
         }
         if ($disposition !== null && !in_array($disposition, ['inline', 'attachment'], true)) {
             throw new \InvalidArgumentException('Invalid browser media disposition.');
         }
-        if ($previewWidth !== null && !in_array($previewWidth, [320, 480, 768, 1024], true)) {
+        if ($previewWidth !== null && ($driver !== 'oss' || !in_array($previewWidth, [320, 480, 768, 1024], true))) {
             throw new \InvalidArgumentException('Invalid browser preview width.');
         }
         if ($downloadFilename !== null && ($disposition !== 'attachment'
@@ -184,14 +185,49 @@ final class ObjectClient
         }
         self::validateKey($key);
         $origin = self::browserOrigin($profile, $deliveryOrigin);
-        if ($origin === null) throw new \InvalidArgumentException('Browser delivery requires a secure OSS origin.');
+        if ($origin === null) throw new \InvalidArgumentException('Browser delivery requires a secure object storage origin.');
         $encoded = self::encodePath(($profile['prefix'] !== '' ? $profile['prefix'].'/' : '').$key);
         // A bound CNAME already selects its bucket. The storage endpoint and
-        // identity stay unchanged; OSS still signs /bucket/key as its resource.
+        // identity stay unchanged; OSS still signs /bucket/key as its resource,
+        // while S3 SigV4 signs the exact request URI path.
         $path = $deliveryOrigin === null && $profile['path_style'] ? '/'.rawurlencode($profile['bucket']).'/'.$encoded : '/'.$encoded;
-        $canonicalPath = '/'.rawurlencode($profile['bucket']).'/'.$encoded;
         $host = substr($origin, strlen('https://'));
         $date = substr($datetime, 0, 8);
+        if ($driver === 's3') {
+            $scope = $date.'/'.$profile['region'].'/s3/aws4_request';
+            $query = [
+                'X-Amz-Algorithm' => 'AWS4-HMAC-SHA256',
+                'X-Amz-Credential' => $profile['access_key_id'].'/'.$scope,
+                'X-Amz-Date' => $datetime,
+                'X-Amz-Expires' => (string)$ttl,
+                'X-Amz-SignedHeaders' => 'host',
+                'response-cache-control' => $cacheUntil === null ? 'private, no-store' : 'private, must-revalidate',
+            ];
+            if ($cacheUntil !== null) {
+                $query['response-expires'] = gmdate('D, d M Y H:i:s \G\M\T', $cacheUntil);
+            }
+            if ($disposition !== null) {
+                $query['response-content-disposition'] = $disposition;
+                if ($downloadFilename !== null) {
+                    $query['response-content-disposition'] .= '; filename="'.$downloadFilename.'"';
+                }
+            }
+            if ($profile['session_token'] !== '') {
+                $query['X-Amz-Security-Token'] = $profile['session_token'];
+            }
+            ksort($query, SORT_STRING);
+            $canonicalQuery = http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+            $canonical = $method."\n".$path."\n".$canonicalQuery."\n".'host:'.$host."\n\nhost\nUNSIGNED-PAYLOAD";
+            $toSign = "AWS4-HMAC-SHA256\n".$datetime."\n".$scope."\n".hash('sha256', $canonical);
+            $signing = hash_hmac('sha256', $date, 'AWS4'.$profile['access_key_secret'], true);
+            foreach ([$profile['region'], 's3', 'aws4_request'] as $part) {
+                $signing = hash_hmac('sha256', $part, $signing, true);
+            }
+            $query['X-Amz-Signature'] = hash_hmac('sha256', $toSign, $signing);
+            ksort($query, SORT_STRING);
+            return $origin.$path.'?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+        }
+        $canonicalPath = '/'.rawurlencode($profile['bucket']).'/'.$encoded;
         $scope = $date.'/'.$profile['region'].'/oss/aliyun_v4_request';
         $query = [
             'response-cache-control' => $cacheUntil === null ? 'private, no-store' : 'private, must-revalidate',
@@ -229,12 +265,13 @@ final class ObjectClient
     public static function browserOrigin(array $profile, ?string $deliveryOrigin = null): ?string
     {
         $profile = self::validatedProfile($profile);
+        $supported = in_array($profile['driver'], ['oss', 's3'], true);
         if ($deliveryOrigin !== null) {
             $origin = self::deliveryOrigin($deliveryOrigin);
-            return $profile['driver'] === 'oss' ? $origin : null;
+            return $supported ? $origin : null;
         }
         $endpoint = parse_url($profile['endpoint']);
-        if ($profile['driver'] !== 'oss' || $endpoint['scheme'] !== 'https') return null;
+        if (!$supported || $endpoint['scheme'] !== 'https') return null;
         $host = strtolower($endpoint['host']);
         if ($profile['path_style']) $host = str_contains($host, ':') ? '['.trim($host,'[]').']' : $host;
         else $host = $profile['bucket'].'.'.$host;

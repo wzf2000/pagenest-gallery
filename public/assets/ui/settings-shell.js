@@ -31,8 +31,13 @@ function navIcon(name) {
     file: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z', 'M14 2v6h6', 'M8 13h8', 'M8 17h5'],
     globe: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z', 'M2 12h20', 'M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z'],
     activity: ['M22 12h-4l-3 9L9 3l-3 9H2'],
+    audit: ['M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2', 'M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v0a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2Z', 'M9 12h6', 'M9 16h4'],
+    database: ['M4 6c0 1.66 3.58 3 8 3s8-1.34 8-3-3.58-3-8-3-8 1.34-8 3Z', 'M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6', 'M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6'],
+    trash: ['M3 6h18', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M10 11v6', 'M14 11v6'],
     ban: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z', 'm4.9 4.9 14.2 14.2'],
     check: ['M9 11l3 3L22 4', 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11'],
+    sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z'],
+    chart: ['M3 3v18h18', 'M7 16v-4', 'M12 16V8', 'M17 16v-6'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({
@@ -331,4 +336,101 @@ export function attachDirtySaveBar(form, options = {}) {
       resetBtn.disabled = busy || !dirty;
     },
   };
+}
+
+/** Accessible secondary confirmation <dialog> for destructive actions (no browser window.confirm). */
+export function openConfirmModal(ctx, {
+  title = '确认操作',
+  message = '',
+  notice = '',
+  confirmLabel = '确认',
+  cancelLabel = '取消',
+  danger = false,
+  onConfirm = null,
+} = {}) {
+  return new Promise((resolve) => {
+    const opener = document.activeElement;
+    let dialog = document.getElementById('pg-confirm-dialog');
+    if (!dialog) {
+      dialog = createEl(ctx, 'dialog', 'modal pg-confirm-dialog');
+      dialog.id = 'pg-confirm-dialog';
+      document.body.append(dialog);
+    }
+    dialog.className = 'modal pg-confirm-dialog';
+    dialog.setAttribute('aria-labelledby', 'pg-confirm-title');
+
+    const head = createEl(ctx, 'div', 'modal-header');
+    const titleEl = createEl(ctx, 'h2', '', tr(ctx, title));
+    titleEl.id = 'pg-confirm-title';
+    const closeBtn = createEl(ctx, 'button', 'close-button', '×');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', tr(ctx, '关闭'));
+    head.append(titleEl, closeBtn);
+
+    const body = createEl(ctx, 'div', 'modal-body');
+    if (message) body.append(createEl(ctx, 'p', '', message));
+    if (notice) body.append(createEl(ctx, 'div', danger ? 'notice pg-confirm-warning' : 'notice', notice));
+    const errBox = createEl(ctx, 'div', 'error-box');
+    errBox.hidden = true;
+    errBox.setAttribute('role', 'alert');
+    body.append(errBox);
+
+    const actions = createEl(ctx, 'div', 'form-actions pg-confirm-actions');
+    const cancelBtn = createEl(ctx, 'button', 'button ghost', tr(ctx, cancelLabel));
+    cancelBtn.type = 'button';
+    const confirmBtn = createEl(ctx, 'button', `button ${danger ? 'danger' : 'primary'}`, tr(ctx, confirmLabel));
+    confirmBtn.type = 'button';
+    confirmBtn.id = 'pg-confirm-submit';
+    actions.append(cancelBtn, confirmBtn);
+    body.append(actions);
+
+    dialog.replaceChildren(head, body);
+
+    let settled = false;
+    let busy = false;
+    const finish = (confirmed) => {
+      if (settled) return;
+      settled = true;
+      if (dialog.open) dialog.close();
+      if (opener && typeof opener.focus === 'function' && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+      resolve(confirmed);
+    };
+
+    cancelBtn.addEventListener('click', () => { if (!busy) finish(false); });
+    closeBtn.addEventListener('click', () => { if (!busy) finish(false); });
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      if (!busy) finish(false);
+    }, { once: true });
+
+    confirmBtn.addEventListener('click', async () => {
+      if (busy) return;
+      if (typeof onConfirm !== 'function') {
+        finish(true);
+        return;
+      }
+      busy = true;
+      errBox.hidden = true;
+      confirmBtn.disabled = true;
+      cancelBtn.disabled = true;
+      closeBtn.disabled = true;
+      try {
+        await onConfirm();
+        finish(true);
+      } catch (caught) {
+        errBox.hidden = false;
+        errBox.textContent = caught?.message || tr(ctx, '操作失败，请稍后重试。');
+        confirmBtn.disabled = false;
+        cancelBtn.disabled = false;
+        closeBtn.disabled = false;
+        busy = false;
+      }
+    });
+
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    (danger ? cancelBtn : confirmBtn).focus({ preventScroll: true });
+  });
 }

@@ -121,7 +121,9 @@ final class AccessConsent
         if ($this->exempt($path)) return false;
         if (!$this->settings()['enabled'] || $this->accepted()) return false;
         if (in_array($method, ['GET','HEAD'], true) && !str_starts_with($path, '/api/')
-            && !str_starts_with($path, '/media/') && !str_starts_with($path, '/profile-media/') && $path !== '/oembed' && $path !== '/json') {
+            && !str_starts_with($path, '/media/') && !str_starts_with($path, '/profile-media/')
+            && !preg_match('#^/s/[^/]+/media/#D', $path)
+            && $path !== '/oembed' && $path !== '/json') {
             $next = $_SERVER['REQUEST_URI'] ?? '/';
             $next = AuthSession::safeNext($next, '/');
             header('Location: /consent?next='.rawurlencode($next), true, 302);
@@ -133,6 +135,7 @@ final class AccessConsent
     private function exempt(string $path): bool
     {
         if (in_array($path, ['/consent','/api/consent','/api/health','/api/site','/api/features','/api/session','/api/keys','/login','/signup',
+            '/manifest.webmanifest','/sw.js',
             '/manage','/manage/consent','/manage/settings','/manage/assets','/manage/storage','/manage/maintenance',
             '/api/language','/api/cookie-consent','/api/manage/network','/api/manage/abuse','/api/manage/presentation-routes','/api/manage/presentation','/api/manage/consent','/api/manage/settings','/api/manage/storage','/api/manage/maintenance',
             '/api/manage/brand-assets','/api/manage/brand-assets/watermark','/api/manage/watermark'], true)) return true;

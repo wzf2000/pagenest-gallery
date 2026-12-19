@@ -18,6 +18,33 @@ final class MediaDelivery
         return $this->redirect($image, $key, $method, $variant);
     }
 
+    public function trashThumb(array $image, string $method): bool
+    {
+        if (($image['deleted_at'] ?? null) === null) {
+            throw new HttpError(404, '未找到该图片');
+        }
+        $key = $image['thumb_path'] ?? null;
+        if (!is_string($key) || !StorageManager::validPath($key)) {
+            throw new \RuntimeException('Invalid managed media path.');
+        }
+        return $this->redirect($image, $key, $method, 'thumb', true);
+    }
+
+    public function shareMedia(array $image, string $variant, string $method, bool $allowDownload, string $shareId): bool
+    {
+        if (!in_array($variant, ['original', 'thumb', 'medium'], true)) {
+            throw new \InvalidArgumentException('Invalid media variant.');
+        }
+        if (!$allowDownload && (($_GET['download'] ?? '') === '1')) {
+            throw new HttpError(403, '该分享链接已禁止下载原图');
+        }
+        $key = $image[match ($variant) {'original' => 'original_path', 'thumb' => 'thumb_path', 'medium' => 'medium_path'}] ?? null;
+        if (!is_string($key) || !StorageManager::validPath($key)) {
+            throw new \RuntimeException('Invalid managed media path.');
+        }
+        return $this->redirect($image, $key, $method, $variant, true, $shareId);
+    }
+
     public function retained(array $image, array $asset, string $method): bool
     {
         if (($this->app->config['media_delivery'] ?? 'proxy') !== 'oss-redirect') return false;
@@ -30,10 +57,10 @@ final class MediaDelivery
         return $this->redirect($image, $asset['object_key'], $method, 'retained:'.$asset['kind']);
     }
 
-    private function redirect(array $image, string $key, string $method, string $variant): bool
+    private function redirect(array $image, string $key, string $method, string $variant, bool $allowTrashed = false, ?string $shareId = null): bool
     {
         if (($this->app->config['media_delivery'] ?? 'proxy') !== 'oss-redirect') return false;
-        if (!$this->app->imageVisible($image)) throw new HttpError(404, '未找到该图片');
+        if (!$allowTrashed && !$this->app->imageVisible($image)) throw new HttpError(404, '未找到该图片');
         // WebGL needs an origin-clean texture. Private OSS has no assumed CORS
         // policy: keep rare panoramas on the checked, temporary proxy path.
         if ((bool)($image['is_panorama'] ?? false)) return false;
@@ -44,7 +71,7 @@ final class MediaDelivery
             || !hash_equals(StorageManager::fingerprint($profile), $image['storage_fingerprint'])) {
             throw new HttpError(503, '媒体存储配置暂不可用');
         }
-        if (($profile['driver'] ?? null) !== 'oss') return false;
+        if (!in_array($profile['driver'] ?? null, ['oss', 's3'], true)) return false;
         $ttl = $this->app->config['media_url_ttl'] ?? 60;
         if (!is_int($ttl) || $ttl < 30 || $ttl > 300) throw new \RuntimeException('Invalid media read lifetime.');
         $now = time();
@@ -54,7 +81,8 @@ final class MediaDelivery
         if ($origin !== null && !is_string($origin)) throw new \RuntimeException('Invalid browser media origin.');
         $download = ($_GET['download'] ?? '') === '1';
         $previewWidth = null;
-        if (!$download && $variant === 'medium' && in_array($image['mime'] ?? '', ['image/jpeg', 'image/png', 'image/webp'], true)
+        if (!$download && ($profile['driver'] ?? '') === 'oss' && $variant === 'medium'
+            && in_array($image['mime'] ?? '', ['image/jpeg', 'image/png', 'image/webp'], true)
             && isset($_GET['preview_width'])) {
             $value = $_GET['preview_width'];
             if (!is_string($value) || !in_array($value, ['320', '480', '768', '1024'], true)) {
@@ -80,6 +108,7 @@ final class MediaDelivery
         // on album -> viewer -> back without re-downloading every thumbnail.
         $cacheKey = hash('sha256', json_encode([
             $this->app->user['id'] ?? null, $this->app->user['role'] ?? null,
+            $shareId,
             $image['storage_fingerprint'], $key, $variant, $image['sha256'] ?? '',
             $image['visibility'] ?? '', $image['album_id'] ?? null,
             $image['moderation_status'] ?? '', $image['updated_at'] ?? '',
@@ -110,7 +139,7 @@ final class MediaDelivery
         if (($this->app->config['media_delivery'] ?? 'proxy') !== 'oss-redirect') return [];
         $origins=[];
         foreach ($this->app->config['storage']['profiles'] ?? [] as $id => $profile) {
-            if (!is_array($profile) || ($profile['driver'] ?? '') !== 'oss') continue;
+            if (!is_array($profile) || !in_array($profile['driver'] ?? '', ['oss', 's3'], true)) continue;
             $override=$this->app->config['media_origins'][$id] ?? null;
             if ($override!==null && !is_string($override)) throw new \RuntimeException('Invalid browser media origin.');
             $origin=ObjectClient::browserOrigin($profile, $override);
@@ -125,7 +154,7 @@ final class MediaDelivery
         if (($this->app->config['media_delivery'] ?? 'proxy') !== 'oss-redirect') return null;
         $active = $this->app->config['storage']['active'] ?? 'local';
         $profile = $this->app->config['storage']['profiles'][$active] ?? null;
-        if (!is_array($profile) || ($profile['driver'] ?? '') !== 'oss') return null;
+        if (!is_array($profile) || !in_array($profile['driver'] ?? '', ['oss', 's3'], true)) return null;
         return ObjectClient::browserOrigin($profile, $this->app->config['media_origins'][$active] ?? null);
     }
 }

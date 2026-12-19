@@ -26,7 +26,10 @@ final class ChunkUploads
         if (array_key_exists('title', $fields)) $fields['title'] = $uploads->text($fields['title'], 200, '标题');
         if (array_key_exists('description', $fields)) $fields['description'] = $uploads->text($fields['description'], 5000, '描述');
         $fields['visibility'] = $uploads->visibility($fields['visibility'] ?? 'public');
-        if (array_key_exists('album_id', $fields)) $fields['album_id'] = $uploads->albumId($fields['album_id']);
+        $resolvedAlbum = $uploads->albumId($fields['album_id'] ?? null);
+        if ($resolvedAlbum !== null || array_key_exists('album_id', $fields)) {
+            $fields['album_id'] = $resolvedAlbum;
+        }
         (new ContentMetadata($this->app))->validateInput($fields);
         (new MediaDetails($this->app))->validateUpload($fields);
         AuthSession::rateLimit($this->app, 'chunk-start-ip', $this->app->clientAddress(), 30, 3600);
@@ -36,6 +39,15 @@ final class ChunkUploads
             $query = $this->app->db->prepare("SELECT COUNT(*) FROM upload_jobs WHERE user_id=? AND state='pending' AND expires_at>?");
             $query->execute([$user['id'], $now]);
             if ((int) $query->fetchColumn() >= 3) throw new HttpError(429, '最多同时保留 3 个未完成上传，请先完成或取消');
+            $skipQuotaPrecheck = false;
+            if (!empty($fields['deduplicate'])) {
+                $dupCheck = $this->app->db->prepare('SELECT 1 FROM images WHERE user_id=? AND deleted_at IS NULL AND (source_sha256=? OR sha256=?) LIMIT 1');
+                $dupCheck->execute([$user['id'], $hash, $hash]);
+                $skipQuotaPrecheck = (bool) $dupCheck->fetchColumn();
+            }
+            if (!$skipQuotaPrecheck) {
+                StorageQuota::assertAvailable($this->app, $user['id'], $size, true);
+            }
             $query = $this->app->db->prepare("INSERT INTO upload_jobs(id,user_id,filename,size,sha256,fields_json,state,created_at,expires_at) VALUES(?,?,?,?,?,?,'pending',?,?)");
             $query->execute([$id, $user['id'], $filename, $size, $hash, json_encode($fields, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $now, $expires]);
             $this->directory($id, true);
@@ -204,7 +216,7 @@ final class ChunkUploads
     private function completedImage(array $job): array
     {
         if ($job['image_id'] === null) throw new HttpError(410, '已完成上传对应的文件已经删除');
-        $query = $this->app->db->prepare('SELECT * FROM images WHERE id=? AND user_id=?'); $query->execute([$job['image_id'], $job['user_id']]);
+        $query = $this->app->db->prepare('SELECT * FROM images WHERE id=? AND user_id=? AND deleted_at IS NULL'); $query->execute([$job['image_id'], $job['user_id']]);
         $row = $query->fetch(); if (!$row) throw new HttpError(410, '已完成上传对应的文件已经删除');
         if (!$this->app->imageVisible($row)) throw new HttpError(404, '未找到可访问的文件');
         return $row;

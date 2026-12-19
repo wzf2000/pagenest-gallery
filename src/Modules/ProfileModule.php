@@ -76,11 +76,11 @@ final class ProfileModule
 
     private function show(string $username): never
     {
-        $query = $this->app->db->prepare('SELECT id, username, display_name, bio, website, created_at, avatar_path, cover_path, profile_private, content_blocked FROM users WHERE username = ?');
+        $query = $this->app->db->prepare('SELECT id, username, display_name, bio, website, created_at, avatar_path, cover_path, profile_private, content_blocked, status FROM users WHERE username = ?');
         $query->execute([$username]);
         $user = $query->fetch();
         if (!$user) {
-            $alias = $this->app->db->prepare('SELECT u.id,u.username,u.display_name,u.bio,u.website,u.created_at,u.avatar_path,u.cover_path,u.profile_private,u.content_blocked FROM username_aliases a JOIN users u ON u.id=a.user_id WHERE a.username=?');
+            $alias = $this->app->db->prepare('SELECT u.id,u.username,u.display_name,u.bio,u.website,u.created_at,u.avatar_path,u.cover_path,u.profile_private,u.content_blocked,u.status FROM username_aliases a JOIN users u ON u.id=a.user_id WHERE a.username=?');
             $alias->execute([$username]); $user=$alias->fetch();
         }
         if (!$user || !(new MediaPolicy($this->app))->profileVisible($user)) {
@@ -89,7 +89,7 @@ final class ProfileModule
         $owned = $this->app->user !== null && $this->app->user['id'] === $user['id'];
         // Use the shared ACL so password/ancestor restrictions and moderation
         // apply to counters exactly as they do to the corresponding listings.
-        $query = $this->app->db->prepare('SELECT * FROM images WHERE user_id = ?');
+        $query = $this->app->db->prepare('SELECT * FROM images WHERE user_id = ? AND deleted_at IS NULL');
         $query->execute([$user['id']]);
         $user['images'] = 0;
         while ($image = $query->fetch()) {
@@ -110,8 +110,14 @@ final class ProfileModule
         }
         $user['owned'] = $owned;
         $user['url'] = '/user/' . rawurlencode($user['username']);
+        $feedPublic = ($this->app->features['rss_feeds'] ?? false)
+            && empty($this->app->config['site']['private'])
+            && !((bool) ($user['profile_private'] ?? false))
+            && !((bool) ($user['content_blocked'] ?? false))
+            && ($user['status'] ?? 'active') === 'active';
+        $user['feed_url'] = $feedPublic ? '/user/' . rawurlencode($user['username']) . '/feed.xml' : null;
         $user += (new ProfileMedia($this->app))->urls($user);
-        unset($user['avatar_path'], $user['cover_path'], $user['profile_private'], $user['content_blocked']);
+        unset($user['avatar_path'], $user['cover_path'], $user['profile_private'], $user['content_blocked'], $user['status']);
         $this->app->json(['user' => $user]);
     }
 

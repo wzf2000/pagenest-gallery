@@ -23,6 +23,7 @@ final class LegacyUpload
                 if ($key !== null && !is_string($key)) throw new HttpError(401, 'API 密钥格式无效');
                 if ($key !== null) $this->app->resolveApiKey($key); else $this->app->resolveApiKey();
                 if (!$this->app->apiAuthenticated) throw new HttpError(401, '请提供有效的 X-API-Key、Bearer 或 key 参数');
+                $this->app->requireApiScope('upload');
                 $this->app->authorizeMutation();
                 $this->uploadResponse($input, false);
             }
@@ -36,14 +37,21 @@ final class LegacyUpload
             $action = $input['action'] ?? $_SERVER['HTTP_X_ACTION'] ?? null;
             if (!is_string($action)) throw new HttpError(422, '请指定上传兼容动作');
             if ($action === 'upload') {
+                $this->app->requireApiScope('upload');
                 $type = $input['type'] ?? 'image';
                 if (!is_string($type) || !in_array($type, ['image','file'], true) || isset($input['what'])) {
                     throw new HttpError(422, '此兼容入口只处理图库图片上传');
                 }
                 $this->uploadResponse($input, true);
             }
-            if ($action === 'list') $this->guestList($input);
-            if ($action === 'delete') $this->deleteAction($input);
+            if ($action === 'list') {
+                $this->app->requireApiScope('read');
+                $this->guestList($input);
+            }
+            if ($action === 'delete') {
+                $this->app->requireApiScope('manage');
+                $this->deleteAction($input);
+            }
             throw new HttpError(422, '尚不支持此旧版内部动作');
         } catch (HttpError $error) {
             $this->app->json(['status_code' => $error->status,
@@ -208,7 +216,7 @@ final class LegacyUpload
     {
         if ($this->app->user !== null) throw new HttpError(409, '登录账号请使用本人图库接口');
         [$hash] = $this->guestIdentity($input, false);
-        $q = $this->app->db->prepare('SELECT i.* FROM images i JOIN legacy_guest_uploads g ON g.image_id=i.id WHERE g.guest_key_hash=? AND i.user_id IS NULL ORDER BY i.created_at DESC,i.id DESC LIMIT 100');
+        $q = $this->app->db->prepare('SELECT i.* FROM images i JOIN legacy_guest_uploads g ON g.image_id=i.id WHERE g.guest_key_hash=? AND i.user_id IS NULL AND i.deleted_at IS NULL ORDER BY i.created_at DESC,i.id DESC LIMIT 100');
         $q->execute([$hash]); $rows = $q->fetchAll(); $q->closeCursor();
         // Key possession grants deletion/management, not permission to read an
         // otherwise restricted file. Do not return inaccessible metadata.
@@ -270,7 +278,7 @@ final class LegacyUpload
 
     private function find(string $id): array
     {
-        $q = $this->app->db->prepare('SELECT * FROM images WHERE id=?'); $q->execute([$id]);
+        $q = $this->app->db->prepare('SELECT * FROM images WHERE id=? AND deleted_at IS NULL'); $q->execute([$id]);
         $row = $q->fetch(); $q->closeCursor();
         if (!$row) throw new HttpError(404, '未找到可删除的图片');
         return $row;
@@ -281,6 +289,8 @@ final class LegacyUpload
         $this->app->db->beginTransaction();
         try {
             $storage = new StorageManager($this->app); $storage->queueRemoval($row);
+            SearchIndex::remove($this->app->db, $row['id']);
+            ShareLinks::deleteForImages($this->app->db, [$row['id']]);
             $q = $this->app->db->prepare('DELETE FROM images WHERE id=? AND user_id IS ? AND delete_hash IS ?');
             $q->execute([$row['id'], $row['user_id'], $row['delete_hash']]);
             if ($q->rowCount() !== 1) throw new HttpError(409, '图片已变化，请刷新后重试');
@@ -289,6 +299,15 @@ final class LegacyUpload
             if ($this->app->db->inTransaction()) $this->app->db->rollBack();
             throw $error;
         }
+        Webhooks::dispatch($this->app, 'image.deleted', [
+            'image_id' => $row['id'],
+            'image_ids' => [$row['id']],
+            'count' => 1,
+            'permanent' => true,
+            'trashed' => false,
+            'actor_id' => $this->app->user['id'] ?? null,
+            'actor_username' => $this->app->user['username'] ?? 'guest',
+        ]);
         try { (new StorageManager($this->app))->runCleanup(3); }
         catch (\Throwable) { error_log('Gallery: guest media cleanup remains queued.'); }
     }

@@ -95,12 +95,21 @@ final class MediaPolicy
             'watermark_opacity' => max(0, min(100, (int) ($base['watermark_opacity'] ?? 70))),
             'watermark_position' => $base['watermark_position'] ?? 'bottom-right',
             'deduplicate_uploads' => (bool) ($base['deduplicate_uploads'] ?? false),
+            'trash_retention_days' => max(1, min(3650, (int) ($base['trash_retention_days'] ?? 30))),
+            'default_quota_bytes' => is_int($base['default_quota_bytes'] ?? null) && $base['default_quota_bytes'] >= 0 ? $base['default_quota_bytes'] : null,
             'max_upload_bytes' => $hard['max_upload_bytes'],
             'max_pixels' => $hard['max_pixels'],
             'max_batch' => $hard['max_batch'],
             'allowed_mimes' => $hard['allowed_mimes'],
         ];
         foreach ($this->app->db->query('SELECT name, value FROM site_settings')->fetchAll() as $row) {
+            if ($row['name'] === 'default_quota_bytes') {
+                $value = json_decode($row['value'], true);
+                if ($value === null || (is_int($value) && $value >= 0)) {
+                    $settings['default_quota_bytes'] = $value === null ? null : min(StorageQuota::MAX_QUOTA_BYTES, $value);
+                }
+                continue;
+            }
             if (array_key_exists($row['name'], $settings)) {
                 $value = json_decode($row['value'], true);
                 if (gettype($value) === gettype($settings[$row['name']])) {
@@ -112,6 +121,7 @@ final class MediaPolicy
         foreach (['max_upload_bytes', 'max_pixels', 'max_batch'] as $name) {
             $settings[$name] = max(1, min($hard[$name], $settings[$name]));
         }
+        $settings['trash_retention_days'] = max(1, min(3650, (int) $settings['trash_retention_days']));
         $settings['allowed_mimes'] = array_values(array_intersect($hard['allowed_mimes'], array_filter($settings['allowed_mimes'], 'is_string')));
         $settings['watermark_opacity'] = max(0, min(100, $settings['watermark_opacity']));
         if (!in_array($settings['watermark_position'], ['top-left','top-right','bottom-left','bottom-right','center'], true)) $settings['watermark_position'] = 'bottom-right';
@@ -128,14 +138,25 @@ final class MediaPolicy
     {
         Roles::requireAdmin($this->app);
         $uploadFields = ['deduplicate_uploads', 'max_upload_bytes', 'max_pixels', 'max_batch', 'allowed_mimes'];
-        if ($input === [] || array_diff(array_keys($input), array_merge(['moderate_uploads', 'uploads_per_minute', 'watermark_enabled', 'watermark_opacity', 'watermark_position', 'site'], $uploadFields)) !== []) {
-            throw new HttpError(422, '只可修改上传策略或指定的站点展示字段');
+        $governanceFields = ['trash_retention_days', 'default_quota_bytes'];
+        if ($input === [] || array_diff(array_keys($input), array_merge(['moderate_uploads', 'uploads_per_minute', 'watermark_enabled', 'watermark_opacity', 'watermark_position', 'site'], $uploadFields, $governanceFields)) !== []) {
+            throw new HttpError(422, '只可修改上传策略、治理配置或指定的站点展示字段');
         }
         $siteFields = array_key_exists('site', $input) ? $this->siteFields($input['site']) : [];
         $hard = $this->uploadHardLimits();
         foreach ($input as $name => $value) {
             if ($name === 'site') continue;
-            if (in_array($name, $uploadFields, true)) {
+            if ($name === 'trash_retention_days') {
+                $this->app->requireFeature('trash');
+                if (!is_int($value) || $value < 1 || $value > 3650) {
+                    throw new HttpError(422, '回收站保留天数需为 1–3650 的整数');
+                }
+            } elseif ($name === 'default_quota_bytes') {
+                $this->app->requireFeature('accounts');
+                if ($value !== null && (!is_int($value) || $value < 0 || $value > StorageQuota::MAX_QUOTA_BYTES)) {
+                    throw new HttpError(422, '默认存储配额需为不小于 0 的字节整数，或设为 null 表示不限制');
+                }
+            } elseif (in_array($name, $uploadFields, true)) {
                 $this->app->requireFeature('uploads');
                 if ($name === 'deduplicate_uploads') {
                     if (!is_bool($value)) throw new HttpError(422, '重复检测开关必须为布尔值');
@@ -175,6 +196,9 @@ final class MediaPolicy
                 if ($name !== 'site') $query->execute([$name, json_encode($value, JSON_THROW_ON_ERROR)]);
             }
             foreach ($siteFields as $name => $value) $query->execute(['site.' . $name, json_encode($value, JSON_THROW_ON_ERROR)]);
+            AuditLog::record($this->app, 'settings.update', 'site_settings', 'policy', [
+                'fields' => array_keys($input),
+            ]);
             $this->app->db->commit();
         } catch (\Throwable $error) {
             if ($this->app->db->inTransaction()) $this->app->db->rollBack();

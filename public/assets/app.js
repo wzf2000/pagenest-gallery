@@ -11,7 +11,8 @@ import { createJustifiedGrid, targetRowHeightForViewport } from './ui/justified-
 import { createCommandPalette } from './ui/command-palette.js';
 import { createLightboxViewer } from './ui/lightbox-viewer.js';
 import { createUploadFlow } from './ui/upload-flow.js';
-import { renderTwoColumnShell, attachDirtySaveBar } from './ui/settings-shell.js';
+import { mountToolConfigsPanel } from './ui/tool-configs-ui.js';
+import { renderTwoColumnShell, attachDirtySaveBar, openConfirmModal } from './ui/settings-shell.js';
 
 const requestCache = createRequestCache();
 const routeScroll = new Map();
@@ -19,14 +20,15 @@ const listingSnapshots = new Map();
 let routeRestoreScroll = null;
 const state = {
   uploadChallenge: null, uploadChallengeReady: null, uploadChallengeError: null, uploadChallengeVersion: null, siteDisplay: null, languageCleanup: null,
-  mediaPreferences: { sensitive_mode: 'blur', exif_preference: 'preserve' }, listingObserver: null, panoramaCleanup: null, pendingConsentPath: null, consentRedirectQueued: false, booted: false,
-  chunkResume: null, user: null, csrf: '', features: {}, limits: {}, page: 1, query: '', providers: {}, twoFactorPending: false,
-  album: null, uploadFiles: [], uploadResults: [], deleteTokens: new Map(),
+  mediaPreferences: { sensitive_mode: 'blur', exif_preference: 'preserve', profile_private: false, store_location: false }, listingObserver: null, panoramaCleanup: null, pendingConsentPath: null, consentRedirectQueued: false, booted: false,
+  chunkResume: null, user: null, csrf: '', features: {}, limits: {}, mediaCapabilities: { webp: true, avif: false, heic_server_transcode: false }, page: 1, query: '', providers: {}, twoFactorPending: false,
+  album: null, uploadFiles: [], uploadResults: [], deleteTokens: new Map(), uploadCompressMap: new WeakMap(), uploadCompressRevision: 0,
   currentImage: null, routeVersion: 0, uploadBusy: false, imageReturnPath: '/',
-  galleryItems: [], selected: new Set(), selectionMode: false, sort: 'recent',
+  galleryItems: [], selected: new Set(), selectionMode: false, sort: 'recent', sortExplicit: false, favorite: false,
   density: 'comfortable', previewUrls: new Map(), routeController: null, library: null,
   site: { name: 'PageNest Gallery', private: true, home_mode: 'landing' },
   uploadReturnPath: '/', listingView: 'justified', albumTarget: null,
+  pageCleanups: [],
 };
 
 const currentLanguage = () => state.site?.presentation?.language === 'en' ? 'en' : 'zh-CN';
@@ -52,13 +54,22 @@ const dateText = (value) => {
   return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleDateString('zh-CN');
 };
 const privacyName = { public: '公开', unlisted: '仅链接可见', private: '私密' };
-const featureNames = { chunked_uploads: '断点续传', video_uploads: '视频上传', remote_uploads: '网址上传', oembed: 'oEmbed 分享', github_login: 'GitHub 登录', two_factor: '双重验证', profile_media: '头像与封面', tags: '标签', categories: '分类', management: '内容管理', moderation: '上传审核', watermarks: '图片水印', upload_limits: '上传限流', ip_bans: 'IP 封禁', custom_pages: '自定义页面', accounts: '账号与登录', uploads: '图片上传', guest_uploads: '访客上传', albums: '相册管理', search: '图片搜索', api_v1: '上传 API v1', api_keys: 'API 密钥' };
+const featureNames = { chunked_uploads: '断点续传', video_uploads: '视频上传', remote_uploads: '网址上传', oembed: 'oEmbed 分享', github_login: 'GitHub 登录', two_factor: '双重验证', profile_media: '头像与封面', tags: '标签', categories: '分类', management: '内容管理', moderation: '上传审核', watermarks: '图片水印', upload_limits: '上传限流', ip_bans: 'IP 封禁', custom_pages: '自定义页面', accounts: '账号与登录', uploads: '图片上传', guest_uploads: '访客上传', albums: '相册管理', search: '图片搜索', api_v1: '上传 API v1', api_keys: 'API 密钥', trash: '回收站', zip_export: 'ZIP 批量导出', timeline: '时间线浏览', share_links: '独立分享链接', webhooks: 'Webhook 事件通知', ai_tagging: 'AI 识图与 OCR', heic_server_transcode: 'HEIC 服务端转码', photo_map: '私密足迹地图', rss_feeds: 'RSS / Atom 订阅源' };
 const featureDescriptions = {
   chunked_uploads: '登录后大文件分片上传，失败后可继续传输', video_uploads: '上传本机 MP4、MOV、WebM 视频并生成预览', remote_uploads: '通过公开图片网址上传并整理到图库', oembed: '公开图片的标准嵌入信息', github_login: '通过 GitHub 授权登录或关联已有账户', two_factor: '身份验证器动态码与一次性恢复码', profile_media: '个人头像和封面的安全上传', tags: '添加标签并按标签浏览图片', categories: '分类管理与分类图库', management: '管理员及内容管理者的管理入口', moderation: '可配置上传后先审核再公开', watermarks: '上传图片的可选水印处理', upload_limits: '可配置上传频率限制', ip_bans: '按来源 IP 设置访问限制', custom_pages: '发布帮助或说明页面',
   accounts: '注册、登录与个人内容管理', uploads: '原图、缩略图与中等尺寸预览',
   guest_uploads: '无需账号上传，保留一次性删除凭据', albums: '按相册组织图片并控制可见范围',
   search: '搜索图片、相册和用户，支持标签及组合条件', api_v1: '支持文件与 Base64 来源的兼容上传入口',
   api_keys: '独立生成、管理与撤销上传凭据',
+  trash: '删除图片时默认保留至回收站，保留期内可还原，过期后彻底清理',
+  zip_export: '将所选图片或相册打包导出为标准 ZIP 归档',
+  timeline: '按拍摄与上传日期浏览照片时间线视图',
+  share_links: '为图片或相册生成可撤销、限期或限次访问链接',
+  webhooks: '在上传、删除与审核事件后推送签名 Webhook 回调',
+  ai_tagging: '可选后台异步生成图片描述、智能标签与截图 OCR 文字',
+  heic_server_transcode: '可选通过受控固定路径工具将 HEIC/HEIF 自动转码为 JPEG/WebP',
+  photo_map: '仅所有者可见的离线矢量世界足迹地图，默认不保存拍摄位置',
+  rss_feeds: '公开站点与公开用户主页的 Atom 1.0 订阅源（默认开启，私密站点自动隐藏）',
 };
 
 function storedTheme() {
@@ -93,6 +104,37 @@ function setTheme(theme) {
     }
   }
   $('meta[name="theme-color"]')?.setAttribute('content', dark ? '#141816' : '#F7F6F2');
+  applyAccentTheme(state.site?.display?.theme_accent_meta);
+}
+function applyAccentTheme(meta) {
+  const root = document.documentElement;
+  if (!meta || typeof meta !== 'object') return;
+  const preset = meta.is_custom ? 'custom' : (meta.preset || 'forest');
+  root.dataset.accent = preset;
+  const existingLink = document.getElementById('site-theme-css');
+  const dark = root.dataset.theme === 'dark';
+  if (meta.is_custom && typeof meta.hex === 'string' && /^#[0-9a-f]{6}$/i.test(meta.hex)) {
+    const href = `/api/theme.css?a=${encodeURIComponent(meta.hex.slice(1).toLowerCase())}`;
+    if (existingLink) {
+      if (existingLink.getAttribute('href') !== href) existingLink.setAttribute('href', href);
+    } else {
+      const link = document.createElement('link');
+      link.id = 'site-theme-css';
+      link.rel = 'stylesheet';
+      link.href = href;
+      document.head.append(link);
+    }
+    root.style.setProperty('--pg-accent', dark ? meta.dark : meta.hex);
+    root.style.setProperty('--pg-accent-hover', dark ? meta.dark_hover : meta.hover);
+    root.style.setProperty('--pg-accent-tint', dark ? meta.dark_tint : meta.tint);
+    root.style.setProperty('--pg-accent-dark', meta.dark);
+    root.style.setProperty('--pg-accent-ink', dark ? meta.dark_ink : (meta.ink || '#ffffff'));
+  } else {
+    existingLink?.remove();
+    for (const prop of ['--pg-accent', '--pg-accent-hover', '--pg-accent-tint', '--pg-accent-dark', '--pg-accent-ink']) {
+      root.style.removeProperty(prop);
+    }
+  }
 }
 let themeSwitchFrame = 0;
 function applyThemeAnimated(value) {
@@ -122,6 +164,7 @@ const shellNav = createShellNav({
   profilePath: (...args) => profilePath(...args),
   logoutUser: (...args) => logoutUser(...args),
   openCommandPalette: () => commandPalette?.open(),
+  openShortcutsDialog: () => openShortcutsDialog(),
 });
 function setMenu(open, restoreFocus = false) {
   shellNav.setDrawerOpen(open, restoreFocus);
@@ -165,6 +208,8 @@ function svgIcon(name) {
     check: ['M20 6 9 17l-5-5'],
     search: ['M21 21l-5-5', 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0'],
     lock: ['M7 11V7a5 5 0 0 1 10 0v4', 'M5 11h14v10H5z'],
+    star: ['m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2Z'],
+    rss: ['M4 11a9 9 0 0 1 9 9', 'M4 4a16 16 0 0 1 16 16', 'M5 19a1 1 0 1 0 0.01 0'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [key, value] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(key, value);
@@ -207,7 +252,7 @@ commandPalette = createCommandPalette({
   state, preferences, shellNav, t, el, $, api, notify, bytes, navigate, imageViewerPath,
   canUpload: () => uploadFlow?.canUpload() ?? false,
   openUpload: (...args) => uploadFlow?.openUpload(...args),
-  openAlbumForm, toggleTheme,
+  openAlbumForm, openShortcutsDialog, toggleTheme,
   applyGridMode: (mode) => applyGridMode(mode),
 });
 
@@ -233,7 +278,7 @@ function rememberListing(key, result, items = result.items, loadedPage = result.
 
 function setGalleryContext(params, result, endpoint = '/api/images') {
   const query = new URLSearchParams(params); const first = Number(query.get('page') || result.page || 1);
-  const context = { owner: cacheOwner(), endpoint, query, pages: Math.max(1, Number(result.pages) || 1), pageSize: 24, total: Number(result.total) || 0,
+  const context = { owner: cacheOwner(), endpoint, query, pages: Math.max(1, Number(result.pages) || 1), pageSize: Math.max(1, Number(result?.per_page) || 24), total: Number(result.total) || 0,
     pageMap: new Map(), pending: new Map(), notify: null, returnPath: location.pathname + location.search };
   for (let offset = 0; offset < result.items.length; offset += context.pageSize) context.pageMap.set(first + offset / context.pageSize, result.items.slice(offset, offset + context.pageSize));
   if (!result.items.length) context.pageMap.set(first, []);
@@ -398,7 +443,7 @@ function safeReturnPath(value, fallback = '/') {
     const url = new URL(value, location.origin);
     const path = canonicalPath(url.pathname, state.site).replace(/\/$/, '') || '/';
     if (url.origin !== location.origin || ['/login', '/signup', '/account/password-forgot', '/account/two-factor', '/account/password-reset', '/account/email-confirm', '/account/email-pending'].includes(path)) return fallback;
-    const accepted = /^\/(?:api-v1|plugin|explore(?:\/(?:recent|albums|tags|categories))?|search\/(?:images|albums|users)|upload|settings\/(?:api|modules|profile|password|connections|security|media)|user\/[A-Za-z0-9_-]{3,32}(?:\/albums)?|manage(?:\/[A-Za-z0-9_-]+)?|consent|page\/[A-Za-z0-9_-]+|tag\/[a-f0-9]{20}|category\/[a-f0-9]{20}|mine|albums|modules|image\/[a-f0-9]{20}|album\/[a-f0-9]{20})?$/;
+    const accepted = /^\/(?:api-v1|plugin|trash|timeline|shares|s\/[A-Za-z0-9_-]{8,64}|explore(?:\/(?:recent|albums|tags|categories))?|search\/(?:images|albums|users)|upload|settings\/(?:api|shares|modules|profile|password|connections|security|media|storage)|user\/[A-Za-z0-9_-]{3,32}(?:\/albums)?|manage(?:\/[A-Za-z0-9_-]+)?|consent|page\/[A-Za-z0-9_-]+|tag\/[a-f0-9]{20}|category\/[a-f0-9]{20}|mine|albums|modules|image\/[a-f0-9]{20}|album\/[a-f0-9]{20})?$/;
     return accepted.test(path) ? preferredPath(path + url.search + url.hash, state.site) : fallback;
   } catch { return fallback; }
 }
@@ -652,9 +697,12 @@ async function openBulkDialog(action, options = {}) {
   const ids = [...(options.ids || state.selected)]; if (!ids.length || !state.user) return;
   let dialog = $('#bulk-dialog');
   if (!dialog) { dialog = el('dialog', 'modal'); dialog.id = 'bulk-dialog'; dialog.setAttribute('aria-labelledby', 'bulk-title'); document.body.append(dialog); bindDialogBackdrop(dialog); }
-  const titles = { move: '移动到相册', visibility: '调整可见范围', delete: '删除所选图片' };
-  const body = action === 'move' ? '<div class="field"><label for="bulk-target-album">目标相册</label><select id="bulk-target-album" name="album_id"><option value="">不属于相册</option></select></div><p class="muted form-hint">移出私密或仅链接相册后，会保留图片原有的访问限制。需要公开时，请另行调整可见范围。</p>' : action === 'visibility' ? '<div class="field"><label for="bulk-target-visibility">可见范围</label><select id="bulk-target-visibility" name="visibility"><option value="unlisted">仅链接可见</option><option value="private">私密 · 仅自己可见</option><option value="public">公开 · 可在图库发现</option></select></div><p class="muted form-hint">图片仍受所在相册权限约束，调整为公开不会解除私密相册限制。</p>' : '<div class="notice">此操作会永久删除所选图片及其预览文件，无法撤销。</div>';
-  dialogFrame(dialog, `${titles[action]} · ${ids.length} 张`, `<form id="bulk-action-form">${body}<div class="error-box" data-error hidden></div><div class="form-actions"><button class="button ${action === 'delete' ? 'danger' : 'primary'}" id="bulk-confirm" type="submit">${action === 'delete' ? '确认永久删除' : '确认'}</button></div></form>`);
+  const titles = { move: '移动到相册', visibility: '调整可见范围', delete: state.features.trash ? '移入回收站' : '删除所选图片' };
+  const deleteBody = state.features.trash
+    ? '<div class="notice">所选图片将移入回收站，保留期内可随时还原；如需彻底清理请在回收站页面操作。</div>'
+    : '<div class="notice">此操作会永久删除所选图片及其预览文件，无法撤销。</div>';
+  const body = action === 'move' ? '<div class="field"><label for="bulk-target-album">目标相册</label><select id="bulk-target-album" name="album_id"><option value="">不属于相册</option></select></div><p class="muted form-hint">移出私密或仅链接相册后，会保留图片原有的访问限制。需要公开时，请另行调整可见范围。</p>' : action === 'visibility' ? '<div class="field"><label for="bulk-target-visibility">可见范围</label><select id="bulk-target-visibility" name="visibility"><option value="unlisted">仅链接可见</option><option value="private">私密 · 仅自己可见</option><option value="public">公开 · 可在图库发现</option></select></div><p class="muted form-hint">图片仍受所在相册权限约束，调整为公开不会解除私密相册限制。</p>' : deleteBody;
+  dialogFrame(dialog, `${titles[action]} · ${ids.length} 张`, `<form id="bulk-action-form">${body}<div class="error-box" data-error hidden></div><div class="form-actions"><button class="button ${action === 'delete' ? 'danger' : 'primary'}" id="bulk-confirm" type="submit">${action === 'delete' ? (state.features.trash ? '确认移入回收站' : '确认永久删除') : '确认'}</button></div></form>`);
   $('h2', dialog).id = 'bulk-title'; const form = $('#bulk-action-form'); const actor = state.user?.id;
   form.addEventListener('submit', async (event) => {
     event.preventDefault(); const payload = { action, ids };
@@ -664,7 +712,7 @@ async function openBulkDialog(action, options = {}) {
     try {
       const result = await api('/api/images/bulk', { method: 'POST', body: payload });
       if (state.user?.id !== actor) return;
-      closeDialog(dialog); if (!options.ids) state.selected.clear(); notify(`${result.count} 张图片已${action === 'delete' ? '删除' : action === 'move' ? '整理' : '更新'}`);
+      closeDialog(dialog); if (!options.ids) state.selected.clear(); notify(`${result.count} 张图片已${action === 'delete' ? (result.trashed ? '移入回收站' : '永久删除') : action === 'move' ? '整理' : '更新'}`);
       if (options.onSuccess) options.onSuccess(result, payload); else await renderRoute();
     } catch (error) { if (form.isConnected) errorArea(form, error); }
     finally { if (form.isConnected) setBusy(form, false); }
@@ -685,15 +733,17 @@ async function openAlbumForm(album = null, options = {}) {
     <form id="album-form"><div class="field"><label for="album-title">相册名称</label><input id="album-title" name="title" required maxlength="200" placeholder="例如：旅行的片段"></div>
     <div class="field"><label for="album-description">相册描述</label><textarea id="album-description" name="description" rows="3" maxlength="5000" placeholder="这本相册记录了什么？"></textarea></div>
     <div class="field"><label for="album-visibility">可见范围</label><select id="album-visibility" name="visibility"><option value="public">公开 · 可在相册列表发现</option><option value="unlisted">仅链接可见 · 不出现在公开列表</option><option value="private">私密 · 仅自己可见</option></select></div>
+    ${album ? '<div class="field"><label for="album-default-sort">默认排序</label><select id="album-default-sort" name="default_sort"><option value="recent">最新</option><option value="oldest">最早</option><option value="captured">拍摄时间</option><option value="title">名称</option><option value="manual">手动排序</option></select></div>' : ''}
     <div class="field"><label for="album-parent">上级相册</label><select id="album-parent" name="parent_id"><option value="">无 · 顶层相册</option></select><small class="muted">子相册同时遵守上级相册的访问限制。</small></div>
     <div class="field album-password-fields"><label for="album-password">${album ? '设置新相册密码' : '相册密码（可选）'}</label><input id="album-password" name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password"><small class="muted">至少 8 个字符。${album ? '留空保留现有设置。' : '留空不设置密码。'}</small></div>
     ${album?.password_protected ? '<label class="settings-checkbox"><input id="album-password-clear" type="checkbox">移除当前相册密码</label>' : ''}
-    ${album ? '<div class="field"><label for="album-cover">封面图片</label><select id="album-cover" name="cover_image_id"><option value="">自动选取可见图片</option></select></div>' : ''}
+    ${album ? '<div class="field"><label for="album-cover">封面图片</label><select id="album-cover" name="cover_image_id" class="screen-reader-only" tabindex="-1"><option value="">自动选取可见图片</option></select><div id="album-cover-picker" class="album-cover-picker" role="group" aria-label="选择相册封面"></div><div class="album-cover-picker-more"><button type="button" class="button ghost small" id="album-cover-load-more" hidden>加载更多图片</button></div></div>' : ''}
     <p class="muted form-hint">图片和子相册同时遵守自身、相册密码及上级相册的访问权限。</p>
     <div class="error-box" data-error hidden></div><div class="form-actions"><button type="submit" class="button primary">${album ? '保存修改' : '创建相册'}</button></div></form>`);
   $('h2', dialog).id = 'album-form-title'; const form = $('#album-form');
   if (album) {
     $('#album-title', form).value = album.title; $('#album-description', form).value = album.description || ''; $('#album-visibility', form).value = album.visibility;
+    const defaultSortEl = $('#album-default-sort', form); if (defaultSortEl) defaultSortEl.value = album.default_sort || 'recent';
     const remove = makeButton('删除相册', 'danger', async () => {
       if (!confirm('只有没有图片和子相册的空相册可以删除。确定删除此相册？')) return;
       try { await api(`/api/albums/${album.id}`, { method: 'DELETE', body: {} }); closeDialog(dialog); notify('相册已删除'); navigate('/albums'); }
@@ -726,10 +776,103 @@ async function openAlbumForm(album = null, options = {}) {
     if (selectedParent && !items.some((item) => item.id === selectedParent)) { const option = el('option', '', album?.parent?.title || '当前上级相册'); option.value = selectedParent; $('#album-parent', form).append(option); }
     $('#album-parent', form).value = selectedParent;
     if (album) {
-      const select = $('#album-cover', form); const images = covers.items || [];
-      for (const image of images) { const option = el('option', '', image.title || image.filename); option.value = image.id; select.append(option); }
-      if (album.cover_image_id && !images.some((image) => image.id === album.cover_image_id)) { const option = el('option', '', '当前封面'); option.value = album.cover_image_id; select.append(option); }
-      select.value = album.cover_image_id || '';
+      const select = $('#album-cover', form);
+      const picker = $('#album-cover-picker', form);
+      const loadMoreBtn = $('#album-cover-load-more', form);
+      const loadedIds = new Set();
+      let coverPage = Number(covers.page || 1);
+      let coverPages = Number(covers.pages || 1);
+      let selectedCoverId = album.cover_image_id || '';
+
+      const syncCoverSelection = (nextId) => {
+        selectedCoverId = nextId || '';
+        select.value = selectedCoverId;
+        for (const tile of $$('.album-cover-tile', picker)) {
+          const active = (tile.dataset.coverId || '') === selectedCoverId;
+          tile.classList.toggle('is-selected', active);
+          tile.setAttribute('aria-pressed', String(active));
+        }
+      };
+
+      const appendCoverTile = (image) => {
+        const id = image.id;
+        if (loadedIds.has(id)) return;
+        loadedIds.add(id);
+        if (![...select.options].some((o) => o.value === id)) {
+          const opt = el('option', '', image.title || image.filename);
+          opt.value = id;
+          select.append(opt);
+        }
+        const tile = el('button', 'album-cover-tile');
+        tile.type = 'button';
+        tile.dataset.coverId = id;
+        tile.title = image.title || image.filename || id;
+        tile.setAttribute('aria-label', `${t('设为封面')}: ${image.title || image.filename || id}`);
+        tile.setAttribute('aria-pressed', String(selectedCoverId === id));
+        if (selectedCoverId === id) tile.classList.add('is-selected');
+        if (image.thumb_url) {
+          const thumb = el('img');
+          thumb.src = image.thumb_url;
+          thumb.alt = image.title || image.filename || '';
+          thumb.loading = 'lazy';
+          thumb.decoding = 'async';
+          if (image.sensitive_blurred) thumb.classList.add('sensitive-thumbnail');
+          tile.append(thumb);
+        }
+        const caption = el('span', 'album-cover-tile-label', image.title || image.filename || id);
+        tile.append(caption);
+        tile.addEventListener('click', () => syncCoverSelection(id));
+        picker.append(tile);
+      };
+
+      const autoTile = el('button', 'album-cover-tile is-auto');
+      autoTile.type = 'button';
+      autoTile.dataset.coverId = '';
+      autoTile.setAttribute('aria-pressed', String(selectedCoverId === ''));
+      if (selectedCoverId === '') autoTile.classList.add('is-selected');
+      autoTile.append(el('span', 'album-cover-tile-label', t('自动选取')));
+      autoTile.addEventListener('click', () => syncCoverSelection(''));
+      picker.append(autoTile);
+
+      const initialImages = covers.items || [];
+      for (const image of initialImages) appendCoverTile(image);
+      if (album.cover_image_id && !loadedIds.has(album.cover_image_id)) {
+        const option = el('option', '', '当前封面');
+        option.value = album.cover_image_id;
+        select.append(option);
+        appendCoverTile({
+          id: album.cover_image_id,
+          title: '当前封面',
+          thumb_url: album.cover_url || `/media/${encodeURIComponent(album.cover_image_id)}/thumb`,
+          sensitive_blurred: Boolean(album.cover_sensitive_blurred),
+        });
+      }
+      select.value = selectedCoverId;
+      select.addEventListener('change', () => syncCoverSelection(select.value));
+
+      const syncLoadMore = () => {
+        if (!loadMoreBtn) return;
+        loadMoreBtn.hidden = coverPage >= coverPages;
+        loadMoreBtn.textContent = `${t('加载更多图片')} (${coverPage}/${coverPages})`;
+      };
+      syncLoadMore();
+      loadMoreBtn?.addEventListener('click', async () => {
+        if (loadMoreBtn.disabled || coverPage >= coverPages) return;
+        loadMoreBtn.disabled = true;
+        try {
+          const next = await api(`/api/images?album=${encodeURIComponent(album.id)}&scope=mine&page=${coverPage + 1}`);
+          if (!form.isConnected || !dialog.open || state.user?.id !== actor) return;
+          for (const image of next.items || []) appendCoverTile(image);
+          coverPage = Number(next.page || coverPage + 1);
+          coverPages = Number(next.pages || coverPages);
+          syncCoverSelection(selectedCoverId);
+          syncLoadMore();
+        } catch (error) {
+          if (form.isConnected) errorArea(form, error);
+        } finally {
+          if (loadMoreBtn.isConnected) loadMoreBtn.disabled = false;
+        }
+      });
     }
     ready = true;
   } catch (error) { if (form.isConnected) errorArea(form, error); }
@@ -763,25 +906,64 @@ async function copyText(text, { button = null, manageButtonFeedback = true, show
   return false;
 }
 
-function mountApiKeysPanel(panel) {
+function mountApiKeysPanel(panel, { onKeyCreated = null, onKeysLoaded = null } = {}) {
   if (!panel) return;
-  panel.innerHTML = `<p class="muted">为不同工具分别创建密钥。密钥只展示一次，撤销后立即失效。</p>
-    <form id="key-form" class="pg-inline-key-form"><div class="field"><label for="key-name">密钥名称</label><input id="key-name" name="name" required maxlength="80" placeholder="例如：ShareX / 本地脚本"></div><div class="error-box" data-error hidden></div><div class="form-actions"><button class="button primary" type="submit">创建密钥</button></div></form>
+  const scopeOptions = [
+    ['upload', 'upload · 上传媒体'],
+    ['read', 'read · 只读查询'],
+    ['manage', 'manage · 管理写入'],
+  ];
+  panel.innerHTML = `<p class="muted">为不同工具分别创建细粒度 API 密钥。密钥只展示一次，撤销或到期后立即失效。</p>
+    <form id="key-form" class="pg-inline-key-form">
+      <div class="field"><label for="key-name">密钥名称</label><input id="key-name" name="name" required maxlength="80" placeholder="例如：ShareX / 本地脚本"></div>
+      <div class="field">
+        <span class="pg-field-label">权限范围 (Scopes)</span>
+        <div class="pg-key-scopes-row">${scopeOptions.map(([val, lbl]) => `<label class="settings-checkbox check-option"><input type="checkbox" name="scopes" value="${val}" checked><span>${lbl}</span></label>`).join('')}</div>
+      </div>
+      <div class="pg-key-meta-grid">
+        ${state.features.albums ? '<div class="field"><label for="key-album">绑定目标相册（可选）</label><select id="key-album" name="album_id"><option value="">不限制相册</option></select></div>' : ''}
+        <div class="field"><label for="key-expires">有效期</label><select id="key-expires" name="expires_days"><option value="">永久有效</option><option value="7">7 天</option><option value="30">30 天</option><option value="90">90 天</option><option value="365">365 天</option></select></div>
+      </div>
+      <div class="error-box" data-error hidden></div>
+      <div class="form-actions"><button class="button primary" type="submit">创建密钥</button></div>
+    </form>
     <div id="key-secret"></div><div id="key-list" class="key-list"></div>
     <div class="notice">${state.features.api_v1 ? '兼容上传入口：POST /api/1/upload，支持 multipart 文件或 Base64 source，使用 X-API-Key 或 key 凭据；format=json、txt 或 redirect。不支持远程 URL 来源。' : '使用 Authorization: Bearer 密钥 调用 /api/images。兼容上传 API v1 模块当前已关闭。'}</div>`;
   const form = $('#key-form', panel);
+  const albumSelect = $('#key-album', form);
+  if (albumSelect) {
+    api('/api/albums?scope=mine').then((data) => {
+      if (!albumSelect.isConnected) return;
+      for (const alb of data?.items || []) {
+        const opt = el('option', '', alb.title);
+        opt.value = alb.id;
+        albumSelect.append(opt);
+      }
+    }).catch(() => {});
+  }
   form.addEventListener('submit', async (event) => {
     event.preventDefault(); setBusy(form, true); $('[data-error]', form).hidden = true;
     try {
-      const data = await api('/api/keys', { method: 'POST', body: Object.fromEntries(new FormData(form)) });
+      const scopes = $$('input[name="scopes"]:checked', form).map((cb) => cb.value);
+      const body = { name: $('#key-name', form).value.trim(), scopes };
+      if (albumSelect && albumSelect.value) body.album_id = albumSelect.value;
+      const expVal = $('#key-expires', form)?.value || '';
+      if (expVal) body.expires_days = Number(expVal);
+      const data = await api('/api/keys', { method: 'POST', body });
       const secret = $('#key-secret', panel); secret.replaceChildren();
       const box = el('div', 'success-box');
-      box.append(el('strong', '', '请立即保存，此密钥不会再次展示。'), el('code', 'secret-output', data.key), makeButton('复制密钥', 'secondary small', () => copyText(data.key)));
-      secret.append(box); form.reset(); await loadKeys(panel); notify('密钥已创建');
+      const scopeBadges = el('div', 'pg-key-badges');
+      for (const s of data.scopes || scopes) scopeBadges.append(el('span', 'pg-badge is-accent', s));
+      if (data.album_id) scopeBadges.append(el('span', 'pg-badge is-neutral', `${t('限定相册')}：${data.album_title || data.album_id}`));
+      if (data.expires_at) scopeBadges.append(el('span', 'pg-badge is-neutral', `${t('到期')} ${dateText(data.expires_at)}`));
+      box.append(el('strong', '', '请立即保存，此密钥不会再次展示。'), el('code', 'secret-output', data.key), scopeBadges, makeButton('复制密钥', 'secondary small', () => copyText(data.key)));
+      secret.append(box); form.reset();
+      if (typeof onKeyCreated === 'function') onKeyCreated(data);
+      await loadKeys(panel, onKeysLoaded); notify('密钥已创建');
     } catch (error) { errorArea(form, error); }
     finally { setBusy(form, false); }
   });
-  loadKeys(panel);
+  loadKeys(panel, onKeysLoaded);
 }
 
 async function openKeys() {
@@ -793,13 +975,27 @@ async function openKeys() {
   mountApiKeysPanel($('[data-keys-mount]', dialog));
 }
 
-async function loadKeys(scope = document) {
+async function loadKeys(scope = document, onKeysLoaded = null) {
   const list = $('#key-list', scope); if (!list) return;
   try {
     const { items } = await api('/api/keys'); list.replaceChildren(el('h3', '', '现有密钥'));
+    if (typeof onKeysLoaded === 'function') onKeysLoaded(items);
     if (!items.length) { list.append(el('p', 'muted', '尚未创建任何密钥。')); return; }
     items.forEach((key) => {
-      const row = el('div', 'key-item'); const copy = el('div', 'key-item-meta'); copy.append(el('strong', '', key.name), el('span', 'muted', dateText(key.created_at)));
+      const row = el('div', 'key-item'); const copy = el('div', 'key-item-meta');
+      const head = el('div', 'pg-key-item-head');
+      head.append(el('strong', '', key.name));
+      const badges = el('div', 'pg-key-badges');
+      for (const s of key.scopes || ['upload', 'read', 'manage']) badges.append(el('span', 'pg-badge is-accent', s));
+      if (key.album_id) badges.append(el('span', 'pg-badge is-neutral', `${t('限定相册')}：${key.album_title || key.album_id}`));
+      if (key.expired) badges.append(el('span', 'pg-badge is-danger', t('已过期')));
+      else if (key.expires_at) badges.append(el('span', 'pg-badge is-warn', `${t('到期')} ${dateText(key.expires_at)}`));
+      else badges.append(el('span', 'pg-badge is-muted', t('永久有效')));
+      head.append(badges);
+      const usageParts = [`${t('创建于')} ${dateText(key.created_at)}`];
+      if (key.last_used_at) usageParts.push(`${t('最近使用')} ${dateText(key.last_used_at)}${key.last_used_ip ? ' (' + key.last_used_ip + ')' : ''}`);
+      else usageParts.push(t('尚未使用'));
+      copy.append(head, el('span', 'muted pg-key-usage', usageParts.join(' · ')));
       row.append(copy, makeButton('撤销', 'danger small', async () => {
         if (!confirm('确定撤销此密钥？使用此密钥的工具将无法继续上传。')) return;
         try { await api(`/api/keys/${key.id}`, { method: 'DELETE', body: {} }); $('#key-secret', scope)?.replaceChildren(); await loadKeys(scope); notify('密钥已撤销'); }
@@ -851,9 +1047,12 @@ function updateAccount() {
       details.addEventListener('toggle', () => summary.setAttribute('aria-expanded', String(details.open)));
       summary.addEventListener('click', () => { if (!details.open) { setMenu(false); setExploreOpen(false); setSearchOpen(false); } });
       summary.append(avatarNode(state.user, 'account-avatar'), el('span', 'account-name', userLabel(state.user)));
-      const menu = el('div', 'account-menu-content'); menu.append(routeLink(t('个人主页'), profilePath(state.user.username)), routeLink(t('我的图片'), '/mine'));
+      const menu = el('div', 'account-menu-content'); menu.append(routeLink(t('个人主页'), profilePath(state.user.username)), routeLink(t('我的图片'), '/mine'), routeLink(t('我的收藏'), '/mine?favorite=1'));
       if (state.features.albums) menu.append(routeLink(t('我的相册'), '/albums'));
-      menu.append(routeLink(t('账户设置'), '/settings/profile'));
+      if (state.features.smart_albums !== false && state.features.search !== false) menu.append(routeLink(t('智能相册'), '/smart-albums'));
+      if (state.features.trash) menu.append(routeLink(t('回收站'), '/trash'));
+      if (state.features.share_links) menu.append(routeLink(t('分享管理'), '/shares'));
+      menu.append(routeLink(t('存储与配额'), '/settings/storage'), routeLink(t('账户设置'), '/settings/profile'));
       if (state.features.api_keys) menu.append(routeLink(t('API 密钥'), '/settings/api'));
       if (state.features.management && ['admin', 'manager'].includes(state.user.role)) menu.append(routeLink(t('内容管理'), '/manage'));
       menu.append(routeLink('功能模块', '/settings/modules'), makeButton(t('退出'), 'ghost small', logoutUser)); details.append(summary, menu); area.append(details);
@@ -914,6 +1113,7 @@ lightboxViewer = createLightboxViewer({
   applyLanguage,
   currentLanguage,
   isEditingTarget,
+  invalidateViewCache,
   onRestoreScroll: (y) => { routeRestoreScroll = y; },
 });
 
@@ -974,7 +1174,10 @@ function routeParameters() {
   const query = new URLSearchParams(location.search);
   state.page = /^[1-9][0-9]{0,5}$/.test(query.get('page') || '') ? Number(query.get('page')) : 1;
   state.query = query.get('q') || '';
-  state.sort = ['recent', 'oldest', 'name', 'largest'].includes(query.get('sort')) ? query.get('sort') : 'recent';
+  state.favorite = query.get('favorite') === '1';
+  const rawSort = query.get('sort') || '';
+  state.sortExplicit = ['recent', 'oldest', 'captured', 'name', 'title', 'largest', 'manual'].includes(rawSort);
+  state.sort = state.sortExplicit ? rawSort : 'recent';
 }
 function listingURL(changes = {}, path = location.pathname) {
   const query = new URLSearchParams(location.search);
@@ -1007,7 +1210,8 @@ async function renderRouteContent() {
   const authMode = path === '/login' ? 'login' : path === '/signup' ? 'register' : path === '/account/password-forgot' ? 'forgot' : null;
   const image = path.match(/^\/image\/([a-f0-9]{20})$/);
   const album = path.match(/^\/album\/([a-f0-9]{20})$/);
-  if (state.site.private && !state.user && !image && !album && !authMode && !accountMailMode && path !== '/account/two-factor' && path !== '/consent') {
+  const share = path.match(/^\/s\/([A-Za-z0-9_-]{8,64})$/);
+  if (state.site.private && !state.user && !image && !album && !share && !authMode && !accountMailMode && path !== '/account/two-factor' && path !== '/consent') {
     history.replaceState({}, '', '/login' + (path === '/' ? '' : '?next=' + encodeURIComponent(path + location.search)));
     return renderRoute();
   }
@@ -1049,7 +1253,67 @@ async function renderRouteContent() {
   }
   const profile = path.match(/^\/user\/([A-Za-z0-9_-]{3,32})(\/albums)?$/);
   if (profile) { await renderUserPage(profile[1], Boolean(profile[2]), version); return; }
-  if (path === '/settings/media') { await renderMediaSettings(version); return; }
+  if (path === '/trash') {
+    const { renderTrashView } = await import('./ui/trash-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderTrashView(uiContext(), $('#view'), version);
+    return;
+  }
+  if (path === '/timeline') {
+    const { renderTimelineView } = await import('./ui/timeline-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderTimelineView(uiContext(), $('#view'), version);
+    return;
+  }
+  if (path === '/map') {
+    const { renderMapView } = await import('./ui/map-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderMapView(uiContext(), $('#view'), version);
+    return;
+  }
+  if (path === '/smart-albums') {
+    const { renderSmartAlbumsList } = await import('./ui/smart-albums-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderSmartAlbumsList(uiContext(), $('#view'), version);
+    return;
+  }
+  const smartAlbumMatch = path.match(/^\/smart-album\/([a-f0-9]{20})$/);
+  if (smartAlbumMatch) {
+    const { renderSmartAlbumDetail } = await import('./ui/smart-albums-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderSmartAlbumDetail(uiContext(), $('#view'), smartAlbumMatch[1], version);
+    return;
+  }
+  if (share) {
+    const { renderShareVisitorView } = await import('./ui/shares-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderShareVisitorView(uiContext(), $('#view'), share[1], version);
+    return;
+  }
+  if (path === '/shares' || path === '/settings/shares') {
+    if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
+    const target = path === '/settings/shares' ? settingsFrame('shares') : $('#view');
+    const { renderSharesOverview } = await import('./ui/shares-ui.js');
+    if (version === state.routeVersion) await renderSharesOverview(uiContext(), target, version, { standalone: path === '/shares' });
+    return;
+  }
+  if (path === '/settings/media' || path === '/settings/preferences') { await renderMediaSettings(version); return; }
+  if (path === '/settings/stats') {
+    if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
+    const body = settingsFrame('stats');
+    siteTitle(t('摄影统计'));
+    const { renderPhotoStats } = await import('./ui/photo-stats-ui.js');
+    if (version === state.routeVersion) await renderPhotoStats(uiContext(), body, version);
+    return;
+  }
+  if (path === '/settings/storage') {
+    if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
+    const body = settingsFrame('storage');
+    siteTitle(t('存储与配额'));
+    const { renderPersonalStorage } = await import('./ui/storage-ui.js');
+    if (version === state.routeVersion) await renderPersonalStorage(uiContext(), body, version);
+    return;
+  }
   if (path === '/settings/profile' || path === '/settings/password') { await renderAccountSettings(path.endsWith('/password') ? 'password' : 'profile', version); return; }
   if (path === '/settings/connections' || path === '/settings/security') {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
@@ -1061,7 +1325,7 @@ async function renderRouteContent() {
   if (/^\/manage(?:\/[A-Za-z0-9_-]+)?$/.test(path)) {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
     if (!state.features.management || !['admin', 'manager'].includes(state.user.role)) { renderDisabled('没有内容管理权限'); return; }
-    if (['/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
+    if (['/manage/storage', '/manage/audit', '/manage/webhooks', '/manage/ai', '/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
       await renderSharedAdministration(path, version); return;
     }
     const { mountManagement } = await import('./management-ui.js'); if (version !== state.routeVersion) return;
@@ -1148,11 +1412,23 @@ async function renderUserPage(username, albums, version) {
     const submit = el('button', 'button ghost small', '搜索'); submit.type = 'submit'; search.append(input, submit);
     search.addEventListener('submit', (event) => { event.preventDefault(); navigate(listingURL({ q: input.value.trim(), page: 1 }, profilePath(user.username))); }); aside.append(search);
   }
+  const actions = el('div', 'profile-actions');
   if (user.owned) {
-    const actions = el('div', 'profile-actions'); actions.append(routeLink('编辑资料', '/settings/profile', 'button secondary small'));
+    actions.append(routeLink('编辑资料', '/settings/profile', 'button secondary small'));
     if (state.features.albums) actions.append(makeButton('创建相册', 'secondary small', () => openAlbumForm()));
-    aside.append(actions);
   }
+  if (state.features.rss_feeds && !state.site?.private && typeof user.feed_url === 'string' && /^\/user\/[A-Za-z0-9_%-]+\/feed\.xml$/.test(user.feed_url)) {
+    const rssLink = el('a', 'button secondary small pg-rss-link');
+    rssLink.id = 'profile-rss-link';
+    rssLink.href = user.feed_url;
+    rssLink.target = '_blank';
+    rssLink.rel = 'noopener';
+    rssLink.setAttribute('aria-label', t('RSS 订阅'));
+    rssLink.title = t('RSS 订阅');
+    rssLink.append(svgIcon('rss'), el('span', '', t('RSS 订阅')));
+    actions.append(rssLink);
+  }
+  if (actions.childElementCount > 0) aside.append(actions);
   const coverUrl = safeProfileMedia(user.cover_url); if (coverUrl) { const cover = el('div', 'profile-cover'); const image = el('img'); image.src = coverUrl; image.alt = ''; cover.append(image); view.append(cover); }
   header.append(avatar, credentials, aside); view.append(header);
   if (albums) await renderAlbumsPage(version, false, user);
@@ -1160,11 +1436,14 @@ async function renderUserPage(username, albums, version) {
 }
 function settingsFrame(mode) {
   const prefItems = [
-    { id: 'media', label: '展示与上传', path: '/settings/media', icon: 'sliders' },
+    { id: 'media', activeWhen: ['preferences'], label: '展示与上传', path: '/settings/media', icon: 'sliders' },
+    { id: 'stats', label: '摄影统计', path: '/settings/stats', icon: 'chart' },
+    { id: 'storage', label: '存储与配额', path: '/settings/storage', icon: 'database' },
   ];
   if (state.features.github_login) prefItems.push({ id: 'connections', label: '关联账户', path: '/settings/connections', icon: 'link' });
   if (state.features.two_factor) prefItems.push({ id: 'security', label: '安全', path: '/settings/security', icon: 'shield' });
   if (state.features.api_keys) prefItems.push({ id: 'api', label: 'API 密钥', path: '/settings/api', icon: 'code' });
+  if (state.features.share_links) prefItems.push({ id: 'shares', label: '分享管理', path: '/settings/shares', icon: 'link' });
   prefItems.push({ id: 'modules', label: '功能模块', path: '/settings/modules', icon: 'grid' });
   const { main } = renderTwoColumnShell(uiContext(), $('#view'), {
     kind: 'account',
@@ -1279,6 +1558,96 @@ async function renderAccountSettings(mode, version) {
   });
 }
 
+function parseZipFilename(headerValue) {
+  if (typeof headerValue !== 'string' || !headerValue) return 'pagenest-export.zip';
+  const utf8Match = headerValue.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim()).replace(/[\\/\x00-\x1f\x7f]+/g, '_');
+      if (decoded) return decoded;
+    } catch {}
+  }
+  const basicMatch = headerValue.match(/filename="([^"]+)"/i) || headerValue.match(/filename=([^;\s]+)/i);
+  if (basicMatch) {
+    const clean = basicMatch[1].trim().replace(/^["']|["']$/g, '').replace(/[\\/\x00-\x1f\x7f]+/g, '_');
+    if (clean) return clean;
+  }
+  return 'pagenest-export.zip';
+}
+
+async function exportZip({ albumId = null, imageIds = null, button = null } = {}) {
+  if (button?.dataset.zipBusy === 'true') return;
+  const payload = {};
+  if (albumId) {
+    payload.album_id = albumId;
+  } else {
+    const ids = [...(imageIds || [])].filter((id) => typeof id === 'string' && /^[a-f0-9]{20}$/.test(id));
+    if (!ids.length) {
+      notify(t('请选择至少一张图片'), 'error');
+      return;
+    }
+    payload.image_ids = ids;
+  }
+  const originalText = button ? button.textContent : '';
+  if (button) {
+    button.dataset.zipBusy = 'true';
+    button.disabled = true;
+    button.textContent = t('正在打包…');
+  }
+  try {
+    const response = await fetch('/api/export/zip', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': state.csrf || '',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      if (response.status === 451 && location.pathname !== '/consent') {
+        requestAccessConsent();
+        return;
+      }
+      throw new Error(data?.error?.message || `${t('打包导出失败')}（${response.status}）`);
+    }
+    const blob = await response.blob();
+    const filename = parseZipFilename(response.headers.get('Content-Disposition'));
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    link.style.display = 'none';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+    notify(t('ZIP 归档已开始下载'));
+  } catch (error) {
+    notify(error?.message || t('打包导出失败'), 'error');
+  } finally {
+    if (button) {
+      delete button.dataset.zipBusy;
+      if (button.isConnected) {
+        button.textContent = originalText;
+        button.disabled = button.hasAttribute('data-requires-selection') ? !state.selected.size : false;
+      }
+    }
+  }
+}
+
+function arrangeListingGrids({ updatePreviews = true, onlySquare = false, nextView = null } = {}) {
+  const grids = [$('#listing-grid'), ...$$('.pg-timeline-grid')].filter(Boolean);
+  for (const grid of grids) {
+    if (nextView && !grid.classList.contains('album-grid')) grid.dataset.view = nextView;
+    if (onlySquare && grid.dataset.view !== 'square' && !grid.classList.contains('album-grid')) continue;
+    if (grid.classList.contains('pg-timeline-grid')) grid._arrange?.({ updatePreviews });
+    else if (!grid.classList.contains('album-grid') || onlySquare) arrangeGrid(grid, { updatePreviews });
+  }
+}
+
 function applyGridMode(mode) {
   const next = normalizeGridMode(mode);
   preferences.setGridMode(next);
@@ -1290,11 +1659,7 @@ function applyGridMode(mode) {
   });
   const colSelect = $('#gallery-columns');
   if (colSelect) colSelect.hidden = next === 'justified';
-  const grid = $('#listing-grid');
-  if (grid && !grid.classList.contains('album-grid')) {
-    grid.dataset.view = next;
-    arrangeGrid(grid, { updatePreviews: true });
-  }
+  arrangeListingGrids({ updatePreviews: true, nextView: next });
 }
 function listingBar(title, { mine = false, album = null, albums = false, search = false, profile = null } = {}) {
   const showcaseAlbum = Boolean(album && !album.owned);
@@ -1309,8 +1674,12 @@ function listingBar(title, { mine = false, album = null, albums = false, search 
   else if (!showcaseAlbum) tabs.append(el('span', 'active', search ? '搜索结果' : '图片'));
   if (!showcaseAlbum) header.append(tabs);
   const tools = el('div', 'listing-tools'); const sort = el('select', 'sort-select'); sort.id = 'gallery-sort'; sort.setAttribute('aria-label', '排序');
-  for (const [value, label] of [['recent', '最新'], ['oldest', '最早'], ['name', '名称'], ['largest', '大小']]) { const option = el('option', '', label); option.value = value; sort.append(option); }
-  sort.value = state.sort; sort.addEventListener('change', () => navigate(listingURL({ sort: sort.value, page: 1 })));
+  const sortItems = album
+    ? [['recent', '最新'], ['captured', '拍摄时间'], ['oldest', '最早'], ['title', '名称'], ['largest', '大小'], ['manual', '手动排序']]
+    : [['recent', '最新'], ['captured', '拍摄时间'], ['oldest', '最早'], ['name', '名称'], ['largest', '大小']];
+  for (const [value, label] of sortItems) { const option = el('option', '', t(label)); option.value = value; sort.append(option); }
+  sort.value = sortItems.some(([v]) => v === state.sort) ? state.sort : 'recent';
+  sort.addEventListener('change', () => navigate(listingURL({ sort: sort.value, page: 1 })));
   if (!albums) tools.append(sort);
   const views = el('div', 'view-switch');
   state.listingView = preferences.getGridMode();
@@ -1400,6 +1769,7 @@ let lastCopyAnnouncement = '';
 function mountCardCopy(card, image) {
   if (!card || !image || typeof image.url !== 'string') return;
   const wrap = el('div', 'card-copy');
+  const stopBubble = (event) => { event.stopPropagation(); };
   const button = el('button', 'card-copy-btn');
   button.type = 'button';
   const iconSlot = el('span', 'card-copy-icon');
@@ -1410,6 +1780,41 @@ function mountCardCopy(card, image) {
   live.setAttribute('role', 'status');
   button.append(iconSlot, label);
   wrap.append(button, live);
+  if (image.owned && state.user && state.features.accounts !== false) {
+    const favBtn = el('button', `card-fav-btn${image.is_favorite ? ' is-favorite' : ''}`);
+    favBtn.type = 'button';
+    favBtn.append(svgIcon('star'));
+    const syncFavBtn = (val) => {
+      favBtn.classList.toggle('is-favorite', Boolean(val));
+      favBtn.setAttribute('aria-pressed', String(Boolean(val)));
+      const tip = t(val ? '取消收藏' : '收藏');
+      favBtn.setAttribute('aria-label', tip);
+      favBtn.title = tip;
+    };
+    syncFavBtn(image.is_favorite);
+    favBtn.addEventListener('pointerdown', stopBubble);
+    favBtn.addEventListener('mousedown', stopBubble);
+    favBtn.addEventListener('click', async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (favBtn.disabled) return;
+      favBtn.disabled = true;
+      const cur = Boolean(card.galleryImage?.is_favorite);
+      try {
+        const res = await api(`/api/images/${encodeURIComponent(image.id)}/favorite`, { method: 'POST', body: { favorite: !cur } });
+        const nextFav = Boolean(res?.favorite);
+        if (card.galleryImage) card.galleryImage = { ...card.galleryImage, is_favorite: nextFav };
+        syncFavBtn(nextFav);
+        invalidateViewCache();
+        notify(t(nextFav ? '已加入收藏' : '已取消收藏'));
+      } catch (error) {
+        notify(error?.message || t('操作失败，请稍后重试。'), 'error');
+      } finally {
+        if (favBtn.isConnected) favBtn.disabled = false;
+      }
+    });
+    wrap.prepend(favBtn);
+  }
 
   const titleText = image.title || image.filename || t('图片');
   const syncLabel = () => {
@@ -1423,7 +1828,6 @@ function mountCardCopy(card, image) {
   card._syncCopyLabel = syncLabel;
   syncLabel();
 
-  const stopBubble = (event) => { event.stopPropagation(); };
   button.addEventListener('pointerdown', stopBubble);
   button.addEventListener('mousedown', stopBubble);
   button.addEventListener('click', async (event) => {
@@ -1490,7 +1894,11 @@ function imageCard(image, index = 99, { selectable = true } = {}) {
 }
 async function renderGallery(version, { mine = false, album = null, search = false, append = false, profile = null, taxonomy = null } = {}) {
   const view = $('#view'); if (!append) view.replaceChildren();
-  const title = album ? album.title : taxonomy ? taxonomy.name : profile ? '图片' : mine ? state.user.username : search ? '搜索' : '最新'; siteTitle(profile ? userLabel(profile) : title);
+  const isFavorites = Boolean(state.favorite && (mine || profile?.owned));
+  if (album && !state.sortExplicit && album.default_sort) {
+    state.sort = ['recent', 'oldest', 'captured', 'name', 'title', 'largest', 'manual'].includes(album.default_sort) ? album.default_sort : 'recent';
+  }
+  const title = album ? album.title : taxonomy ? taxonomy.name : isFavorites ? t('我的收藏') : profile ? '图片' : mine ? state.user.username : search ? '搜索' : '最新'; siteTitle(isFavorites ? t('我的收藏') : profile ? userLabel(profile) : title);
   if (album) {
     const showcaseAlbum = !album.owned;
     const heading = el('section', 'album-page-header');
@@ -1527,6 +1935,41 @@ async function renderGallery(version, { mine = false, album = null, search = fal
       owner.append(eyebrow);
     }
     actions.append(makeButton(t('分享'), 'secondary small', () => copyText(location.href)));
+    if (state.features.zip_export && Number(album.image_count) > 0) {
+      const zipBtn = makeButton(t('打包下载 ZIP'), 'secondary small', () => exportZip({ albumId: album.id, button: zipBtn }));
+      zipBtn.id = 'album-zip-export';
+      actions.append(zipBtn);
+    }
+    if (album.owned && state.features.share_links && state.features.accounts) {
+      const shareLinksBtn = makeButton(t('管理分享链接'), 'secondary small', async () => {
+        try {
+          const { openShareManagerDialog } = await import('./ui/shares-ui.js');
+          await openShareManagerDialog(uiContext(), {
+            targetType: 'album',
+            targetId: album.id,
+            title: album.title,
+            visibility: album.visibility,
+            passwordProtected: Boolean(album.password_protected),
+          });
+        } catch (error) {
+          notify(error.message, 'error');
+        }
+      });
+      shareLinksBtn.id = 'album-share-links';
+      actions.append(shareLinksBtn);
+    }
+    if (Number(album.image_count) > 0) {
+      const slideBtn = makeButton(t('幻灯片放映'), 'secondary small', async () => {
+        try {
+          const { openSlideshow } = await import('./ui/slideshow.js');
+          openSlideshow(uiContext(), { items: state.galleryItems, startIndex: 0, title: album.title || t('幻灯片放映') });
+        } catch (error) {
+          notify(error.message, 'error');
+        }
+      });
+      slideBtn.id = 'album-slideshow-btn';
+      actions.append(slideBtn);
+    }
     const first = el('div', 'album-owner-row'); first.append(owner, actions);
     const details = el('div', 'album-details');
     const statPill = el('span', 'album-stat-pill');
@@ -1580,10 +2023,30 @@ async function renderGallery(version, { mine = false, album = null, search = fal
     heading.append(heroInner);
     view.append(heading);
   }
-  const listing = listingBar(title, { mine, album, search: search || Boolean(taxonomy), profile }); view.append(listing.bar);
+  const listing = listingBar(title, { mine, album, search: search || Boolean(taxonomy), profile });
+  if (state.features.rss_feeds && !state.site?.private && !mine && !album && !profile && !taxonomy && !search && !isFavorites) {
+    const rssLink = el('a', 'button ghost small pg-rss-link');
+    rssLink.id = 'explore-rss-link';
+    rssLink.href = '/feed.xml';
+    rssLink.target = '_blank';
+    rssLink.rel = 'noopener';
+    rssLink.setAttribute('aria-label', t('RSS 订阅'));
+    rssLink.title = t('RSS 订阅');
+    rssLink.append(svgIcon('rss'), el('span', '', t('RSS 订阅')));
+    listing.tools.append(rssLink);
+  }
+  view.append(listing.bar);
   const content = el('div', 'content-width listing-content'); const grid = el('div', 'image-grid'); grid.id = 'listing-grid'; grid.dataset.view = state.listingView;
-  const bulk = el('div', 'bulk-toolbar'); bulk.id = 'bulk-toolbar'; bulk.hidden = true; content.append(bulk, grid); view.append(content);
-  const params = new URLSearchParams({ page: String(state.page), sort: state.sort }); if (profile) params.set('user', profile.username); else if (mine) params.set('scope', 'mine'); if (album) params.set('album', album.id); if (state.query) params.set('q', state.query); if (taxonomy) params.set(taxonomy.kind, taxonomy.id);
+  const bulk = el('div', 'bulk-toolbar'); bulk.id = 'bulk-toolbar'; bulk.hidden = true;
+  const reorderBar = el('div', 'album-reorder-bar'); reorderBar.id = 'album-reorder-bar'; reorderBar.hidden = true;
+  content.append(bulk, reorderBar, grid); view.append(content);
+  const params = new URLSearchParams({ page: String(state.page), sort: state.sort });
+  if (isFavorites) { params.set('scope', 'mine'); params.set('favorite', '1'); }
+  else if (profile) params.set('user', profile.username);
+  else if (mine) params.set('scope', 'mine');
+  if (album) params.set('album', album.id);
+  if (state.query) params.set('q', state.query);
+  if (taxonomy) params.set(taxonomy.kind, taxonomy.id);
   gallerySkeleton(grid);
   const snapshotKey = location.pathname + location.search; const snapshot = listingSnapshot(snapshotKey);
   const result = snapshot?.result || await api(`/api/images?${params}`, { signal: state.routeController.signal }); if (version !== state.routeVersion) return;
@@ -1591,16 +2054,193 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   setGalleryContext(params, result); grid.replaceChildren(); grid.removeAttribute('aria-busy');
   listing.title.textContent = album && !album.owned ? `共 ${result.total} 张图片` : `${title} (${result.total})`;
   listing.title.title = `${title} (${result.total})`;
-  if (!result.items.length) { const empty = emptyState(state.query ? '没有找到匹配的图片' : '这里还没有图片', state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
+  if (!result.items.length) { $('#album-zip-export')?.remove(); $('#album-slideshow-btn')?.remove(); const empty = emptyState(isFavorites ? t('还没有收藏的图片') : state.query ? '没有找到匹配的图片' : '这里还没有图片', isFavorites ? t('在灯箱或图片卡片上点击星标即可加入收藏。') : state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && !isFavorites && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
   fillGrid(grid, result.items);
+  if (isFavorites && result.items.length > 0) {
+    const favSlideBtn = makeButton(t('幻灯片放映'), 'ghost small', async () => {
+      try {
+        const { openSlideshow } = await import('./ui/slideshow.js');
+        openSlideshow(uiContext(), { items: state.galleryItems, startIndex: 0, title: t('我的收藏') });
+      } catch (error) {
+        notify(error.message, 'error');
+      }
+    });
+    favSlideBtn.id = 'favorites-slideshow-btn';
+    listing.tools.append(favSlideBtn);
+  }
+  if (album && album.owned && result.items.length > 1) {
+    mountAlbumReorder(grid, reorderBar, album, listing.tools, version);
+  }
   if (result.items.some((item) => item.owned)) {
     const choose = makeButton(t(state.selectionMode ? '完成选择' : '选择'), 'ghost small selection-toggle', () => { state.selectionMode = !state.selectionMode; state.selected.clear(); renderBulkToolbar(); }); choose.id = 'selection-toggle'; listing.tools.append(choose); renderBulkToolbar();
   }
   mountGalleryPager(content, grid, result, params, version, snapshot?.loadedPage || result.page, snapshotKey);
 }
+
+function mountAlbumReorder(grid, bar, album, tools, version) {
+  let active = false;
+  let draggingCard = null;
+  let originalOrder = [];
+
+  const toggleBtn = makeButton(t('调整排序'), 'secondary small album-reorder-toggle', () => {
+    if (!active) enter();
+    else exit(true);
+  });
+  toggleBtn.id = 'album-reorder-toggle';
+  const albumActions = $('.album-actions');
+  (albumActions || tools).append(toggleBtn);
+
+  const hint = el('span', 'muted album-reorder-hint', t('拖拽图片或使用前移/后移按钮调整顺序，保存后设为手动排序。'));
+  const saveBtn = makeButton(t('保存排序'), 'primary small', () => save());
+  saveBtn.id = 'album-reorder-save';
+  const cancelBtn = makeButton(t('取消'), 'ghost small', () => exit(true));
+  cancelBtn.id = 'album-reorder-cancel';
+  const actionsWrap = el('div', 'album-reorder-actions');
+  actionsWrap.append(saveBtn, cancelBtn);
+  bar.replaceChildren(hint, actionsWrap);
+
+  const refreshOrderUI = () => {
+    const cards = $$('.image-card[data-id]', grid);
+    cards.forEach((card, idx) => {
+      const idxLabel = $('.reorder-index', card);
+      if (idxLabel) idxLabel.textContent = String(idx + 1);
+      const prevBtn = $('.reorder-move-prev', card);
+      const nextBtn = $('.reorder-move-next', card);
+      if (prevBtn) prevBtn.disabled = idx === 0;
+      if (nextBtn) nextBtn.disabled = idx === cards.length - 1;
+    });
+  };
+
+  const enter = () => {
+    active = true;
+    state.selectionMode = false;
+    state.selected.clear();
+    renderBulkToolbar();
+    const cards = $$('.image-card[data-id]', grid);
+    originalOrder = [...cards];
+    grid.classList.add('is-reordering');
+    bar.hidden = false;
+    toggleBtn.textContent = t('完成调整');
+    cards.forEach((card) => {
+      card.draggable = true;
+      card.style.removeProperty('flex');
+      card.style.removeProperty('width');
+      card.style.removeProperty('height');
+      if (!$('.reorder-controls', card)) {
+        const ctrl = el('div', 'reorder-controls');
+        const prev = el('button', 'reorder-move-prev', '←');
+        prev.type = 'button';
+        prev.setAttribute('aria-label', t('前移'));
+        prev.title = t('前移');
+        prev.addEventListener('click', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          const p = card.previousElementSibling;
+          if (p) { grid.insertBefore(card, p); refreshOrderUI(); prev.focus({ preventScroll: true }); }
+        });
+        const badge = el('span', 'reorder-index pg-tabular', '');
+        const next = el('button', 'reorder-move-next', '→');
+        next.type = 'button';
+        next.setAttribute('aria-label', t('后移'));
+        next.title = t('后移');
+        next.addEventListener('click', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          const n = card.nextElementSibling;
+          if (n) { grid.insertBefore(n, card); refreshOrderUI(); next.focus({ preventScroll: true }); }
+        });
+        ctrl.append(prev, badge, next);
+        card.append(ctrl);
+      }
+      grid.append(card);
+    });
+    refreshOrderUI();
+  };
+
+  const exit = (restore) => {
+    active = false;
+    draggingCard = null;
+    grid.classList.remove('is-reordering');
+    bar.hidden = true;
+    toggleBtn.textContent = t('调整排序');
+    const cards = restore && originalOrder.length ? originalOrder : $$('.image-card[data-id]', grid);
+    cards.forEach((card) => {
+      card.draggable = false;
+      card.classList.remove('is-dragging', 'is-drag-over');
+      $('.reorder-controls', card)?.remove();
+      grid.append(card);
+    });
+    grid.galleryCards = cards;
+    arrangeGrid(grid, { updatePreviews: false });
+  };
+
+  const save = async () => {
+    if (!active || saveBtn.disabled || version !== state.routeVersion) return;
+    const ids = $$('.image-card[data-id]', grid).map((c) => c.dataset.id).filter(Boolean);
+    if (!ids.length) return;
+    saveBtn.disabled = true;
+    cancelBtn.disabled = true;
+    try {
+      await api(`/api/albums/${encodeURIComponent(album.id)}/order`, {
+        method: 'PATCH',
+        body: { image_ids: ids, set_default_sort: true },
+      });
+      invalidateViewCache();
+      album.default_sort = 'manual';
+      notify(t('相册顺序已保存'));
+      exit(false);
+      navigate(`/album/${encodeURIComponent(album.id)}?sort=manual`, { replace: true });
+    } catch (error) {
+      notify(error?.message || t('保存相册排序失败'), 'error');
+    } finally {
+      if (saveBtn.isConnected) saveBtn.disabled = false;
+      if (cancelBtn.isConnected) cancelBtn.disabled = false;
+    }
+  };
+
+  grid.addEventListener('click', (e) => {
+    if (active && e.target instanceof Element && e.target.closest('.image-card-link')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+  grid.addEventListener('dragstart', (e) => {
+    if (!active) return;
+    const card = e.target instanceof Element ? e.target.closest('.image-card[data-id]') : null;
+    if (!card) return;
+    draggingCard = card;
+    card.classList.add('is-dragging');
+    try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', card.dataset.id || ''); } catch {}
+  });
+  grid.addEventListener('dragover', (e) => {
+    if (!active || !draggingCard) return;
+    e.preventDefault();
+    const target = e.target instanceof Element ? e.target.closest('.image-card[data-id]') : null;
+    $$('.image-card.is-drag-over', grid).forEach((elCard) => { if (elCard !== target) elCard.classList.remove('is-drag-over'); });
+    if (target && target !== draggingCard) {
+      target.classList.add('is-drag-over');
+      try { e.dataTransfer.dropEffect = 'move'; } catch {}
+    }
+  });
+  grid.addEventListener('drop', (e) => {
+    if (!active || !draggingCard) return;
+    e.preventDefault();
+    const target = e.target instanceof Element ? e.target.closest('.image-card[data-id]') : null;
+    if (target && target !== draggingCard) {
+      const rect = target.getBoundingClientRect();
+      const before = (e.clientX - rect.left) < rect.width / 2;
+      grid.insertBefore(draggingCard, before ? target : target.nextElementSibling);
+      refreshOrderUI();
+    }
+    $$('.image-card.is-drag-over', grid).forEach((elCard) => elCard.classList.remove('is-drag-over'));
+  });
+  grid.addEventListener('dragend', () => {
+    draggingCard?.classList.remove('is-dragging');
+    $$('.image-card.is-drag-over', grid).forEach((elCard) => elCard.classList.remove('is-drag-over'));
+    draggingCard = null;
+  });
+}
 function renderBulkToolbar() {
   const toolbar = $('#bulk-toolbar'); if (!toolbar) return;
-  $('#listing-grid')?.classList.toggle('selecting', state.selectionMode);
+  $$('.image-grid').forEach((grid) => grid.classList.toggle('selecting', state.selectionMode));
   const toggle = $('#selection-toggle'); if (toggle) toggle.textContent = t(state.selectionMode ? '完成选择' : '选择');
   $$('.image-card').forEach((card) => { const selected = state.selected.has(card.dataset.id); card.classList.toggle('selected', selected); const input = $('input', card); if (input) input.checked = selected; });
   if (!state.selectionMode) {
@@ -1622,13 +2262,295 @@ function renderBulkToolbar() {
     }
     const clear = makeButton('清空', 'ghost small', () => { state.selected.clear(); renderBulkToolbar(); }); clear.id = 'bulk-clear-selection';
     const exit = makeButton('退出选择', 'ghost small', () => { state.selectionMode = false; state.selected.clear(); renderBulkToolbar(); });
-    actions.append(summary, menu); toolbar.append(actions, clear, exit);
+    actions.append(summary, menu);
+    toolbar.append(actions);
+    if (state.features.uploads) {
+      const bulkEdit = makeButton(t('批量编辑'), 'secondary small', () => openBulkEditDialog());
+      bulkEdit.id = 'bulk-edit-btn';
+      bulkEdit.dataset.requiresSelection = '';
+      toolbar.append(bulkEdit);
+    }
+    if (state.features.zip_export) {
+      const zip = makeButton(t('打包下载 ZIP'), 'secondary small', () => exportZip({ imageIds: selected().map(image => image.id), button: zip }));
+      zip.id = 'bulk-zip-export'; zip.dataset.requiresSelection = '';
+      toolbar.append(zip);
+    }
+    const compareBtn = makeButton(t('对比两张图片'), 'secondary small', async () => {
+      const picked = selected();
+      if (picked.length !== 2) return;
+      try {
+        const { openCompareViewer } = await import('./ui/compare-viewer.js');
+        openCompareViewer(uiContext(), {
+          left: picked[0],
+          right: picked[1],
+          allowTrash: picked.every((img) => Boolean(img.owned)),
+          onChanged: () => renderRoute(),
+        });
+      } catch (error) {
+        notify(error.message, 'error');
+      }
+    });
+    compareBtn.id = 'bulk-compare-btn';
+    compareBtn.disabled = state.selected.size !== 2;
+    toolbar.append(compareBtn);
+    const exportLinksBtn = makeButton(t('导出链接'), 'secondary small', async () => {
+      const picked = selected();
+      if (!picked.length) return;
+      try {
+        const { openBulkLinksDialog } = await import('./ui/bulk-export-links.js');
+        openBulkLinksDialog(uiContext(), { items: picked });
+      } catch (error) {
+        notify(error?.message || t('无法打开链接导出弹窗'), 'error');
+      }
+    });
+    exportLinksBtn.id = 'bulk-export-links-btn';
+    exportLinksBtn.dataset.requiresSelection = '';
+    toolbar.append(exportLinksBtn);
+    toolbar.append(clear, exit);
   }
   const owned = state.galleryItems.filter(image => image.owned), all = $('#gallery-select-all', toolbar);
   all.checked = owned.length > 0 && owned.every(image => state.selected.has(image.id)); all.indeterminate = state.selected.size > 0 && !all.checked;
   const count = $('#bulk-selection-count', toolbar), text = `全选 · ${state.selected.size} 项`; if (count.textContent !== text) count.textContent = text;
-  $$('[data-requires-selection]', toolbar).forEach(button => { button.disabled = !state.selected.size; });
+  $$('[data-requires-selection]', toolbar).forEach(button => { button.disabled = !state.selected.size || button.dataset.zipBusy === 'true'; });
+  const compareBtn = $('#bulk-compare-btn', toolbar);
+  if (compareBtn) compareBtn.disabled = selected().length !== 2;
 }
+async function openBulkEditDialog(options = {}) {
+  const ids = [...(options.ids || state.selected)];
+  if (!ids.length || !state.user) return;
+  let dialog = $('#bulk-edit-dialog');
+  if (!dialog) {
+    dialog = el('dialog', 'modal bulk-edit-dialog');
+    dialog.id = 'bulk-edit-dialog';
+    dialog.setAttribute('aria-labelledby', 'bulk-edit-title');
+    document.body.append(dialog);
+    bindDialogBackdrop(dialog);
+  }
+  const choices = [];
+  if (state.features.tags) {
+    choices.push(['add_tags', t('追加标签')], ['remove_tags', t('移除标签')], ['replace_tags', t('替换标签')]);
+  }
+  if (state.features.categories) choices.push(['category', t('设置分类')]);
+  choices.push(['visibility', t('调整可见范围')], ['sensitive', t('敏感内容标记')], ['strip_exif', t('批量清除 EXIF / GPS')]);
+  if (state.features.ai_tagging) choices.push(['ai_analyze', t('批量入队 AI 分析')]);
+
+  const optionsHtml = choices.map(([val, label]) => `<option value="${val}">${label}</option>`).join('');
+  dialogFrame(dialog, `${t('批量编辑')} · ${ids.length} ${t('张')}`, `
+    <form id="bulk-edit-form">
+      <div class="field"><label for="bulk-edit-action">${t('操作类型')}</label><select id="bulk-edit-action">${optionsHtml}</select></div>
+      <div class="field" id="bulk-edit-tags-wrap"><label for="bulk-edit-tags">${t('标签（逗号分隔）')}</label><input id="bulk-edit-tags" type="text" maxlength="1100" placeholder="${t('旅行, 风景')}" autocomplete="off"><small class="muted">${t('每张图片最多 20 个标签；替换标签留空可清空标签。')}</small></div>
+      <div class="field" id="bulk-edit-category-wrap" hidden><label for="bulk-edit-category">${t('目标分类')}</label><select id="bulk-edit-category"><option value="">${t('未分类（清空）')}</option></select></div>
+      <div class="field" id="bulk-edit-visibility-wrap" hidden><label for="bulk-edit-visibility">${t('可见范围')}</label><select id="bulk-edit-visibility"><option value="public">${t('公开')}</option><option value="unlisted">${t('仅链接可见')}</option><option value="private">${t('私密')}</option></select></div>
+      <div class="field" id="bulk-edit-sensitive-wrap" hidden><label for="bulk-edit-sensitive">${t('敏感内容标记')}</label><select id="bulk-edit-sensitive"><option value="true">${t('标记为敏感内容')}</option><option value="false">${t('取消敏感标记')}</option></select></div>
+      <p class="muted form-hint" id="bulk-edit-strip-exif-hint" hidden>${t('将安全剥离所选静态图原图中的 EXIF、GPS 位置、IPTC、XMP 与注释，并清空记录的拍摄时间与坐标（不可撤销；视频将自动跳过）。')}</p>
+      <p class="muted form-hint" id="bulk-edit-ai-hint" hidden>${t('将为所选非视频图片异步入队 AI 识图与 OCR 任务，已在队列中的图片自动跳过。')}</p>
+      <div class="error-box" data-error hidden></div>
+      <div class="form-actions"><button type="submit" class="button primary" id="bulk-edit-submit">${t('应用更改')}</button></div>
+    </form>`);
+  $('h2', dialog).id = 'bulk-edit-title';
+  const form = $('#bulk-edit-form', dialog);
+  const actionSelect = $('#bulk-edit-action', form);
+  const tagsWrap = $('#bulk-edit-tags-wrap', form);
+  const catWrap = $('#bulk-edit-category-wrap', form);
+  const visWrap = $('#bulk-edit-visibility-wrap', form);
+  const sensWrap = $('#bulk-edit-sensitive-wrap', form);
+  const stripHint = $('#bulk-edit-strip-exif-hint', form);
+  const aiHint = $('#bulk-edit-ai-hint', form);
+  const actor = state.user.id;
+
+  const syncFields = () => {
+    const act = actionSelect.value;
+    tagsWrap.hidden = !['add_tags', 'remove_tags', 'replace_tags'].includes(act);
+    catWrap.hidden = act !== 'category';
+    visWrap.hidden = act !== 'visibility';
+    sensWrap.hidden = act !== 'sensitive';
+    stripHint.hidden = act !== 'strip_exif';
+    aiHint.hidden = act !== 'ai_analyze';
+  };
+  actionSelect.addEventListener('change', syncFields);
+  syncFields();
+
+  if (state.features.categories) {
+    api('/api/categories').then(({ items }) => {
+      if (!form.isConnected || state.user?.id !== actor) return;
+      const select = $('#bulk-edit-category', form);
+      for (const cat of items || []) {
+        const opt = el('option', '', cat.name);
+        opt.value = cat.id;
+        select.append(opt);
+      }
+    }).catch(() => {});
+  }
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const action = actionSelect.value;
+    const payload = { action, ids };
+    if (['add_tags', 'remove_tags', 'replace_tags'].includes(action)) {
+      const raw = String($('#bulk-edit-tags', form).value || '').split(/[,，]/u).map((s) => s.trim()).filter(Boolean);
+      if (action !== 'replace_tags' && !raw.length) {
+        errorArea(form, new Error(t('请至少填写一个标签')));
+        return;
+      }
+      payload.tags = raw;
+    } else if (action === 'category') {
+      payload.category_id = $('#bulk-edit-category', form).value || null;
+    } else if (action === 'visibility') {
+      payload.visibility = $('#bulk-edit-visibility', form).value;
+    } else if (action === 'sensitive') {
+      payload.sensitive = $('#bulk-edit-sensitive', form).value === 'true';
+    }
+    setBusy(form, true);
+    $('[data-error]', form).hidden = true;
+    try {
+      const res = await api('/api/images/bulk', { method: 'POST', body: payload });
+      if (state.user?.id !== actor) return;
+      closeDialog(dialog);
+      if (!options.ids) state.selected.clear();
+      if (action === 'ai_analyze') {
+        notify(`${t('已入队')} ${Number(res.queued || 0)} ${t('张待分析图片')}${res.skipped ? `（${t('跳过')} ${res.skipped}）` : ''}`);
+      } else if (action === 'strip_exif') {
+        notify(`${t('已清除')} ${Number(res.stripped || 0)} ${t('张图片的隐私元数据')}${res.skipped ? `（${t('跳过')} ${res.skipped}）` : ''}`);
+      } else {
+        notify(`${res.count} ${t('张图片已更新')}`);
+      }
+      if (options.onSuccess) options.onSuccess(res, payload);
+      else await renderRoute();
+    } catch (error) {
+      if (form.isConnected) errorArea(form, error);
+    } finally {
+      if (form.isConnected) setBusy(form, false);
+    }
+  });
+  showDialog(dialog);
+}
+
+function openShortcutsDialog() {
+  let dialog = $('#shortcuts-help-dialog');
+  if (!dialog) {
+    dialog = el('dialog', 'modal shortcuts-dialog');
+    dialog.id = 'shortcuts-help-dialog';
+    dialog.setAttribute('aria-labelledby', 'shortcuts-help-title');
+    document.body.append(dialog);
+    bindDialogBackdrop(dialog);
+  }
+  if (dialog.open) {
+    closeDialog(dialog);
+    return;
+  }
+  const sections = [
+    {
+      title: t('全局'),
+      items: [
+        [['⌘K / Ctrl+K'], t('命令面板与快速搜索')],
+        [['?'], t('打开或关闭键盘快捷键速查')],
+        [['Esc'], t('关闭当前弹窗或返回')],
+      ],
+    },
+    {
+      title: t('图库列表'),
+      items: [
+        [['j', '↓', '→'], t('移动焦点到下一张图片')],
+        [['k', '↑', '←'], t('移动焦点到上一张图片')],
+        [['x'], t('切换当前焦点图片选中状态')],
+        [['Enter'], t('打开焦点图片灯箱预览')],
+        [['Space'], t('选择模式下勾选当前图片')],
+      ],
+    },
+    {
+      title: t('灯箱预览'),
+      items: [
+        [['←', '→'], t('切换上一张 / 下一张')],
+        [['Space'], t('视频播放/暂停，图片 1×/2× 缩放')],
+        [['+', '-', '0'], t('放大、缩小、适应窗口')],
+        [['f'], t('切换全屏预览')],
+        [['i'], t('展开或收起右侧信息栏')],
+        [['c'], t('一键复制当前默认格式')],
+        [['s'], t('收藏或取消收藏')],
+        [['p'], t('启动幻灯片放映')],
+        [['d'], t('下载原图 / 原视频')],
+      ],
+    },
+  ];
+  const groupsHtml = sections.map((sec) => {
+    const rows = sec.items.map(([keys, desc]) =>
+      `<div class="shortcuts-row"><span class="shortcuts-keys">${keys.map((k) => `<kbd>${k}</kbd>`).join('')}</span><span class="shortcuts-desc">${desc}</span></div>`
+    ).join('');
+    return `<section class="shortcuts-group"><h3>${sec.title}</h3>${rows}</section>`;
+  }).join('');
+  dialogFrame(dialog, t('键盘快捷键速查'), `<div class="shortcuts-grid">${groupsHtml}</div>`);
+  $('h2', dialog).id = 'shortcuts-help-title';
+  showDialog(dialog);
+}
+
+function handleGalleryKeyDown(event) {
+  if (event.isComposing || event.keyCode === 229) return false;
+  if (state.listingViewer || $$('dialog[open]').length) return false;
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (isEditingTarget(event.target)) return false;
+  const grid = $('#listing-grid');
+  if (!grid || grid.classList.contains('album-grid')) return false;
+  const cards = $$('.image-card[data-id]', grid);
+  if (!cards.length) return false;
+
+  const findFocusedIndex = () => {
+    const idx = cards.findIndex((c) => c.classList.contains('is-kbd-focused') || c.contains(document.activeElement));
+    return idx;
+  };
+  const focusCard = (nextIdx) => {
+    const clamped = Math.max(0, Math.min(cards.length - 1, nextIdx));
+    for (const c of cards) c.classList.remove('is-kbd-focused');
+    const target = cards[clamped];
+    target.classList.add('is-kbd-focused');
+    target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+    $('.image-card-link', target)?.focus({ preventScroll: true });
+    return clamped;
+  };
+
+  const lower = event.key.toLowerCase();
+  if (lower === 'j' || event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+    event.preventDefault();
+    const cur = findFocusedIndex();
+    focusCard(cur < 0 ? 0 : cur + 1);
+    return true;
+  }
+  if (lower === 'k' || event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+    event.preventDefault();
+    const cur = findFocusedIndex();
+    focusCard(cur < 0 ? cards.length - 1 : cur - 1);
+    return true;
+  }
+  if (lower === 'x') {
+    const cur = findFocusedIndex();
+    if (cur < 0) return false;
+    const card = cards[cur];
+    const checkbox = $('input[data-image-id]', card);
+    if (!checkbox) return false;
+    event.preventDefault();
+    if (!state.selectionMode) {
+      state.selectionMode = true;
+      renderBulkToolbar();
+    }
+    const id = checkbox.dataset.imageId;
+    if (state.selected.has(id)) state.selected.delete(id);
+    else state.selected.add(id);
+    renderBulkToolbar();
+    return true;
+  }
+  if (event.key === 'Enter' && document.activeElement === document.body) {
+    const cur = findFocusedIndex();
+    if (cur >= 0) {
+      const link = $('.image-card-link', cards[cur]);
+      if (link) {
+        event.preventDefault();
+        link.click();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function renderAlbumsPage(version, mine, profile = null) {
   if (!state.features.albums) { renderDisabled('相册功能已关闭'); return; }
   if (!profile) $('#view').replaceChildren(); siteTitle(profile ? userLabel(profile) + '的相册' : mine ? '我的相册' : '相册');
@@ -1670,8 +2592,20 @@ async function renderImageEdit(image) {
 async function deleteImage(image) {
   let token = state.deleteTokens.get(image.id);
   if (!image.owned && !token) { const input = prompt('请输入上传后保存的删除凭据（图片ID:凭据 或单独凭据）。')?.trim(); if (!input) return; token = input.startsWith(image.id + ':') ? input.slice(image.id.length + 1) : input; }
-  if (!confirm('确定永久删除这张图片？')) return;
-  try { await api('/api/images/' + image.id, { method: 'DELETE', body: token ? { delete_token: token } : {} }); state.deleteTokens.delete(image.id); state.galleryItems = state.galleryItems.filter((item) => item.id !== image.id); navigate(state.imageReturnPath || '/mine'); notify('图片已删除'); } catch (error) { notify(error.message, 'error'); }
+  const willTrash = Boolean(image.owned && state.features.trash);
+  await openConfirmModal(uiContext(), {
+    title: willTrash ? '移入回收站' : '确认永久删除图片',
+    message: willTrash ? '删除后图片将移入回收站，在保留期内可随时还原。' : '确定永久删除这张图片？删除后无法恢复。',
+    confirmLabel: willTrash ? '移入回收站' : '确认永久删除',
+    danger: true,
+    onConfirm: async () => {
+      const res = await api('/api/images/' + image.id, { method: 'DELETE', body: token ? { delete_token: token } : {} });
+      state.deleteTokens.delete(image.id);
+      state.galleryItems = state.galleryItems.filter((item) => item.id !== image.id);
+      navigate(state.imageReturnPath || '/mine');
+      notify(res.trashed ? '图片已移入回收站' : '图片已删除');
+    },
+  });
 }
 function renderApiPage() {
   siteTitle('API');
@@ -1698,14 +2632,36 @@ function renderApiPage() {
       const keysMount = el('div', 'api-settings-copy');
       keysCard.append(head, keysMount);
       main.append(keysCard);
-      mountApiKeysPanel(keysMount);
+      const toolConfigs = mountToolConfigsPanel(uiContext(), main);
+      mountApiKeysPanel(keysMount, {
+        onKeyCreated: (created) => toolConfigs.setCreatedKey(created),
+        onKeysLoaded: (items) => toolConfigs.refreshKeys(items),
+      });
+    } else {
+      mountToolConfigsPanel(uiContext(), main);
     }
     return;
   }
   const content = el('section', 'content-width settings-content'); content.append(el('h1', '', 'API v1 上传接口'), el('p', '', '通过独立密钥上传图片，获取图片链接和嵌入代码。'));
   content.append(el('code', 'api-endpoint', endpointHref), el('p', '', endpointCopy));
-  if (state.features.api_keys && state.user) content.append(makeButton('管理 API 密钥', 'primary', openKeys)); else if (!state.user) content.append(routeLink('登录以管理密钥', '/login?next=/settings/api', 'button primary'));
+  if (!state.user) content.append(routeLink('登录以管理密钥', '/login?next=/settings/api', 'button primary'));
   if (state.user && state.features.api_keys && state.features.api_v1) { const download = el('a', 'button secondary', '下载 ShareX 配置'); download.id = 'sharex-config-download'; download.href = '/api/sharex-config'; download.download = 'gallery.sxcu'; content.append(download, el('p', 'muted form-hint', '导入 ShareX 配置后，将 API_KEY 替换为自己生成的 API 密钥。')); }
+  let toolConfigs = null;
+  if (state.user && state.features.api_keys) {
+    const keysCard = el('section', 'pg-settings-card');
+    const head = el('div', 'pg-settings-card-head');
+    head.append(el('h2', '', 'Scoped API 密钥'), routeLink(t('在设置页查看'), '/settings/api', 'button ghost small'));
+    const keysMount = el('div', 'api-settings-copy');
+    keysCard.append(head, keysMount);
+    content.append(keysCard);
+    toolConfigs = mountToolConfigsPanel(uiContext(), content);
+    mountApiKeysPanel(keysMount, {
+      onKeyCreated: (created) => toolConfigs.setCreatedKey(created),
+      onKeysLoaded: (items) => toolConfigs.refreshKeys(items),
+    });
+  } else {
+    toolConfigs = mountToolConfigsPanel(uiContext(), content);
+  }
   $('#view').replaceChildren(content);
 }
 function bindDialogBackdrop(dialog) {
@@ -1720,7 +2676,9 @@ function refreshVisibleSession() {
     if (state.user?.id !== actor || state.csrf !== csrf) return;
     const changed = session.user?.id !== actor || session.user?.role !== state.user?.role || session.csrf !== csrf;
     if (changed) resetLibraryState();
-    state.user = session.user; state.csrf = session.csrf; updateAccount();
+    state.user = session.user; state.csrf = session.csrf;
+    if (session.media_capabilities) state.mediaCapabilities = session.media_capabilities;
+    updateAccount();
     if (changed) renderRoute().catch(handlePageError);
   }).catch(() => { /* A later request still checks the live session and ACL. */ });
 }
@@ -1757,8 +2715,7 @@ function wireShell() {
     }
     if (event.key === 'columnsDesktop' || event.key === 'columnsMobile') {
       syncColumnControl();
-      const grid = $('#listing-grid');
-      if (grid && (grid.dataset.view === 'square' || grid.classList.contains('album-grid'))) arrangeGrid(grid);
+      arrangeListingGrids({ updatePreviews: false, onlySquare: true });
       return;
     }
     if (event.key === 'pagination') {
@@ -1777,14 +2734,21 @@ function wireShell() {
     if (shellNav.isDrawerOpen() && !target.closest('#site-menu,#top-left-toggle')) setMenu(false);
     if (!target.closest('#explore-menu,#explore-menu-toggle')) setExploreOpen(false);
   });
-  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { if (closeAccountMenu(true)) { event.preventDefault(); return; } const menuOpen = shellNav.isDrawerOpen(); if (menuOpen) { setMenu(false, true); event.preventDefault(); return; } const exploreOpen = $('#explore-menu') && !$('#explore-menu').hidden; setExploreOpen(false, exploreOpen); }
+  document.addEventListener('keydown', (event) => {
+    if (event.key === '?' && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !isEditingTarget(event.target)) {
+      event.preventDefault();
+      openShortcutsDialog();
+      return;
+    }
+    if (event.key === 'Escape') { if (closeAccountMenu(true)) { event.preventDefault(); return; } const menuOpen = shellNav.isDrawerOpen(); if (menuOpen) { setMenu(false, true); event.preventDefault(); return; } const exploreOpen = $('#explore-menu') && !$('#explore-menu').hidden; setExploreOpen(false, exploreOpen); }
     if (event.key === ' ' && state.selectionMode && !state.listingViewer && event.target instanceof Element && event.target.closest('.image-card-link')) { const checkbox = $('input[data-image-id]', event.target.closest('.image-card')); if (checkbox) { event.preventDefault(); checkbox.click(); return; } }
     if (lightboxViewer.handleKeyDown(event)) return;
+    handleGalleryKeyDown(event);
   });
   uploadFlow.bindGlobalEvents();
   window.addEventListener('popstate', handleBrowserHistory);
   document.addEventListener('visibilitychange', refreshVisibleSession); window.addEventListener('pagehide', () => { releaseUploadPreviews(); state.siteDisplay?.destroy(); state.uploadChallenge?.destroy(); state.languageCleanup?.remove(); });
-  let resize; window.addEventListener('resize', () => { clearTimeout(resize); resize = setTimeout(() => { syncColumnControl(); const grid = $('#listing-grid'); if (grid && $('.image-card', grid) && (grid.dataset.view === 'square' || grid.classList.contains('album-grid'))) arrangeGrid(grid); }, 100); });
+  let resize; window.addEventListener('resize', () => { clearTimeout(resize); resize = setTimeout(() => { syncColumnControl(); arrangeListingGrids({ updatePreviews: false, onlySquare: true }); }, 100); });
 }
 function safeBrandAsset(value, kind) {
   if (typeof value !== 'string' || !['logo', 'favicon'].includes(kind)) return null;
@@ -1829,8 +2793,12 @@ function managementFrame(mode) {
   if (admin) {
     const siteItems = [
       { id: 'settings', label: '设置', path: '/manage/settings', icon: 'sliders' },
+      { id: 'storage', label: '存储治理', path: '/manage/storage', icon: 'database' },
+      { id: 'audit', label: '审计日志', path: '/manage/audit', icon: 'audit' },
       { id: 'branding', label: '品牌与水印', path: '/manage/branding', icon: 'brand' },
     ];
+    if (state.features.webhooks) siteItems.push({ id: 'webhooks', label: 'Webhook 通知', path: '/manage/webhooks', icon: 'activity' });
+    if (state.features.ai_tagging) siteItems.push({ id: 'ai', label: 'AI 识图与 OCR', path: '/manage/ai', icon: 'sparkles' });
     if (state.features.custom_pages) siteItems.push({ id: 'pages', label: '页面', path: '/manage/pages', icon: 'file', activeWhen: ['pages-editor'] });
     siteItems.push(
       { id: 'consent', label: '访问确认', path: '/manage/consent', icon: 'check' },
@@ -1857,6 +2825,10 @@ async function renderSharedAdministration(path, version) {
   if (state.user?.role !== 'admin') { renderDisabled('该页面需要管理员权限'); return; }
   const mode = path.split('/')[2]; const content = managementFrame(mode);
   if ((mode === 'pages' || mode === 'pages-editor') && !state.features.custom_pages) { content.append(el('p', 'notice', '自定义页面功能已关闭。')); return; }
+  if (mode === 'storage') { siteTitle(t('存储治理')); const { renderAdminStorage } = await import('./ui/storage-ui.js'); if (version === state.routeVersion) await renderAdminStorage(uiContext(), content, version); return; }
+  if (mode === 'audit') { siteTitle(t('审计日志')); const { renderAuditAdmin } = await import('./ui/audit-ui.js'); if (version === state.routeVersion) await renderAuditAdmin(uiContext(), content, version); return; }
+  if (mode === 'webhooks') { siteTitle(t('Webhook 通知')); const { renderWebhooksAdmin } = await import('./ui/webhooks-ui.js'); if (version === state.routeVersion) await renderWebhooksAdmin(uiContext(), content, version); return; }
+  if (mode === 'ai') { siteTitle(t('AI 识图与 OCR')); const { renderAiAdmin } = await import('./ui/ai-ui.js'); if (version === state.routeVersion) await renderAiAdmin(uiContext(), content, version); return; }
   if (mode === 'abuse') { siteTitle(t('防滥用')); const { renderAbuseAdmin } = await import('./abuse-ui.js'); if (version === state.routeVersion) await renderAbuseAdmin(uiContext(), content, version); return; }
   if (mode === 'network') { siteTitle(t('网络访问')); const { renderNetworkPolicyAdmin } = await import('./network-policy-ui.js'); if (version === state.routeVersion) await renderNetworkPolicyAdmin(uiContext(), content); return; }
   if (mode === 'routes') { siteTitle(t('路径与语言')); const { renderRoutesAdmin } = await import('./site-routes-ui.js'); if (version === state.routeVersion) await renderRoutesAdmin(uiContext(), content, version); return; }
@@ -1890,7 +2862,7 @@ async function renderSharedAdministration(path, version) {
   table.append(thead, body); wrap.append(table); card.append(wrap); content.append(card);
 }
 
-function applySite(site) { const previous = state.site.name; state.site = site; updateAccount(); refreshSiteChrome(); if (typeof previous === 'string' && document.title.endsWith(previous)) document.title = document.title.slice(0, -previous.length) + site.name; }
+function applySite(site) { const previous = state.site.name; state.site = site; applyAccentTheme(site?.display?.theme_accent_meta); updateAccount(); refreshSiteChrome(); if (typeof previous === 'string' && document.title.endsWith(previous)) document.title = document.title.slice(0, -previous.length) + site.name; }
 async function refreshSite() {
   const consentAccepted = state.site.consent?.accepted === true;
   const result = await api('/api/site'); applySite(result.site);
@@ -1915,7 +2887,7 @@ function refreshSiteChrome() {
   state.siteDisplay?.refresh(state.site.display); applyLanguage(document, currentLanguage());
 }
 function uiContext() {
-  return { canonicalPath: value => canonicalPath(value, state.site), onLanguageChange: async () => { updateAccount(); refreshSiteChrome(); await renderRoute(); }, refreshSite, refreshMediaPreferences, onSiteUpdate: (site) => { if (site) applySite(site); }, api: contextApi, el, t, state, preferences, notify, navigate, routeLink, makeButton, copyText, updateAccount, settingsFrame, managementFrame, attachDirtyBar: (form, options = {}) => attachDirtySaveBar(form, { ctx: uiContext(), ...options }), errorArea, setBusy, dateText, bytes, safeReturnPath, redirectGitHub, oauthErrorMessage, imageCard, fillGrid, arrangeGrid, mountCardCopy, mountPreviewRecovery, setGalleryContext, emptyState, siteTitle, stopVideos, coverSensitive, refreshUploadLimits };
+  return { canonicalPath: value => canonicalPath(value, state.site), onLanguageChange: async () => { updateAccount(); refreshSiteChrome(); await renderRoute(); }, refreshSite, refreshMediaPreferences, onSiteUpdate: (site) => { if (site) applySite(site); }, api: contextApi, el, t, state, preferences, notify, navigate, openListingViewer, routeLink, makeButton, copyText, updateAccount, settingsFrame, managementFrame, attachDirtyBar: (form, options = {}) => attachDirtySaveBar(form, { ctx: uiContext(), ...options }), errorArea, setBusy, dateText, bytes, safeReturnPath, redirectGitHub, oauthErrorMessage, imageCard, fillGrid, arrangeGrid, updateCardPreview, columnCount, applyGridMode, mountCardCopy, mountPreviewRecovery, setGalleryContext, renderBulkToolbar, exportZip, emptyState, siteTitle, stopVideos, coverSensitive, refreshUploadLimits, currentLanguage, svgIcon, canUpload, openUpload, registerCleanup: (fn) => { if (typeof fn === 'function') state.pageCleanups.push(fn); } };
 }
 function redirectGitHub(value) {
   const url = new URL(value, location.origin);
@@ -2004,11 +2976,14 @@ function stopPageEnhancements() {
   state.viewerCleanup?.(); state.viewerCleanup = null;
   state.listingObserver?.disconnect(); state.listingObserver = null;
   state.panoramaCleanup?.(); state.panoramaCleanup = null;
+  while (state.pageCleanups.length) {
+    try { state.pageCleanups.pop()?.(); } catch {}
+  }
   justifiedGrid.disconnect();
 }
 async function refreshMediaPreferences() {
   const actor = state.user?.id;
-  state.mediaPreferences = { sensitive_mode: 'blur', exif_preference: 'preserve' };
+  state.mediaPreferences = { sensitive_mode: 'blur', exif_preference: 'preserve', profile_private: false, store_location: false };
   if (!actor || !state.features.accounts) return;
   try { const result = await api('/api/account/media-preferences'); if (state.user?.id === actor && result.preferences) state.mediaPreferences = result.preferences; }
   catch { /* Keep the conservative display defaults until preferences can be read. */ }
@@ -2059,6 +3034,12 @@ function appendMediaInformation(about, image) {
   if (image.sensitive) about.append(el('p', 'notice', '此图片带有敏感内容标记。'));
   if (image.expires_at) about.append(el('p', 'muted', '到期时间：' + new Date(image.expires_at).toLocaleString('zh-CN')));
   if (image.is_panorama) about.append(el('p', 'muted', '360全景图片 · 可拖动查看，方向键转动，滚轮缩放。'));
+  if (image.has_location === true) {
+    const locNote = el('p', 'viewer-location-note');
+    locNote.id = 'viewer-location-badge';
+    locNote.append(document.createTextNode(t('包含拍摄位置（仅自己可见）') + ' · '), routeLink(t('在足迹地图查看'), '/map'));
+    about.append(locNote);
+  }
   const labels = { make: '相机厂商', model: '相机型号', software: '处理软件', captured_at: '拍摄时间', exposure_time: '曝光时间', f_number: '光圈', iso: 'ISO', focal_length: '焦距', lens_model: '镜头', exposure_bias: '曝光补偿', flash: '闪光灯', white_balance: '白平衡', focal_length_35mm: '等效35mm焦距' };
   const entries = Object.entries(image.exif || {}).filter(([key, value]) => labels[key] && typeof value === 'string' && value.length < 2000);
   if (entries.length) { const section = el('section', 'exif-information'); section.append(el('h3', '', '拍摄信息')); const list = el('dl', 'viewer-info'); for (const [key, value] of entries) list.append(el('dt', '', labels[key]), el('dd', '', value)); section.append(list); about.append(section); }
@@ -2161,6 +3142,8 @@ async function renderMediaSettings(version) {
   form.append(el('p', 'muted form-hint', '展示偏好不会改变图片本身或相册的访问权限；单次上传可另选拍摄信息处理方式。'));
   checkField(form, 'preference-profile-private', '隐藏个人主页', response.preferences.profile_private === true);
   form.append(el('p', 'muted form-hint', '隐藏主页和资料发现，不更改已有图片及相册的可见范围。'));
+  checkField(form, 'preference-store-location', t('保存个人拍摄位置（仅自己可见，绝不公开）'), response.preferences.store_location === true);
+  form.append(el('p', 'muted form-hint', t('默认关闭。开启后，仅在上传且保留拍摄信息时解析 JPEG GPS 坐标；坐标永不写入公开 exif_json、分享链接或嵌入页，仅在本人足迹地图 /map 中可见。')));
   const layoutRow = el('div', 'form-grid');
   selectField(layoutRow, 'preference-columns-desktop', '桌面每行列数', [['auto', '自动'], ...Array.from({ length: 8 }, (_, i) => [String(i + 1), `${i + 1}列`])], preferences.getColumns(false));
   selectField(layoutRow, 'preference-columns-mobile', '手机每行列数', [['auto', '自动'], ['1', '1列'], ['2', '2列'], ['3', '3列']], preferences.getColumns(true));
@@ -2180,7 +3163,7 @@ async function renderMediaSettings(version) {
     event.preventDefault(); if (!form.reportValidity() || actor !== state.user?.id || version !== state.routeVersion) return;
     failure.hidden = true; setBusy(form, true); dirtyBar?.setBusy(true);
     try {
-      const result = await api('/api/account/media-preferences', { method: 'PATCH', body: { sensitive_mode: $('#preference-sensitive-mode', form).value, exif_preference: $('#preference-exif', form).value, profile_private: $('#preference-profile-private', form).checked } });
+      const result = await api('/api/account/media-preferences', { method: 'PATCH', body: { sensitive_mode: $('#preference-sensitive-mode', form).value, exif_preference: $('#preference-exif', form).value, profile_private: $('#preference-profile-private', form).checked, store_location: $('#preference-store-location', form).checked } });
       if (actor !== state.user?.id || version !== state.routeVersion) return;
       state.mediaPreferences = result.preferences;
       preferences.setColumns(false, $('#preference-columns-desktop', form).value);
@@ -2200,9 +3183,13 @@ async function renderMediaSettings(version) {
 }
 
 async function start() {
-  const [site, config, session, providers] = await Promise.all([api('/api/site'), api('/api/features'), api('/api/session'), api('/api/auth/providers').catch(() => ({ github: { enabled: false, configured: false } }))]); state.providers = providers; state.twoFactorPending = Boolean(session.two_factor_pending); state.site = site.site; state.features = config.features; state.limits = config.limits; state.user = session.user; state.csrf = session.csrf;
+  const [site, config, session, providers] = await Promise.all([api('/api/site'), api('/api/features'), api('/api/session'), api('/api/auth/providers').catch(() => ({ github: { enabled: false, configured: false } }))]); state.providers = providers; state.twoFactorPending = Boolean(session.two_factor_pending); state.site = site.site; state.features = config.features; state.limits = config.limits; state.mediaCapabilities = session.media_capabilities || config.media_capabilities || state.mediaCapabilities; state.user = session.user; state.csrf = session.csrf;
   preferences.setShellHint(state.user ? 'workspace' : 'showcase');
   await refreshMediaPreferences(); updateAccount(); wireShell(); await mountSiteChrome(); state.booted = true;
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.isSecureContext
+    && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '[::1]')) {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  }
   if (state.pendingConsentPath) { flushAccessConsent(); return; }
   await renderRoute();
   requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('pg-shell-animated')));

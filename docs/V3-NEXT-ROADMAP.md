@@ -1,0 +1,111 @@
+# PageNest Gallery — Post-v3.0.0 Enhancement Roadmap (`V3-NEXT-ROADMAP.md`)
+
+Built directly on top of the completed `v3.0.0` five-phase foundation (`feat/v3-phase5`, `schema 8`), this 4-wave roadmap closes real performance, security, and UX gaps verified directly in the codebase while preserving **100% zero external build dependencies** (PHP 8.2 + SQLite WAL + native ESM + zero-dep Node.js 22 CLI/MCP).
+
+---
+
+## Wave A (`feat/v3.1-core-perf`) — Core Performance, Security Hardening & Pro UX (`schema 8`)
+
+1. **WebP Derivatives + Backfill CLI**:
+   - Write new `.th.webp` (320px, q=82) and `.md.webp` (1280px, q=85) thumbnails/previews in `UploadService` whenever `imagewebp()` is available (fallback to `.png`), preserving existing `.png` rows transparently.
+   - Add bounded CLI `bin/rebuild-derivatives.php` (`--var=`, `--limit=`, `--dry-run`, `--execute`) to optionally convert legacy PNG derivatives to WebP and clean up superseded derivative files.
+2. **S3 / Cloudflare R2 / MinIO SigV4 Presigned Redirects + Conditional `ETag` / `304`**:
+   - Implement AWS Signature Version 4 query-string presigned URLs (`X-Amz-Algorithm=AWS4-HMAC-SHA256`, `response-content-disposition`, `response-cache-control`) in `ObjectClient::presignedUrl()` and unlock `MediaDelivery` presigned redirects for `driver === 's3'` alongside `'oss'`.
+   - Add `ETag` + `If-None-Match` (`304 Not Modified`) handling in `MediaModule` for local/proxy media delivery (respecting private/unlisted `Cache-Control` boundaries).
+3. **Share Link Security Hardening & Visitor Experience**:
+   - Close `allow_download=0` bypass in `ShareLinks::resolveMediaTarget()`: reject `variant === 'original'` with `403` for non-video images when `allow_download` is disabled.
+   - Add `POST /api/s/:token/zip` for unlocked album shares when `allow_download=1`, reusing `ZipStreamer`, plus a visitor 「打包下载 ZIP」 button in `shares-ui.js`.
+   - Upgrade `openShareLightbox()` with wheel/button zoom, drag-to-pan, and touch swipe navigation.
+4. **Pro Lightbox & Keyboard-First Gallery UX**:
+   - Dynamic original-resolution swap in `lightbox-viewer.js` when zooming past 100% of medium preview resolution.
+   - Mobile two-finger pinch-to-zoom (`activePointers.size === 2`).
+   - Universal filmstrip across `/explore`, `/mine`, `/timeline`, `/search` (not only albums).
+   - Live client-side Canvas RGB Histogram + 5-color Dominant Swatches in Lightbox Split Inspector (zero server overhead).
+   - Expanded shortcuts (`f` fullscreen, `d` download, `Space` play/pause or fit/2× toggle, `?` interactive Keyboard Shortcut Cheat Sheet modal, plus gallery `j`/`k`/arrow + `x` selection).
+5. **Batch Power Tools & Visual Album Curation**:
+   - Extend `POST /api/images/bulk` with `add_tags`, `remove_tags`, `replace_tags`, `category`, `sensitive`, and `ai_analyze` (when `ai_tagging` is enabled) + sleek Bulk Edit modal in the gallery toolbar.
+   - Unify FTS5 (`images_fts`) into `GET /api/images?q=...` and add `sort=captured` (`COALESCE(captured_at, created_at) DESC`).
+   - Visual Thumbnail Album Cover Picker modal (paginated) replacing the 24-item text `<select>`.
+   - Owner Self-Dedupe endpoint `POST /api/account/storage/dedupe` + action button in `/settings/storage` (strictly scoped to current user's own SHA-256 duplicates).
+
+---
+
+## Wave B (`feat/v3.2-creator-editor`) — Creator Canvas Editor, Video Poster Picker & Folder Albums (`schema 8`)
+
+1. **Zero-Dep Native Canvas Image Editor (`public/assets/ui/image-editor.js`)**:
+   - Crop with aspect presets (`自由`, `1:1`, `4:3`, `16:9`, `3:2`, `9:16`), 90° rotate left/right, horizontal/vertical flip.
+   - Screenshot redaction & annotation tools: **Mosaic / Pixelate brush**, **Solid redaction box**, **Arrow & Highlight rectangle**, with multi-step Undo/Redo.
+   - Integrated in both **Pre-Upload Queue** (`upload-flow.js`, runs before `upload-compress.js`) and **Lightbox Split Inspector** ("编辑副本 / Edit Copy" → saves as a new image preserving album/tags without mutating immutable originals).
+2. **Video Custom Poster Frame Picker (`POST /api/images/:id/video-poster`)**:
+   - Uses bounded `VideoService::run()` (`prlimit`, `-protocol_whitelist file,pipe`, no shell) to extract an exact video frame at `poster_at` (seconds, `0..duration`) and regenerate `.th.webp`/`.md.webp`.
+   - Lightbox video inspector button 「将当前画面设为封面帧」 captures `video.currentTime` and updates the thumbnail live.
+3. **Recursive Folder Upload → Nested Albums**:
+   - Support folder drag-and-drop (`DataTransferItem.webkitGetAsEntry()`) and folder picker (`webkitdirectory`) in `upload-flow.js` to automatically create nested sub-albums mirroring directory structure (bounded depth/count, respecting quotas and parent ACLs).
+
+---
+
+## Wave C (`feat/v3.3-visual-smart-albums`) — Visual Intelligence (dHash & Color), Favorites, Smart Albums & Manual Ordering (`schema 9`)
+
+1. **`schema 9` Explicit Transactional Migration (`schema/009-v33/*.sql`, `src/Schema9.php`, `bin/migrate.php`)**:
+   - Supports clean `schema 7 → 8 → 9` and `schema 8 → 9` verified `VACUUM INTO` backups and transactional upgrades.
+   - Additive columns & tables: `images.dhash`, `images.dhash_b0..b3` (4×16-bit LSH indexes), `images.dominant_color`, `images.color_hue`, `images.palette_json`, `images.is_favorite`, `images.album_position`, `albums.default_sort`, and `smart_albums`.
+2. **Pure PHP GD Perceptual dHash & Dominant Color Search**:
+   - Pure PHP GD 64-bit dHash + 5-color quantized palette computed in `<5ms` on upload + bounded `bin/backfill-visual-index.php`.
+   - `color:` search operator (`color:red`, `color:blue`, `color:#2f6f4e`) + clickable color swatches in Search & Lightbox.
+   - Perceptual near-duplicate & visual similarity endpoint (`GET /api/images/:id/similar` + `GET /api/storage/near-duplicates`) surfaced in Lightbox ("相似图片") and `/settings/storage` & `/manage/storage`.
+3. **Favorites, Smart Albums & Manual Album Drag-Drop Ordering**:
+   - Favorites toggle (`POST /api/images/:id/favorite`, `favorite:1` operator, quick filter in `/mine` & sidebar).
+   - Smart Albums (`GET/POST/PATCH/DELETE /api/smart-albums`, `/smart-albums`, `/smart-album/:id`) strictly evaluating `SearchQuery` + `VisibleImages::predicate()` on every read (never bypassing ACLs).
+   - Manual Album Ordering (`PATCH /api/albums/:id/order`, `albums.default_sort = 'manual'|'recent'|'oldest'|'captured'|'title'`) with pointer + keyboard reorder controls for owned albums.
+
+---
+
+## Wave D (`feat/v3.4-ops-ecosystem`) — Storage Migration, Portable Takeout & 9-Tool MCP Ecosystem (`schema 9`)
+
+1. **Resumable Storage Profile Migration CLI (`bin/storage-migrate.php`)**:
+   - Safely migrates objects between any two configured profiles (`local ↔ oss ↔ s3`), streaming all variants + `retained_media_assets`, verifying SHA-256 and private ACLs, committing `storage_profile` + `storage_fingerprint` atomically per image, and queueing old keys to `storage_cleanup` only after commit.
+2. **Portable Takeout Archive Export & Import CLI (`bin/export-archive.php`, `bin/import-archive.php`)**:
+   - Self-hoster zero-lock-in JSON manifest + original media directory export/import with SHA-256 integrity verification, album hierarchy preservation, and `--dry-run`.
+3. **Expanded Zero-Dep Node.js 22 CLI & 9-Tool MCP Server (`integrations/mcp-cli/`)**:
+   - Expands `pagenest-mcp.mjs` & `pagenest-cli.mjs` to 9 full-lifecycle tools: `upload_image`, `search_images`, `get_image`, `update_image`, `delete_image`, `list_albums`, `create_album`, `create_share_link`, `trigger_ai_analyze`, with complete E2E coverage in `tests/v3-creator-mcp.mjs`.
+4. **Docs, Bilingual Release Prep & Full Verification**:
+   - Update `AGENTS.md` (`schema 9`), `CHANGELOG.md`, `README.md`, `README_zh-CN.md`, `docs/API-CONTRACT.md`, `docs/DEPLOYMENT.md`, and bilingual release notes; verify 100% pass across Staging `--full` CI and all Playwright E2E suites.
+
+---
+
+## Wave E (`feat/v3.5-editorial-showcase-embed`) — Slideshow, Split Image Compare, Blog Embed Widgets & Accent Themes (`schema 9`)
+
+1. **Full-Screen Ambient Slideshow Mode (`public/assets/ui/slideshow.js`)**:
+   - Launches from Albums, Smart Albums, Timeline, Favorites, `/s/:token` Share Showcase, and Lightbox (`p` shortcut).
+   - Smooth crossfade (`prefers-reduced-motion` aware), configurable interval (`3s/5s/8s/15s`), subtle Ken Burns toggle, shuffle toggle, auto-hiding HUD, next-image preloading, and full keyboard controls (`Space`, `←`/`→`, `f`, `Esc`).
+2. **Interactive Curtain-Split & Side-by-Side Image Compare (`public/assets/ui/compare-viewer.js`)**:
+   - Select 2 images in bulk toolbar or trigger from Near-Duplicates / Similar Images to open `#compare-dialog`: draggable vertical curtain split slider + side-by-side diff (dimensions, byte delta %, format, camera EXIF, one-click trash duplicate).
+3. **Safe Frameless Blog Embed Widgets (`GET /embed/album/:id`, `GET /embed/s/:token`)**:
+   - Lightweight iframe-ready pages with `frame-ancestors *` applied strictly ONLY to `/embed/*` routes (preserving `X-Frame-Options: DENY` / `frame-ancestors 'none'` on all other routes), supporting `?theme=auto|light|dark&layout=justified|grid|strip&cols=3&caption=1|0` and a 1-click `<iframe>` snippet generator in Share modals.
+4. **Curated Editorial Accent Theme Customizer (`/manage/display`)**:
+   - Curated editorial accent presets (Forest Pine, Warm Terracotta, Deep Slate, Moss Olive, Plum Ink, or custom hex with automatic WCAG AA contrast guard) persisted in `site_settings` and injected FOUC-free into CSS tokens.
+
+---
+
+## Wave F (`feat/v3.6-privacy-gps-map`) — Privacy-First Opt-In GPS Map, EXIF Scrubber & Photo Gear Stats (`schema 10`)
+
+1. **`schema 10` Explicit Transactional Migration (`schema/010-v36/*.sql`, `src/Schema10.php`, `bin/migrate.php`)**:
+   - Smooth `schema 7/8/9 → 10` verified backups & transactional upgrade; adds owner-only `images.gps_lat`, `images.gps_lng` + `users.store_location` (default `0` / OFF).
+2. **Strict Privacy-First GPS Extraction & Retroactive EXIF Scrubber**:
+   - Pure PHP TIFF GPS IFD (`0x8825`) parsing ONLY when `store_location=true` and `exif_mode='preserve'`; `gps_lat`/`gps_lng` never leave owner-authenticated private endpoints.
+   - `POST /api/images/:id/strip-exif` + bulk `strip_exif` action losslessly scrubs binary EXIF/GPS from stored originals, updates `sha256`/`size`, and writes `AuditLog`.
+3. **Zero-External-Tile Offline SVG Footprints Map (`/map`, `GET /api/map/points`)**:
+   - Owner-only clustered spatial world map using embedded self-hosted SVG continent paths (zero external tile leaks, 100% offline/CSP-clean), pan/zoom, cluster click slide-over drawer + Lightbox.
+4. **Photography EXIF & Camera Gear Analytics (`GET /api/account/photo-stats`, `/settings/stats`)**:
+   - Pure SQL/PHP aggregation of camera models, focal lengths, apertures, ISO distribution, and monthly capture activity rendered via zero-dep inline SVG charts.
+
+---
+
+## Wave G (`feat/v3.7-portfolio-rss-exporter`) — RSS/Atom Public Feeds, Batch Link Exporter & Final Release Polish (`schema 10`)
+
+1. **Public RSS / Atom Discovery Feeds (`GET /feed.xml`, `GET /user/:username/feed.xml`)**:
+   - Feature-gated (`rss_feeds => true`), strictly public approved non-sensitive non-deleted media with valid XML escaping, `ETag`/`Cache-Control`, and `<link rel="alternate" type="application/atom+xml">` discovery.
+2. **Multi-Format Batch Link Exporter Modal (`#bulk-links-dialog`)**:
+   - Bulk export selected image URLs as Direct URL, Markdown, HTML `<img>`, BBCode, JSON, or CSV with live preview, 1-click copy, and `.txt`/`.csv` download.
+3. **Full Documentation, Bilingual Release Notes & 12-Suite E2E Verification**:
+   - Sync `AGENTS.md` (`schema 10`), `CHANGELOG.md`, `README.md`, `README_zh-CN.md`, `docs/API-CONTRACT.md`, `docs/DEPLOYMENT.md`, `docs/RELEASE-v3.0.0.md` and pass full Staging CI + all 12 Playwright browser suites with 0 errors.

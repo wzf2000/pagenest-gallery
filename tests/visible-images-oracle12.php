@@ -137,9 +137,11 @@ try {
     $guest=$addImage('guest_image');
     $emptyOwner=$addImage('empty_image_owner');
     $emptyAlbum=$addImage('empty_album_reference');
+    $trashedPublic=$addImage('trashed_public_owner');
     $db->prepare('UPDATE images SET user_id=NULL WHERE id=?')->execute([$guest]);
     $db->prepare('UPDATE images SET user_id=\'\' WHERE id=?')->execute([$emptyOwner]);
     $db->prepare('UPDATE images SET album_id=\'\' WHERE id=?')->execute([$emptyAlbum]);
+    $db->prepare('UPDATE images SET deleted_at=?,deleted_by=?,purge_after=? WHERE id=?')->execute([$now,$owners['owner'],$now,$trashedPublic]);
     $addImage('missing_album_reference',ident(99997));
     $images=$db->query('SELECT * FROM images ORDER BY id')->fetchAll();
     $updatePreference=$db->prepare('UPDATE users SET sensitive_mode=? WHERE id=?');

@@ -1,0 +1,19 @@
+[Unit]
+Description=PageNest Gallery Async AI Vision & OCR Worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=gallery
+Group=gallery
+WorkingDirectory=/srv/pagenest-gallery/current
+EnvironmentFile=-/etc/gallery/env
+ExecStart=/usr/bin/php /srv/pagenest-gallery/current/bin/ai-worker.php --limit=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/srv/pagenest-gallery/private/runtime
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

@@ -66,6 +66,7 @@ for($i=0;$i<$count;$i++){
 }
 foreach($albums as$aid){$q=$db->prepare('SELECT id FROM images WHERE album_id=? ORDER BY created_at DESC LIMIT 1');$q->execute([$aid]);$cover=$q->fetchColumn();if($cover){$q=$db->prepare('UPDATE albums SET cover_image_id=? WHERE id=?');$q->execute([$cover,$aid]);}}
 $db->commit();
+\Gallery\SearchIndex::rebuild($db);
 $db->exec('ANALYZE');$db->exec('PRAGMA wal_checkpoint(TRUNCATE)');
 $fixture=['format'=>'ux12-synthetic-fixture-v1','synthetic_only'=>true,'runtime'=>$runtime,'username'=>'ux12_viewer','password'=>$password,'album_password'=>$albumPassword,'user_id'=>$viewer,'other_user_id'=>$other,'primary_album_id'=>$albums[0],'private_album_id'=>$albums[52],'password_album_id'=>$albums[53],'nested_locked_album_id'=>$albums[54],'image_id'=>$first,'private_image_id'=>$privateImage,'expired_image_id'=>$expiredImage,'password_image_id'=>$passwordImage,'images'=>$count,'albums'=>55,'asset_files'=>60,'shared_fixture_assets_do_not_delete'=>true];
 file_put_contents($runtime.'/fixture.json',json_encode($fixture,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR)."\n");chmod($runtime.'/fixture.json',0600);

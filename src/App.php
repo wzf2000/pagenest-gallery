@@ -11,6 +11,7 @@ use Gallery\Modules\OAuthModule;
 use Gallery\Modules\TwoFactorModule;
 use Gallery\Modules\MetadataModule;
 use Gallery\Modules\ManagementModule;
+use Gallery\Modules\MapModule;
 use Gallery\Modules\SharingModule;
 use Gallery\Modules\RemoteUploadModule;
 use Gallery\Modules\ChunkUploadModule;
@@ -26,6 +27,16 @@ use Gallery\Modules\NetworkPolicyModule;
 use Gallery\Modules\AbuseModule;
 use Gallery\Modules\PresentationRoutesModule;
 use Gallery\Modules\SitePresentationModule;
+use Gallery\Modules\StorageGovernanceModule;
+use Gallery\Modules\TrashModule;
+use Gallery\Modules\TimelineModule;
+use Gallery\Modules\ExportModule;
+use Gallery\Modules\ShareLinksModule;
+use Gallery\Modules\EmbedModule;
+use Gallery\Modules\FeedModule;
+use Gallery\Modules\SmartAlbumsModule;
+use Gallery\Modules\AiModule;
+use Gallery\Modules\WebhooksModule;
 use Gallery\Migration\LegacyRoutes;
 use PDO;
 
@@ -36,6 +47,7 @@ final class App
     public array $features;
     public ?array $user = null;
     public bool $apiAuthenticated = false;
+    public ?array $apiKey = null;
     private ?array $parsedInput = null;
     private ?MediaPolicy $contentPolicy = null;
     // Read models live for this one GET request only. Mutations always use
@@ -102,6 +114,9 @@ final class App
             throw new HttpError(400, '请求路径无效');
         }
         $path = rtrim($path, '/') ?: '/';
+        if (in_array($path, ['/manifest.webmanifest', '/sw.js'], true)) {
+            AssetDelivery::serveRootAsset($path, $method, $this->config['root_dir']);
+        }
         $rawPath = $path;
         $siteRoutes = new SiteRoutes($this);
         $legacyRoutes = new LegacyRoutes($this);
@@ -118,17 +133,27 @@ final class App
         }
         if ((new AccessConsent($this))->gate($method, $path)) return;
         $this->contentReadCache = $method === 'GET'
-            && (bool) preg_match('#^/api/(?:images|albums|users|library|tags|categories|search)(?:/|$)#D', $path);
+            && (bool) preg_match('#^/api/(?:images|albums|smart-albums|users|library|tags|categories|search|timeline|map)(?:/|$)#D', $path);
         $this->albumRows = $this->managerReads = $this->imageOwnerRows = [];
-        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|upload|login|signup|api-v1|plugin|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
+        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|timeline|map|shares|smart-albums|smart-album/[a-f0-9]{20}|s/[A-Za-z0-9_-]{8,64}|upload|login|signup|api-v1|plugin|trash|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|preferences|storage|shares|stats)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
         $isPage = $isPage || ($legacyAlias !== null && $legacyAlias['kind'] !== 'media');
+        $isShareVisitor = ($this->features['share_links'] ?? false) && (
+            preg_match('#^/s/[A-Za-z0-9_-]{8,64}(?:/media/[a-f0-9]{20}/(?:original|thumb|medium))?$#D', $path) === 1
+            || (($this->features['embed_widgets'] ?? false) && preg_match('#^/embed/s/[A-Za-z0-9_-]{8,64}$#D', $path) === 1)
+            || preg_match('#^/api/(?:s|shares)/[A-Za-z0-9_-]{8,64}/unlock$#D', $path) === 1
+            || preg_match('#^/api/s/[A-Za-z0-9_-]{8,64}$#D', $path) === 1
+        );
+        if ($isShareVisitor) {
+            header('X-Robots-Tag: noindex, nofollow');
+            header('Referrer-Policy: no-referrer');
+        }
         if ($this->config['site']['private'] && $this->user === null) {
-            $sharedRead = (new PrivateSiteShare($this))->permits($method, $path, $legacyAlias);
+            $sharedRead = $isShareVisitor || (new PrivateSiteShare($this))->permits($method, $path, $legacyAlias);
             if ($sharedRead) {
                 header('X-Robots-Tag: noindex, nofollow');
                 header('Referrer-Policy: no-referrer');
             }
-            if (!$sharedRead && ($path === '/api/library' || preg_match('#^/api/(?:images|albums|users|account|tags|categories|pages|uploads|search)(?:/|$)#D', $path))) {
+            if (!$sharedRead && ($path === '/api/library' || preg_match('#^/api/(?:images|albums|smart-albums|users|account|tags|categories|pages|uploads|search|trash|timeline|export|shares|map)(?:/|$)#D', $path))) {
                 throw new HttpError(401, '请先登录以访问本站内容');
             }
             if (!$sharedRead && $isPage && !in_array($path, ['/consent', '/login', '/signup', '/account/password-forgot', '/account/password-reset', '/account/email-confirm', '/account/email-pending', '/account/two-factor'], true)) {
@@ -144,6 +169,7 @@ final class App
         }
         if ($siteRoutes->redirectIfNeeded($method, $rawPath, $path)) return;
         (new AbuseProtection($this))->checkRequest($method, $path);
+        $this->enforceApiScope($method, $path);
         if (in_array($method, ['GET', 'HEAD'], true) && preg_match('#^/user/([A-Za-z0-9_-]{3,32})(/albums)?$#D', $path, $oldUser)) {
             $query = $this->db->prepare('SELECT u.* FROM username_aliases a JOIN users u ON u.id=a.user_id WHERE a.username=?');
             $query->execute([$oldUser[1]]); $canonical = $query->fetch();
@@ -161,13 +187,18 @@ final class App
             $this->json(['site' => $this->publicSite()]);
         }
         if ($method === 'GET' && $path === '/api/features') {
-            $this->json(['features' => $this->features, 'stage' => 'prototype', 'limits' => [
-                'max_upload_bytes' => $this->config['max_upload_bytes'],
-                'max_pixels' => $this->config['max_pixels'],
-                'max_batch' => $this->config['max_batch'],
-                'supported_image_mimes' => array_values(array_intersect(UploadService::supportedMimes(), $this->config['allowed_upload_mimes'] ?? UploadService::supportedMimes())),
-                'allowed_mimes' => $this->config['allowed_upload_mimes'] ?? UploadService::supportedMimes(),
-            ]]);
+            $this->json([
+                'features' => $this->features,
+                'stage' => 'prototype',
+                'media_capabilities' => MediaCapabilities::detect($this),
+                'limits' => [
+                    'max_upload_bytes' => $this->config['max_upload_bytes'],
+                    'max_pixels' => $this->config['max_pixels'],
+                    'max_batch' => $this->config['max_batch'],
+                    'supported_image_mimes' => array_values(array_intersect(UploadService::supportedMimes(), $this->config['allowed_upload_mimes'] ?? UploadService::supportedMimes())),
+                    'allowed_mimes' => $this->config['allowed_upload_mimes'] ?? UploadService::supportedMimes(),
+                ],
+            ]);
         }
         if ($method === 'GET' && $path === '/api/library') {
             // Use the same exact ACL predicate as listings, without loading
@@ -200,7 +231,7 @@ final class App
             }
             $this->json(['public' => ['images' => $publicImages], 'mine' => $mine]);
         }
-        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, ManagementModule::class, SharingModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
+        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, MapModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, EmbedModule::class, FeedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
             $module = new $moduleClass($this);
             if ($module->handle($method, $path)) {
                 return;
@@ -212,18 +243,28 @@ final class App
                 $shell = file_get_contents($this->config['root_dir'] . '/public/shell.html');
                 if ($shell === false) throw new \RuntimeException('Application shell is unavailable.');
                 $siteName = htmlspecialchars((string) ($this->config['site']['name'] ?? 'PageNest Gallery'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                $accent = (new SitePresentation($this))->themeAccent();
+                $accentAttr = htmlspecialchars($accent['is_custom'] ? 'custom' : $accent['preset'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                $accentHex = htmlspecialchars($accent['hex'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
                 $shell = str_replace(
-                    ['<title>PageNest Gallery</title>', '<span id="site-name">PageNest Gallery</span>'],
-                    ['<title>' . $siteName . '</title>', '<span id="site-name">' . $siteName . '</span>'],
+                    ['<html lang="zh-CN" data-theme="light">', '<title>PageNest Gallery</title>', '<span id="site-name">PageNest Gallery</span>'],
+                    ['<html lang="zh-CN" data-theme="light" data-accent="' . $accentAttr . '">', '<title>' . $siteName . '</title>', '<span id="site-name">' . $siteName . '</span>'],
                     $shell
                 );
+                $headExtra = '<meta name="pg-accent" content="' . $accentHex . '">';
+                if ($accent['is_custom']) {
+                    $headExtra .= '<link id="site-theme-css" rel="stylesheet" href="/api/theme.css?a=' . rawurlencode(substr($accent['hex'], 1)) . '">';
+                }
+                if (($this->features['rss_feeds'] ?? false) && empty($this->config['site']['private'])) {
+                    $headExtra .= '<link rel="alternate" type="application/atom+xml" title="' . $siteName . '" href="/feed.xml">';
+                }
                 $origin = (new MediaDelivery($this))->activeOrigin();
                 if ($origin !== null) {
                     $host = htmlspecialchars($origin, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-                    $hints = '<link rel="preconnect" href="'.$host.'" crossorigin>'
+                    $headExtra .= '<link rel="preconnect" href="'.$host.'" crossorigin>'
                         . '<link rel="dns-prefetch" href="'.$host.'">';
-                    $shell = str_replace('</head>', $hints.'</head>', $shell);
                 }
+                $shell = str_replace('</head>', $headExtra.'</head>', $shell);
                 echo AssetDelivery::html($shell, $this->config['root_dir']);
             }
             return;
@@ -236,7 +277,7 @@ final class App
         (new LanguagePreferences($this))->headers();
         header('X-Content-Type-Options: nosniff');
         header('Referrer-Policy: same-origin');
-        header('X-Frame-Options: SAMEORIGIN');
+        header('X-Frame-Options: DENY');
         header('Content-Security-Policy: ' . $this->contentSecurityPolicy());
         header('Cache-Control: no-store');
     }
@@ -247,7 +288,7 @@ final class App
         $directives = [
             'default-src' => ["'self'"], 'script-src' => ["'self'"], 'style-src' => ["'self'"],
             'img-src' => ["'self'", 'blob:', 'data:'], 'font-src' => ["'self'"], 'connect-src' => ["'self'"],
-            'object-src' => ["'none'"], 'base-uri' => ["'none'"], 'frame-ancestors' => ["'self'"], 'form-action' => ["'self'"],
+            'object-src' => ["'none'"], 'base-uri' => ["'none'"], 'frame-ancestors' => ["'none'"], 'form-action' => ["'self'"],
         ];
         if ($frameAncestor !== null) {
             $origin = parse_url($frameAncestor);
@@ -374,14 +415,91 @@ final class App
         if ($explicit === '' || strlen($explicit) > 200) {
             throw new HttpError(401, 'API 密钥无效');
         }
-        $query = $this->db->prepare("SELECT u.id, u.username, u.display_name, u.created_at, u.role, u.status FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.token_hash = ? AND u.status = 'active' AND u.email_verified=1");
+        $query = $this->db->prepare(
+            "SELECT u.id, u.username, u.display_name, u.created_at, u.role, u.status, "
+            . "k.id AS key_id, k.name AS key_name, k.scopes AS key_scopes, k.album_id AS key_album_id, k.expires_at AS key_expires_at "
+            . "FROM api_keys k JOIN users u ON u.id = k.user_id "
+            . "WHERE k.token_hash = ? AND u.status = 'active' AND u.email_verified = 1"
+        );
         $query->execute([hash('sha256', $explicit)]);
-        $user = $query->fetch();
-        if (!$user) {
+        $row = $query->fetch();
+        $query->closeCursor();
+        if (!$row) {
             throw new HttpError(401, 'API 密钥无效或已撤销');
         }
-        $this->user = $user;
+        $expiresAt = is_string($row['key_expires_at'] ?? null) && $row['key_expires_at'] !== ''
+            ? $row['key_expires_at']
+            : null;
+        if ($expiresAt !== null && !ShareLinks::isFutureTime($expiresAt)) {
+            throw new HttpError(401, 'API 密钥已过期');
+        }
+        $rawScopes = is_string($row['key_scopes'] ?? null) ? $row['key_scopes'] : 'upload,read,manage';
+        $scopes = array_values(array_intersect(
+            ['upload', 'read', 'manage'],
+            array_filter(array_map('trim', explode(',', $rawScopes)))
+        ));
+        $keyId = (string) $row['key_id'];
+        $keyName = (string) $row['key_name'];
+        $keyAlbumId = is_string($row['key_album_id'] ?? null) && $row['key_album_id'] !== ''
+            ? $row['key_album_id']
+            : null;
+        unset($row['key_id'], $row['key_name'], $row['key_scopes'], $row['key_album_id'], $row['key_expires_at']);
+        $ip = mb_substr($this->clientAddress(), 0, 64, 'UTF-8');
+        $upd = $this->db->prepare('UPDATE api_keys SET last_used_at = ?, last_used_ip = ? WHERE id = ?');
+        $upd->execute([$this->now(), $ip, $keyId]);
+        $this->user = $row;
         $this->apiAuthenticated = true;
+        $this->apiKey = [
+            'id' => $keyId,
+            'name' => $keyName,
+            'scopes' => $scopes,
+            'album_id' => $keyAlbumId,
+            'expires_at' => $expiresAt,
+        ];
+    }
+
+    public function requireApiScope(string $scope): void
+    {
+        if (!$this->apiAuthenticated || $this->apiKey === null) {
+            return;
+        }
+        if (!in_array($scope, $this->apiKey['scopes'], true)) {
+            throw new HttpError(403, '该 API 密钥缺少所需的权限范围（' . $scope . '）');
+        }
+    }
+
+    private function enforceApiScope(string $method, string $path): void
+    {
+        if (!$this->apiAuthenticated || $this->apiKey === null) {
+            return;
+        }
+        if (in_array($path, ['/api/health', '/api/site', '/api/features', '/api/session', '/api/auth/providers'], true)) {
+            return;
+        }
+        if (($path === '/api/images' && $method === 'POST')
+            || ($path === '/api/images/from-url' && $method === 'POST')
+            || $path === '/api/1/upload'
+            || preg_match('#^/api/uploads(?:/|$)#D', $path) === 1) {
+            $this->requireApiScope('upload');
+            return;
+        }
+        if ($path === '/api/export/zip' && $method === 'POST') {
+            $this->requireApiScope('read');
+            return;
+        }
+        if (in_array($method, ['GET', 'HEAD'], true)
+            && (str_starts_with($path, '/media/') || str_starts_with($path, '/api/'))
+            && !preg_match('#^/api/s/[A-Za-z0-9_-]{8,64}$#D', $path)) {
+            $this->requireApiScope('read');
+            return;
+        }
+        if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)
+            && str_starts_with($path, '/api/')
+            && !str_starts_with($path, '/api/auth/')
+            && !preg_match('#^/api/(?:s|shares)/[A-Za-z0-9_-]{8,64}/unlock$#D', $path)
+            && !in_array($path, ['/api/consent', '/api/cookie-consent', '/api/language'], true)) {
+            $this->requireApiScope('manage');
+        }
     }
 
     /** Resolves only explicitly trusted proxy chains; raw forwarding headers are not identities. */
@@ -412,6 +530,7 @@ final class App
 
     public function imageVisible(array $row, bool $discovery = false): bool
     {
+        if (($row['deleted_at'] ?? null) !== null) return false;
         if (!$this->contentVisible($row, $discovery) || !(new MediaDetails($this))->discoveryAllowed($row, $discovery)) return false;
         if (!$discovery && $this->isManager()) return true;
         $owned = $this->user !== null && $row['user_id'] === $this->user['id'];
@@ -519,7 +638,15 @@ final class App
         } elseif ($parentVisibility === 'unlisted' && $effective === 'public') {
             $effective = 'unlisted';
         }
-        return $view + (new ContentMetadata($this))->view($row) + (new MediaDetails($this))->view($row) + [
+        $owned = $this->user !== null && $row['user_id'] === $this->user['id'];
+        $result = $view + (new ContentMetadata($this))->view($row) + (new MediaDetails($this))->view($row) + [
+            'captured_at' => ($row['exif_mode'] ?? 'preserve') === 'preserve' ? ($row['captured_at'] ?? null) : null,
+            'ai_caption' => (string) ($row['ai_caption'] ?? ''),
+            'ocr_text' => (string) ($row['ocr_text'] ?? ''),
+            'dominant_color' => is_string($row['dominant_color'] ?? null) && $row['dominant_color'] !== '' ? $row['dominant_color'] : null,
+            'color_hue' => isset($row['color_hue']) && $row['color_hue'] !== null ? (int) $row['color_hue'] : null,
+            'palette' => VisualIndex::decodePalette($row['palette_json'] ?? null),
+            'has_dhash' => is_string($row['dhash'] ?? null) && strlen($row['dhash']) === 16,
             'url' => $base . '/media/' . $id . '/original',
             'url_viewer' => $base . (new SiteRoutes($this))->viewer('image', $row['id'], $row['title']),
             'thumb_url' => $base . '/media/' . $id . '/thumb',
@@ -527,8 +654,14 @@ final class App
             'effective_visibility' => $effective,
             'album_visibility' => $parentVisibility,
             'album_title' => $album['title'] ?? null,
-            'owned' => $this->user !== null && $row['user_id'] === $this->user['id'],
+            'owned' => $owned,
             'owner' => $owner,
         ];
+        if ($owned) {
+            $result['is_favorite'] = (bool) ($row['is_favorite'] ?? false);
+            $result['has_location'] = isset($row['gps_lat'], $row['gps_lng'])
+                && $row['gps_lat'] !== null && $row['gps_lng'] !== null;
+        }
+        return $result;
     }
 }

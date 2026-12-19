@@ -27,7 +27,7 @@ def send_all(c,job,data):
  for offset in range(0,len(data),CHUNK):put(c,job,offset//CHUNK+1,data[offset:offset+CHUNK])
 
 def count(var):
- with sqlite3.connect(Path(var)/'gallery.sqlite') as db:return db.execute('SELECT COUNT(*) FROM images').fetchone()[0]
+ with sqlite3.connect(Path(var)/'gallery.sqlite') as db:return db.execute('SELECT COUNT(*) FROM images WHERE deleted_at IS NULL').fetchone()[0]
 
 def cleanup(var,*args):
  env=dict(os.environ,APP_VAR_DIR=str(var),APP_STORAGE_DRIVER='local');env.pop('APP_STORAGE_PROFILES',None);env.pop('APP_STORAGE_PROFILE',None)

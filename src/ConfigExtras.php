@@ -18,6 +18,8 @@ final class ConfigExtras
             'require_email_confirmation' => self::boolean('APP_REQUIRE_EMAIL_CONFIRMATION', false),
             'upload_plugin_origins' => json_decode(getenv('APP_UPLOAD_PLUGIN_ORIGINS') ?: '[]', true, 8, JSON_THROW_ON_ERROR),
             'storage' => self::storage(),
+            'zip_export_max_files' => self::integer('APP_ZIP_MAX_FILES', 100, 1, 1000),
+            'zip_export_max_bytes' => self::integer('APP_ZIP_MAX_BYTES', 512 * 1024 * 1024, 1, 2 * 1024 * 1024 * 1024),
             'policy' => [
                 'moderate_uploads' => self::boolean('APP_MODERATE_UPLOADS', false),
                 'uploads_per_minute' => self::integer('APP_UPLOADS_PER_MINUTE', 0, 0, 100000),
@@ -134,7 +136,7 @@ final class ConfigExtras
     {
         $value = getenv($name);
         if ($value === false || $value === '') return $default;
-        if (!preg_match('/^[0-9]{1,9}$/D', $value) || (int) $value < $minimum || (int) $value > $maximum) throw new \RuntimeException($name . ' is outside its supported range.');
+        if (!preg_match('/^[0-9]{1,12}$/D', $value) || (int) $value < $minimum || (int) $value > $maximum) throw new \RuntimeException($name . ' is outside its supported range.');
         return (int) $value;
     }
 

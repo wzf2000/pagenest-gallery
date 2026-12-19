@@ -66,7 +66,17 @@ final class StorageManager
         }
         $client = new ObjectClient($this->profile($row['storage_profile'], $row['storage_fingerprint']));
         foreach ($this->paths($row) as $index => $key) {
-            $client->put($key, $this->localPath($key), $index === 0 ? $row['mime'] : 'image/png');
+            $mime = $index === 0
+                ? $row['mime']
+                : match (strtolower(pathinfo($key, PATHINFO_EXTENSION))) {
+                    'webp' => 'image/webp',
+                    'jpg', 'jpeg' => 'image/jpeg',
+                    'gif' => 'image/gif',
+                    'avif' => 'image/avif',
+                    'bmp' => 'image/bmp',
+                    default => 'image/png',
+                };
+            $client->put($key, $this->localPath($key), $mime);
         }
         return $row;
     }
@@ -210,18 +220,101 @@ final class StorageManager
     /** Enqueue in the same transaction that deletes the corresponding DB image. */
     public function queueRemoval(array $row): void
     {
+        $this->queueRemovalIfUnreferenced($row);
+    }
+
+    /** Upload a generated derivative file for an existing managed image row. */
+    public function putObjectFile(array $row, string $key, string $localFile, string $mime): void
+    {
+        if (!self::validPath($key)) {
+            throw new \RuntimeException('Invalid managed media path.');
+        }
+        $profileId = $row['storage_profile'] ?? 'local';
+        if ($profileId === 'local') {
+            $dest = $this->localPath($key);
+            $dir = dirname($dest);
+            if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) {
+                throw new \RuntimeException('Unable to create derivative directory.');
+            }
+            if (!rename($localFile, $dest)) {
+                throw new \RuntimeException('Unable to move derivative file.');
+            }
+            @chmod($dest, 0600);
+            return;
+        }
+        $client = new ObjectClient($this->profile($profileId, $row['storage_fingerprint'] ?? ''));
+        $client->put($key, $localFile, $mime);
+    }
+
+    /** Enqueue a superseded object key only if no other image row references it. */
+    public function enqueueKeyIfUnreferenced(string $excludeImageId, string $profileId, string $fingerprint, string $key, string $assetKind = 'media'): bool
+    {
+        if ($assetKind === 'media') {
+            if ($this->isImageObjectReferencedElsewhere($excludeImageId, $profileId, $fingerprint, $key)) {
+                return false;
+            }
+        } elseif ($this->isRetainedObjectReferencedElsewhere($excludeImageId, $profileId, $fingerprint, $key)) {
+            return false;
+        }
+        $this->enqueue($profileId, $fingerprint, $key, $assetKind);
+        return true;
+    }
+
+    /** @return array{queued:int,skipped_shared:int} */
+    public function queueRemovalIfUnreferenced(array $row, ?array $preloadedRetained = null): array
+    {
         $profileId = $row['storage_profile'] ?? 'local';
         $fingerprint = $row['storage_fingerprint'] ?? '';
+        $imageId = (string) ($row['id'] ?? '');
+        $queued = 0;
+        $skipped = 0;
         foreach ($this->paths($row) as $key) {
+            if ($this->isImageObjectReferencedElsewhere($imageId, $profileId, $fingerprint, $key)) {
+                $skipped++;
+                continue;
+            }
             $this->enqueue($profileId, $fingerprint, $key);
+            $queued++;
         }
-        $query = $this->app->db->prepare("SELECT * FROM retained_media_assets WHERE image_id=? AND state='ready'");
-        $query->execute([$row['id']]);
-        foreach ($query->fetchAll() as $asset) {
+        if ($preloadedRetained === null) {
+            $query = $this->app->db->prepare("SELECT * FROM retained_media_assets WHERE image_id=? AND state='ready'");
+            $query->execute([$imageId]);
+            $retainedRows = $query->fetchAll();
+        } else {
+            $retainedRows = $preloadedRetained;
+        }
+        foreach ($retainedRows as $asset) {
             RetainedMedia::validate($asset);
-            if ($asset['storage_profile'] !== 'local' && ($asset['storage_profile'] !== $profileId || $asset['fingerprint'] !== $fingerprint)) throw new \RuntimeException('Retained storage identity differs.');
+            if ($asset['storage_profile'] !== 'local' && ($asset['storage_profile'] !== $profileId || $asset['fingerprint'] !== $fingerprint)) {
+                throw new \RuntimeException('Retained storage identity differs.');
+            }
+            if ($this->isRetainedObjectReferencedElsewhere($imageId, $asset['storage_profile'], $asset['fingerprint'], $asset['object_key'])) {
+                $skipped++;
+                continue;
+            }
             $this->enqueue($asset['storage_profile'], $asset['fingerprint'], $asset['object_key'], $asset['kind']);
+            $queued++;
         }
+        return ['queued' => $queued, 'skipped_shared' => $skipped];
+    }
+
+    private function isImageObjectReferencedElsewhere(string $excludeImageId, string $profileId, string $fingerprint, string $key): bool
+    {
+        $stmt = $this->app->db->prepare(
+            "SELECT 1 FROM images WHERE id <> ? AND (storage_profile = ? OR (? = 'local' AND storage_profile = '')) AND storage_fingerprint = ?"
+            . ' AND (original_path = ? OR thumb_path = ? OR medium_path = ?) LIMIT 1'
+        );
+        $stmt->execute([$excludeImageId, $profileId, $profileId, $fingerprint, $key, $key, $key]);
+        return (bool) $stmt->fetchColumn();
+    }
+
+    private function isRetainedObjectReferencedElsewhere(string $excludeImageId, string $profileId, string $fingerprint, string $key): bool
+    {
+        $stmt = $this->app->db->prepare(
+            "SELECT 1 FROM retained_media_assets WHERE image_id <> ? AND (storage_profile = ? OR (? = 'local' AND storage_profile = '')) AND fingerprint = ? AND object_key = ? LIMIT 1"
+        );
+        $stmt->execute([$excludeImageId, $profileId, $profileId, $fingerprint, $key]);
+        return (bool) $stmt->fetchColumn();
     }
 
     public function remove(array $row): void

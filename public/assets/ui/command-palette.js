@@ -15,9 +15,17 @@ function iconSvg(name) {
     image: ['M3 5h18v14H3z', 'm3 15 5-5 5 6 3-3 5 5', 'M16 8h.01'],
     settings: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z'],
     shield: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z'],
+    trash: ['M3 6h18', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M10 11v6', 'M14 11v6'],
+    database: ['M4 6c0 1.66 3.58 3 8 3s8-1.34 8-3-3.58-3-8-3-8 1.34-8 3Z', 'M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6', 'M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6'],
     arrow: ['M5 12h14', 'm13 6 6 6-6 6'],
     close: ['M18 6 6 18', 'm6 6 12 12'],
     play: ['M8 5l11 7-11 7Z'],
+    timeline: ['M3 5h18v14H3z', 'M8 2v4', 'M16 2v4', 'M3 10h18', 'M8 14h3', 'M13 14h3'],
+    link: ['M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71', 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'],
+    webhook: ['M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2', 'm6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06', 'm12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8'],
+    sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z'],
+    map: ['M12 21s-6-5.2-6-10a6 6 0 1 1 12 0c0 4.8-6 10-6 10Z', 'M12 13a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z'],
+    chart: ['M3 3v18h18', 'M7 16v-4', 'M12 16V8', 'M17 16v-6'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({
@@ -73,6 +81,7 @@ export function createCommandPalette({
   canUpload,
   openUpload,
   openAlbumForm,
+  openShortcutsDialog,
   toggleTheme,
   applyGridMode,
 }) {
@@ -373,6 +382,22 @@ export function createCommandPalette({
       },
     });
 
+    if (typeof openShortcutsDialog === 'function') {
+      commands.push({
+        id: 'cmd-shortcuts',
+        group: 'action',
+        icon: 'settings',
+        title: t('键盘快捷键速查'),
+        subtitle: t('查看全局、图库与灯箱快捷键'),
+        badge: '?',
+        keywords: 'shortcut hotkey keyboard help ? 快捷键 帮助 键盘',
+        run: () => {
+          close({ restoreFocus: false });
+          openShortcutsDialog();
+        },
+      });
+    }
+
     if (shellNav?.canCollapseSidebar?.()) {
       commands.push({
         id: 'cmd-sidebar',
@@ -419,6 +444,26 @@ export function createCommandPalette({
         keywords: 'images gallery mine explore 图片 全部 最新 图库',
       },
     ];
+    if (state.features.timeline) {
+      navRoutes.push({
+        id: 'nav-timeline',
+        title: t('时间轴'),
+        subtitle: '/timeline',
+        path: '/timeline',
+        icon: 'timeline',
+        keywords: 'timeline history date capture 时间轴 时间线 拍摄时间',
+      });
+    }
+    if (state.user && state.features.photo_map !== false) {
+      navRoutes.push({
+        id: 'nav-map',
+        title: t('足迹地图'),
+        subtitle: '/map',
+        path: '/map',
+        icon: 'map',
+        keywords: 'map gps location footprints travel 地图 足迹 位置 经纬度',
+      });
+    }
     if (state.features.albums) {
       navRoutes.push({
         id: 'nav-albums',
@@ -427,6 +472,26 @@ export function createCommandPalette({
         path: state.user ? '/albums' : '/explore/albums',
         icon: 'folder',
         keywords: 'albums collection 相册',
+      });
+    }
+    if (state.user) {
+      navRoutes.push({
+        id: 'nav-favorites',
+        title: t('我的收藏'),
+        subtitle: '/mine?favorite=1',
+        path: '/mine?favorite=1',
+        icon: 'sparkles',
+        keywords: 'favorite star bookmark 收藏 星标 喜欢',
+      });
+    }
+    if (state.features.smart_albums !== false && state.features.search !== false) {
+      navRoutes.push({
+        id: 'nav-smart-albums',
+        title: t('智能相册'),
+        subtitle: '/smart-albums',
+        path: '/smart-albums',
+        icon: 'sparkles',
+        keywords: 'smart album dynamic filter 智能相册 动态相册',
       });
     }
     if (state.features.search !== false) {
@@ -440,6 +505,42 @@ export function createCommandPalette({
       });
     }
     if (state.user) {
+      if (state.features.trash) {
+        navRoutes.push({
+          id: 'nav-trash',
+          title: t('回收站'),
+          subtitle: '/trash',
+          path: '/trash',
+          icon: 'trash',
+          keywords: 'trash recycle bin restore 回收站 还原 删除',
+        });
+      }
+      if (state.features.share_links) {
+        navRoutes.push({
+          id: 'nav-shares',
+          title: t('分享管理'),
+          subtitle: '/shares',
+          path: '/shares',
+          icon: 'link',
+          keywords: 'shares link token revoke 分享 链接 外链 撤销',
+        });
+      }
+      navRoutes.push({
+        id: 'nav-stats',
+        title: t('摄影统计'),
+        subtitle: '/settings/stats',
+        path: '/settings/stats',
+        icon: 'chart',
+        keywords: 'stats analytics camera exif gear iso focal aperture 统计 摄影 器材 焦段 光圈',
+      });
+      navRoutes.push({
+        id: 'nav-storage',
+        title: t('存储与配额'),
+        subtitle: '/settings/storage',
+        path: '/settings/storage',
+        icon: 'database',
+        keywords: 'storage quota space duplicate 存储 配额 空间 重复',
+      });
       navRoutes.push({
         id: 'nav-settings',
         title: t('个人设置'),
@@ -457,6 +558,26 @@ export function createCommandPalette({
           icon: 'shield',
           keywords: 'manage admin moderation 管理 审核',
         });
+        if (state.user.role === 'admin' && state.features.webhooks) {
+          navRoutes.push({
+            id: 'nav-webhooks',
+            title: t('Webhook 通知'),
+            subtitle: '/manage/webhooks',
+            path: '/manage/webhooks',
+            icon: 'webhook',
+            keywords: 'webhook feishu telegram discord notify 推送 通知 飞书',
+          });
+        }
+        if (state.user.role === 'admin' && state.features.ai_tagging) {
+          navRoutes.push({
+            id: 'nav-ai',
+            title: t('AI 识图与 OCR'),
+            subtitle: '/manage/ai',
+            path: '/manage/ai',
+            icon: 'sparkles',
+            keywords: 'ai vision ocr caption tag 识图 识别 文字',
+          });
+        }
       }
     }
 

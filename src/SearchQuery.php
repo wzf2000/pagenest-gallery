@@ -32,17 +32,21 @@ final class SearchQuery
             if (str_contains($token, ':')) {
                 [$field, $value] = explode(':', $token, 2);
                 $field = strtolower($field);
-                if (!in_array($field, ['title', 'description', 'user', 'tag', 'category', 'after', 'before', 'min_size', 'max_size', 'min_width', 'max_width', 'min_height', 'max_height', 'visibility'], true)) {
+                if (!in_array($field, ['title', 'description', 'user', 'tag', 'category', 'after', 'before', 'min_size', 'max_size', 'min_width', 'max_width', 'min_height', 'max_height', 'visibility', 'camera', 'mime', 'panorama', 'album', 'color', 'favorite'], true)) {
                     throw new HttpError(422, '不支持搜索操作符：' . mb_substr($field, 0, 40));
                 }
             }
             if ($value === '') throw new HttpError(422, '搜索操作符后需要填写内容');
-            if (($field === 'category' || preg_match('/^(?:min|max)_(?:size|width|height)$/D', $field)) && $this->type !== 'images') {
-                throw new HttpError(422, '分类、尺寸和大小条件仅适用于图片');
+            if ((in_array($field, ['category', 'camera', 'mime', 'panorama', 'album', 'color', 'favorite'], true)
+                || preg_match('/^(?:min|max)_(?:size|width|height)$/D', $field)) && $this->type !== 'images') {
+                throw new HttpError(422, '分类、尺寸、大小、颜色及媒体条件仅适用于图片');
             }
             if ($field === 'visibility') $value = $this->choice($value, ['public', 'unlisted', 'private'], '可见范围条件无效');
             if ($field === 'after' || $field === 'before') $value = $this->date($value, $field === 'before');
             elseif (preg_match('/^(?:min|max)_(?:size|width|height)$/D', $field)) $value = $this->measurement($value, str_ends_with($field, '_size'));
+            elseif ($field === 'mime') $value = $this->mime($value);
+            elseif ($field === 'panorama' || $field === 'favorite') $value = $this->boolean($value);
+            elseif ($field === 'color') $value = VisualIndex::parseColorQuery($value);
             $this->terms[] = [$field, $value];
         }
     }
@@ -50,6 +54,12 @@ final class SearchQuery
     public function uses(string $field): bool
     {
         return in_array($field, array_column($this->terms, 0), true);
+    }
+
+    /** @return array<int, array{0:string,1:mixed}> */
+    public function terms(): array
+    {
+        return $this->terms;
     }
 
     /** $context contains only tags/category/owner details allowed for this viewer. */
@@ -75,6 +85,16 @@ final class SearchQuery
                 'max_width' => (int) ($row['width'] ?? 0) <= $value,
                 'min_height' => (int) ($row['height'] ?? 0) >= $value,
                 'max_height' => (int) ($row['height'] ?? 0) <= $value,
+                'camera' => $this->matchesCamera($row, $value),
+                'mime' => $this->matchesMime((string) ($row['mime'] ?? ''), $value),
+                'panorama' => (bool) ($row['is_panorama'] ?? false) === $value,
+                'color' => VisualIndex::colorMatchesSpec(
+                    is_string($row['dominant_color'] ?? null) ? $row['dominant_color'] : null,
+                    is_string($row['palette_json'] ?? null) ? $row['palette_json'] : null,
+                    (string) $value
+                ),
+                'favorite' => !empty($context['allow_favorite']) && (bool) ($row['is_favorite'] ?? false) === $value,
+                'album' => ($row['album_id'] ?? null) === $value || $this->contains((string) ($context['album_title'] ?? ''), $value),
                 default => false,
             };
             if (!$ok) return false;
@@ -140,5 +160,44 @@ final class SearchQuery
         $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value, new \DateTimeZone('UTC'));
         if (!$date || $date->format('Y-m-d') !== $value) throw new HttpError(422, '日期条件需为有效的 YYYY-MM-DD');
         return ($before ? $date->modify('+1 day') : $date)->format('Y-m-d\TH:i:s\Z');
+    }
+
+    private function mime(string $value): string
+    {
+        $normalized = strtolower(trim($value));
+        if (in_array($normalized, ['image', 'video', 'image/*', 'video/*'], true)) {
+            return str_ends_with($normalized, '/*') ? substr($normalized, 0, -2) : $normalized;
+        }
+        if (!preg_match('/^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/D', $normalized)) {
+            throw new HttpError(422, 'MIME 条件无效，可使用 image、video 或具体类型如 image/webp');
+        }
+        return $normalized;
+    }
+
+    private function boolean(string $value): bool
+    {
+        $normalized = strtolower(trim($value));
+        if ($normalized === '1' || $normalized === 'true') return true;
+        if ($normalized === '0' || $normalized === 'false') return false;
+        throw new HttpError(422, '布尔条件需为 1、0、true 或 false');
+    }
+
+    private function matchesCamera(array $row, string $needle): bool
+    {
+        if (($row['exif_mode'] ?? 'preserve') !== 'preserve' || !is_string($row['exif_json'] ?? null)) return false;
+        try { $exif = json_decode($row['exif_json'], true, 8, JSON_THROW_ON_ERROR); }
+        catch (\JsonException) { return false; }
+        if (!is_array($exif)) return false;
+        $make = is_string($exif['make'] ?? null) ? $exif['make'] : '';
+        $model = is_string($exif['model'] ?? null) ? $exif['model'] : '';
+        return $this->contains($make, $needle) || $this->contains($model, $needle)
+            || $this->contains(trim($make . ' ' . $model), $needle);
+    }
+
+    private function matchesMime(string $mime, string $expected): bool
+    {
+        $mime = strtolower($mime);
+        if ($expected === 'image' || $expected === 'video') return str_starts_with($mime, $expected . '/');
+        return $mime === $expected;
     }
 }

@@ -24,7 +24,10 @@ final class VisibleImages
         if (!preg_match('/^[a-z]+$/D', $alias)) throw new \InvalidArgumentException('Invalid query alias.');
         $uid = $this->app->user['id'] ?? null;
         $manager = !$discovery && $this->app->isManager();
-        $parts = ["($alias.expires_at IS NULL OR gallery_expiry_visible($alias.expires_at) = 1)"];
+        $parts = [
+            "$alias.deleted_at IS NULL",
+            "($alias.expires_at IS NULL OR gallery_expiry_visible($alias.expires_at) = 1)",
+        ];
         $parts[] = "($alias.user_id IS NULL OR $alias.user_id = '' OR EXISTS (SELECT 1 FROM users visibility_owner WHERE visibility_owner.id = $alias.user_id"
             . ($manager ? ')' : ' AND visibility_owner.content_blocked = 0)') . ')';
         if ($manager) return [implode(' AND ', $parts), []];

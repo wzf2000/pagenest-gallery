@@ -8,6 +8,9 @@
     root.dataset.theme = theme;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', theme === 'dark' ? '#141816' : '#F7F6F2');
+    if (!root.dataset.accent) {
+      root.dataset.accent = 'forest';
+    }
 
     const path = location.pathname.replace(/\/$/, '') || '/';
     const nonWorkspace = /^\/(?:login|signup|consent|account\/|image\/)/.test(path);

@@ -17,7 +17,7 @@ final class StatsRepair
     {
         $db = $this->app->db;
         $users = $db->query("SELECT COUNT(*) AS users,COALESCE(SUM(status='active'),0) AS active_users FROM users")->fetch();
-        $media = $db->prepare("SELECT COUNT(*) AS images,COALESCE(SUM(size),0) AS bytes,COALESCE(SUM(moderation_status='pending'),0) AS pending,COALESCE(SUM(expires_at IS NOT NULL AND expires_at<=?),0) AS expired FROM images");
+        $media = $db->prepare("SELECT COUNT(*) AS images,COALESCE(SUM(size),0) AS bytes,COALESCE(SUM(moderation_status='pending'),0) AS pending,COALESCE(SUM(expires_at IS NOT NULL AND expires_at<=?),0) AS expired FROM images WHERE deleted_at IS NULL");
         $media->execute([$this->app->now()]);
         $images = $media->fetch();
         return ['users' => (int) $users['users'], 'active_users' => (int) $users['active_users'],

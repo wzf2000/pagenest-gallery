@@ -5,12 +5,17 @@ namespace Gallery\Modules;
 
 use Gallery\App;
 use Gallery\AdminSettings;
+use Gallery\AuditLog;
 use Gallery\AuthSession;
 use Gallery\StatsRepair;
 use Gallery\HttpError;
 use Gallery\MediaPolicy;
 use Gallery\PageContent;
 use Gallery\Roles;
+use Gallery\StorageGovernance;
+use Gallery\StorageQuota;
+use Gallery\Webhooks;
+use PDO;
 use PDOException;
 
 final class ManagementModule
@@ -42,10 +47,10 @@ final class ManagementModule
         if ($method === 'GET' && $path === '/api/manage/overview') {
             $totals = [
                 'users' => Roles::current($this->app) === 'admin' ? (int) $this->app->db->query('SELECT COUNT(*) FROM users')->fetchColumn() : null,
-                'images' => (int) $this->app->db->query('SELECT COUNT(*) FROM images')->fetchColumn(),
+                'images' => (int) $this->app->db->query('SELECT COUNT(*) FROM images WHERE deleted_at IS NULL')->fetchColumn(),
                 'albums' => (int) $this->app->db->query('SELECT COUNT(*) FROM albums')->fetchColumn(),
-                'pending' => (int) $this->app->db->query("SELECT COUNT(*) FROM images WHERE moderation_status = 'pending'")->fetchColumn(),
-                'bytes' => (int) $this->app->db->query('SELECT COALESCE(SUM(size),0) FROM images')->fetchColumn(),
+                'pending' => (int) $this->app->db->query("SELECT COUNT(*) FROM images WHERE deleted_at IS NULL AND moderation_status = 'pending'")->fetchColumn(),
+                'bytes' => (int) $this->app->db->query('SELECT COALESCE(SUM(size),0) FROM images WHERE deleted_at IS NULL')->fetchColumn(),
             ];
             $this->app->json(['totals' => $totals, 'settings' => (new MediaPolicy($this->app))->settings()]);
         }
@@ -65,6 +70,9 @@ final class ManagementModule
         if ($path === '/api/manage/users' && $method === 'GET') {
             $this->users();
         }
+        if (preg_match('#^/api/manage/users/([a-f0-9]{20})/quota$#D', $path, $matches) && $method === 'PATCH') {
+            $this->updateUserQuota($matches[1]);
+        }
         if (preg_match('#^/api/manage/users/([a-f0-9]{20})$#D', $path, $matches) && $method === 'PATCH') {
             $this->updateUser($matches[1]);
         }
@@ -82,7 +90,32 @@ final class ManagementModule
         if ($path === '/api/manage/storage') {
             AuthSession::browser($this->app);
             if ($method !== 'GET') throw new HttpError(405, '存储状态仅支持 GET 请求');
-            $this->app->json(['storage' => (new AdminSettings($this->app))->storageStatus()]);
+            $this->app->json([
+                'storage' => (new AdminSettings($this->app))->storageStatus(),
+                'analytics' => (new StorageGovernance($this->app))->adminAnalytics(),
+            ]);
+        }
+        if ($path === '/api/manage/storage/near-duplicates') {
+            AuthSession::browser($this->app);
+            if ($method !== 'GET') throw new HttpError(405, '视觉相似检测仅支持 GET 请求');
+            $thresholdRaw = $_GET['threshold'] ?? '8';
+            if (!is_string($thresholdRaw) || !preg_match('/^(?:0|[1-9][0-9]*)$/D', $thresholdRaw) || (int) $thresholdRaw > 24) {
+                throw new HttpError(422, '相似度阈值需为 0–24 的整数');
+            }
+            $threshold = (int) $thresholdRaw;
+            $groups = (new StorageGovernance($this->app))->nearDuplicateGroups(null, $threshold, 50);
+            $this->app->json([
+                'threshold' => $threshold,
+                'groups' => $groups,
+            ]);
+        }
+        if ($path === '/api/manage/storage/dedupe') {
+            if ($method !== 'POST') throw new HttpError(405, '重复文件清理需要 POST 请求');
+            $this->dedupeStorage();
+        }
+        if ($path === '/api/manage/audit') {
+            if ($method !== 'GET') throw new HttpError(405, '审计日志仅支持 GET 请求');
+            $this->app->json(AuditLog::query($this->app, $_GET));
         }
         if ($path === '/api/manage/maintenance') {
             AuthSession::browser($this->app);
@@ -114,6 +147,7 @@ final class ManagementModule
                 if ($query->rowCount() !== 1) {
                     throw new HttpError(404, '未找到该页面');
                 }
+                AuditLog::record($this->app, 'page.delete', 'page', $id);
                 $this->app->json(['ok' => true]);
             }
             throw new HttpError(405, '此页面接口不支持该方法');
@@ -136,6 +170,7 @@ final class ManagementModule
                 if ($query->rowCount() !== 1) {
                     throw new HttpError(404, '未找到该封禁记录');
                 }
+                AuditLog::record($this->app, 'ip_ban.delete', 'ip_ban', $ip);
                 $this->app->json(['ok' => true]);
             }
             throw new HttpError(405, '此封禁接口不支持该方法');
@@ -150,7 +185,7 @@ final class ManagementModule
         if (!is_string($status) || !in_array($status, ['all', 'approved', 'pending', 'rejected'], true)) {
             throw new HttpError(422, '审核状态无效');
         }
-        $where = ['1=1'];
+        $where = ['i.deleted_at IS NULL'];
         $params = [];
         if ($status !== 'all') {
             $where[] = 'i.moderation_status = ?';
@@ -191,9 +226,38 @@ final class ManagementModule
         $query = $this->app->db->prepare('SELECT COUNT(*) FROM users' . $where);
         $query->execute($params);
         $total = (int) $query->fetchColumn();
-        $query = $this->app->db->prepare('SELECT id,username,email,display_name,role,status,created_at FROM users' . $where . ' ORDER BY created_at DESC,id DESC LIMIT 24 OFFSET ' . (($page - 1) * 24));
+        $query = $this->app->db->prepare('SELECT id,username,email,display_name,role,status,quota_bytes,created_at FROM users' . $where . ' ORDER BY created_at DESC,id DESC LIMIT 24 OFFSET ' . (($page - 1) * 24));
         $query->execute($params);
-        $this->app->json(['items' => $query->fetchAll(), 'page' => $page, 'pages' => max(1, (int) ceil($total / 24)), 'total' => $total]);
+        $items = $query->fetchAll(PDO::FETCH_ASSOC);
+        $defaultQuota = StorageQuota::defaultQuotaBytes($this->app);
+        $usageByUser = [];
+        if ($items !== []) {
+            $userIds = array_column($items, 'id');
+            $marks = implode(',', array_fill(0, count($userIds), '?'));
+            $usageStmt = $this->app->db->prepare(
+                'SELECT user_id, COALESCE(SUM(size),0) AS used_bytes,'
+                . ' COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN size ELSE 0 END),0) AS active_bytes,'
+                . ' COALESCE(SUM(CASE WHEN deleted_at IS NOT NULL THEN size ELSE 0 END),0) AS trash_bytes'
+                . " FROM images WHERE user_id IN ($marks) GROUP BY user_id"
+            );
+            $usageStmt->execute($userIds);
+            foreach ($usageStmt->fetchAll(PDO::FETCH_ASSOC) as $uRow) {
+                $usageByUser[$uRow['user_id']] = $uRow;
+            }
+        }
+        foreach ($items as &$item) {
+            $uStats = $usageByUser[$item['id']] ?? [];
+            $userQuota = $item['quota_bytes'] === null ? null : max(0, (int) $item['quota_bytes']);
+            $resolved = StorageQuota::resolveLimit($userQuota, $defaultQuota);
+            $item['quota_bytes'] = $userQuota;
+            $item['used_bytes'] = (int) ($uStats['used_bytes'] ?? 0);
+            $item['active_bytes'] = (int) ($uStats['active_bytes'] ?? 0);
+            $item['trash_bytes'] = (int) ($uStats['trash_bytes'] ?? 0);
+            $item['effective_quota_bytes'] = $resolved['limit_bytes'];
+            $item['quota_source'] = $resolved['source'];
+        }
+        unset($item);
+        $this->app->json(['items' => $items, 'page' => $page, 'pages' => max(1, (int) ceil($total / 24)), 'total' => $total, 'default_quota_bytes' => $defaultQuota]);
     }
 
     private function moderate(): never
@@ -214,13 +278,17 @@ final class ManagementModule
         $marks = implode(',', array_fill(0, count($ids), '?'));
         $this->app->db->beginTransaction();
         try {
-            $query = $this->app->db->prepare('SELECT COUNT(*) FROM images WHERE id IN (' . $marks . ')');
+            $query = $this->app->db->prepare('SELECT COUNT(*) FROM images WHERE id IN (' . $marks . ') AND deleted_at IS NULL');
             $query->execute($ids);
             if ((int) $query->fetchColumn() !== count($ids)) {
                 throw new HttpError(404, '图片已删除或不存在，请刷新列表');
             }
-            $query = $this->app->db->prepare('UPDATE images SET moderation_status=?,updated_at=? WHERE id IN (' . $marks . ')');
+            $query = $this->app->db->prepare('UPDATE images SET moderation_status=?,updated_at=? WHERE id IN (' . $marks . ') AND deleted_at IS NULL');
             $query->execute([$action === 'approve' ? 'approved' : 'rejected', $this->app->now(), ...$ids]);
+            AuditLog::record($this->app, $action === 'approve' ? 'moderation.approve' : 'moderation.reject', 'image', count($ids) === 1 ? $ids[0] : '', [
+                'ids' => $ids,
+                'count' => count($ids),
+            ]);
             $this->app->db->commit();
         } catch (\Throwable $error) {
             if ($this->app->db->inTransaction()) {
@@ -228,6 +296,15 @@ final class ManagementModule
             }
             throw $error;
         }
+        Webhooks::dispatch($this->app, 'image.moderated', [
+            'action' => $action,
+            'status' => $action === 'approve' ? 'approved' : 'rejected',
+            'image_id' => count($ids) === 1 ? $ids[0] : '',
+            'image_ids' => $ids,
+            'count' => count($ids),
+            'actor_id' => $this->app->user['id'] ?? null,
+            'actor_username' => $this->app->user['username'] ?? '',
+        ]);
         $this->app->json(['count' => count($ids)]);
     }
 
@@ -265,6 +342,16 @@ final class ManagementModule
             }
             $query = $this->app->db->prepare('UPDATE users SET role=?,status=?,session_version=session_version+CASE WHEN role<>? OR status<>? THEN 1 ELSE 0 END WHERE id=?');
             $query->execute([$role, $status, $role, $status, $id]);
+            $auditAction = $status !== $user['status']
+                ? ($status === 'disabled' ? 'user.disable' : 'user.enable')
+                : ($role !== $user['role'] ? 'user.role_change' : 'user.update');
+            AuditLog::record($this->app, $auditAction, 'user', $id, [
+                'username' => $user['username'],
+                'previous_role' => $user['role'],
+                'role' => $role,
+                'previous_status' => $user['status'],
+                'status' => $status,
+            ]);
             $this->app->db->exec('COMMIT');
         } catch (\Throwable $error) {
             $this->app->db->exec('ROLLBACK');
@@ -317,7 +404,75 @@ final class ManagementModule
         }
         $query = $this->app->db->prepare('SELECT * FROM pages WHERE id=?');
         $query->execute([$id]);
+        AuditLog::record($this->app, $existing === null ? 'page.create' : 'page.update', 'page', $id, ['slug' => $slug, 'status' => $status]);
         $this->app->json(['page' => PageContent::view($query->fetch())], $existing === null ? 201 : 200);
+    }
+
+    private function updateUserQuota(string $id): never
+    {
+        $this->app->authorizeMutation();
+        $input = $this->app->input();
+        if (!array_key_exists('quota_bytes', $input) || array_diff(array_keys($input), ['quota_bytes']) !== []) {
+            throw new HttpError(422, '仅支持修改 quota_bytes 配额字段');
+        }
+        $quota = $input['quota_bytes'];
+        if ($quota !== null && (!is_int($quota) || $quota < 0 || $quota > StorageQuota::MAX_QUOTA_BYTES)) {
+            throw new HttpError(422, '配额需为 null（继承站点默认）或有效非负字节数');
+        }
+        $this->app->db->beginTransaction();
+        try {
+            $query = $this->app->db->prepare('SELECT id,username,email,display_name,role,status,quota_bytes,created_at FROM users WHERE id=?');
+            $query->execute([$id]);
+            $user = $query->fetch(PDO::FETCH_ASSOC);
+            if (!$user) {
+                throw new HttpError(404, '未找到该用户');
+            }
+            $prevQuota = $user['quota_bytes'] === null ? null : (int) $user['quota_bytes'];
+            $update = $this->app->db->prepare('UPDATE users SET quota_bytes = ? WHERE id = ?');
+            $update->execute([$quota, $id]);
+            AuditLog::record($this->app, 'user.quota_update', 'user', $id, [
+                'username' => $user['username'],
+                'previous_quota_bytes' => $prevQuota,
+                'quota_bytes' => $quota,
+            ]);
+            $this->app->db->commit();
+        } catch (\Throwable $error) {
+            if ($this->app->db->inTransaction()) {
+                $this->app->db->rollBack();
+            }
+            throw $error;
+        }
+        $user['quota_bytes'] = $quota;
+        $usage = StorageQuota::userUsage($this->app, $id);
+        $user['used_bytes'] = $usage['used_bytes'];
+        $user['active_bytes'] = $usage['active_bytes'];
+        $user['trash_bytes'] = $usage['trash_bytes'];
+        $user['effective_quota_bytes'] = $usage['limit_bytes'];
+        $user['quota_source'] = $usage['source'];
+        $this->app->json(['user' => $user, 'quota' => $usage]);
+    }
+
+    private function dedupeStorage(): never
+    {
+        $this->app->authorizeMutation();
+        $input = $this->app->input();
+        if (array_diff(array_keys($input), ['sha256', 'user_id', 'keep_id']) !== []) {
+            throw new HttpError(422, '重复文件合并参数无效');
+        }
+        $sha256 = $input['sha256'] ?? null;
+        if (!is_string($sha256) || !preg_match('/^[a-f0-9]{64}$/iD', $sha256)) {
+            throw new HttpError(422, '文件指纹（sha256）格式无效');
+        }
+        $targetUserId = $input['user_id'] ?? $this->app->user['id'];
+        if (!is_string($targetUserId) || !preg_match('/^[a-f0-9]{20}$/D', $targetUserId)) {
+            throw new HttpError(422, '用户标识无效');
+        }
+        $keepId = $input['keep_id'] ?? null;
+        if ($keepId !== null && (!is_string($keepId) || !preg_match('/^[a-f0-9]{20}$/D', $keepId))) {
+            throw new HttpError(422, '保留图片标识无效');
+        }
+        $result = (new StorageGovernance($this->app))->dedupeGroup($targetUserId, strtolower($sha256), $keepId);
+        $this->app->json(['dedupe' => $result]);
     }
 
     private function saveIpBan(): never
@@ -355,6 +510,7 @@ final class ManagementModule
         }
         $query = $this->app->db->prepare('INSERT INTO ip_bans(ip,reason,expires_at,created_at) VALUES (?,?,?,?) ON CONFLICT(ip) DO UPDATE SET reason=excluded.reason,expires_at=excluded.expires_at');
         $query->execute([$ip, $reason, $expires, $this->app->now()]);
+        AuditLog::record($this->app, 'ip_ban.create', 'ip_ban', $ip, ['reason' => $reason, 'expires_at' => $expires]);
         $this->app->json(['ip_ban' => ['ip' => $ip, 'reason' => $reason, 'expires_at' => $expires]], 201);
     }
 

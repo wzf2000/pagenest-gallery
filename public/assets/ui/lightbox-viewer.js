@@ -2,6 +2,8 @@
 
 import { COPY_FORMAT_OPTIONS, copyFormatMeta, formatMediaCode } from './preferences.js';
 import { renderMetadataLinks } from '../metadata-ui.js';
+import { isEditableRasterImage, openImageEditor } from './image-editor.js';
+import { openConfirmModal } from './settings-shell.js';
 
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 4;
@@ -21,6 +23,9 @@ function viewerIcon(name) {
     download: ['M12 3v12', 'm7 10 5 5 5-5', 'M4 19h16'],
     prev: ['m15 18-6-6 6-6'],
     next: ['m9 18 6-6-6-6'],
+    sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z'],
+    star: ['m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2Z'],
+    play: ['M6 4l14 8-14 8V4Z'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({
@@ -90,6 +95,7 @@ export function createLightboxViewer({
   applyLanguage,
   currentLanguage,
   isEditingTarget,
+  invalidateViewCache = () => {},
   onRestoreScroll = null,
 }) {
   let inspectorCollapsed = false;
@@ -345,9 +351,11 @@ export function createLightboxViewer({
     let fitHeight = Math.max(120, Number(image.height) || 240);
     let isPanoramaActive = false;
     let suppressClickUntil = 0;
+    let originalSwapRequested = false;
     const activePointers = new Map();
     let panSession = null;
     let swipeSession = null;
+    let pinchSession = null;
 
     const cleanups = [];
     const listen = (target, name, handler, opts) => {
@@ -372,6 +380,36 @@ export function createLightboxViewer({
       };
     };
 
+    const maybeUpgradeOriginal = () => {
+      if (videoMedia || isPanoramaActive || originalSwapRequested || !image.url) return;
+      if (viewer.classList.contains('sensitive-covered')) return;
+      const needsOriginal = zoom > 1.5 || (photo.naturalWidth > 0 && fitWidth * zoom > photo.naturalWidth * 1.05);
+      if (!needsOriginal) return;
+      let currentHref = '';
+      let targetHref = '';
+      try {
+        currentHref = new URL(photo.currentSrc || photo.src, location.href).href;
+        targetHref = new URL(image.url, location.href).href;
+      } catch {
+        return;
+      }
+      if (currentHref === targetHref) {
+        originalSwapRequested = true;
+        photo.dataset.fullresLoaded = '1';
+        return;
+      }
+      originalSwapRequested = true;
+      photo.dataset.fullresRequested = '1';
+      const loader = new Image();
+      loader.decoding = 'async';
+      loader.onload = () => {
+        if (version !== state.routeVersion || !photo.isConnected || videoMedia || isPanoramaActive) return;
+        photo.src = image.url;
+        photo.dataset.fullresLoaded = '1';
+      };
+      loader.src = image.url;
+    };
+
     const applyTransform = () => {
       if (videoMedia || isPanoramaActive) {
         photo.style.transform = '';
@@ -390,6 +428,7 @@ export function createLightboxViewer({
       stage.classList.toggle('zoomed', isZoomed);
       stage.classList.toggle('is-fit', !isZoomed && !viewer.classList.contains('sensitive-covered'));
       label.textContent = `${Math.max(1, Math.round((fitWidth * zoom) / Math.max(1, image.width) * 100))}%`;
+      maybeUpgradeOriginal();
     };
 
     const applyLayout = () => {
@@ -446,6 +485,11 @@ export function createLightboxViewer({
       stage.scrollTo(0, 0);
       applyLayout();
     };
+    const toggleZoom = () => {
+      if (!canInteractPhoto()) return;
+      if (zoom <= 1.01) setZoom(2);
+      else resetZoom();
+    };
 
     if (!videoMedia) {
       listen(stage, 'wheel', (event) => {
@@ -470,7 +514,20 @@ export function createLightboxViewer({
         if (!canInteractPhoto() || event.button !== 0) return;
         if (event.target instanceof Element && event.target.closest('button, a, .preview-error, .panorama-actions')) return;
         activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
-        if (activePointers.size > 1) {
+        if (activePointers.size === 2) {
+          const pts = [...activePointers.values()];
+          const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          pinchSession = {
+            startDist: Math.max(10, dist),
+            startZoom: zoom,
+          };
+          panSession = null;
+          swipeSession = null;
+          photo.style.transform = '';
+          stage.classList.remove('is-dragging', 'is-swiping');
+          return;
+        }
+        if (activePointers.size > 2) {
           panSession = null;
           swipeSession = null;
           stage.classList.remove('is-dragging', 'is-swiping');
@@ -499,6 +556,19 @@ export function createLightboxViewer({
       });
 
       listen(stage, 'pointermove', (event) => {
+        if (activePointers.has(event.pointerId)) {
+          activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
+        }
+        if (pinchSession && activePointers.size === 2) {
+          event.preventDefault();
+          const pts = [...activePointers.values()];
+          const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          const midX = (pts[0].x + pts[1].x) / 2;
+          const midY = (pts[0].y + pts[1].y) / 2;
+          setZoom(pinchSession.startZoom * (Math.max(10, dist) / pinchSession.startDist), midX, midY);
+          suppressClickUntil = performance.now() + 180;
+          return;
+        }
         if (panSession && event.pointerId === panSession.id) {
           const dx = event.clientX - panSession.startX;
           const dy = event.clientY - panSession.startY;
@@ -539,6 +609,7 @@ export function createLightboxViewer({
 
       const finishPointer = (event) => {
         activePointers.delete(event.pointerId);
+        if (activePointers.size < 2) pinchSession = null;
         if (panSession && event.pointerId === panSession.id) {
           const wasDragged = panSession.dragged;
           panSession = null;
@@ -605,6 +676,7 @@ export function createLightboxViewer({
       zoomIn,
       zoomOut,
       resetZoom,
+      toggleZoom,
       apply: applyLayout,
       setPanoramaActive: (active) => {
         isPanoramaActive = Boolean(active);
@@ -664,6 +736,76 @@ export function createLightboxViewer({
     inspectorBtn.setAttribute('aria-label', `${t(inspectorCollapsed ? '展开信息栏' : '收起信息栏')} (i)`);
     inspectorBtn.title = `${t(inspectorCollapsed ? '展开信息栏' : '收起信息栏')} (i)`;
     activeInspectorToggle = inspectorBtn;
+
+    if (image.owned && state.user && state.features.accounts !== false) {
+      const favBtn = makeButton('', `ghost small viewer-favorite-btn${image.is_favorite ? ' is-favorite' : ''}`, async () => {
+        if (favBtn.disabled) return;
+        favBtn.disabled = true;
+        const curFav = Boolean(state.currentImage?.is_favorite);
+        try {
+          const res = await api(`/api/images/${encodeURIComponent(image.id)}/favorite`, {
+            method: 'POST',
+            body: { favorite: !curFav },
+          });
+          const nextFav = Boolean(res?.favorite);
+          const updated = res?.image || { ...state.currentImage, is_favorite: nextFav };
+          state.currentImage = updated;
+          favBtn.classList.toggle('is-favorite', nextFav);
+          favBtn.setAttribute('aria-pressed', String(nextFav));
+          favBtn.title = `${t(nextFav ? '取消收藏' : '收藏')} (s)`;
+          favBtn.setAttribute('aria-label', `${t(nextFav ? '取消收藏' : '收藏')} (s)`);
+          state.galleryItems = state.galleryItems.map((item) => (item.id === updated.id ? { ...item, is_favorite: nextFav } : item));
+          if (state.listingViewer) {
+            state.listingViewer.dirty = true;
+            state.listingViewer.items = state.listingViewer.items.map((item) => (item.id === updated.id ? { ...item, is_favorite: nextFav } : item));
+          }
+          for (const card of $$(`.image-card[data-id="${updated.id}"]`)) {
+            if (card.galleryImage) card.galleryImage = { ...card.galleryImage, is_favorite: nextFav };
+            const cardFav = $('.card-fav-btn', card);
+            if (cardFav) {
+              cardFav.classList.toggle('is-favorite', nextFav);
+              cardFav.setAttribute('aria-pressed', String(nextFav));
+              cardFav.setAttribute('aria-label', t(nextFav ? '取消收藏' : '收藏'));
+            }
+          }
+          invalidateViewCache();
+          notify(t(nextFav ? '已加入收藏' : '已取消收藏'));
+        } catch (error) {
+          notify(error?.message || t('操作失败，请稍后重试。'), 'error');
+        } finally {
+          if (favBtn.isConnected) favBtn.disabled = false;
+        }
+      });
+      favBtn.id = 'viewer-favorite-btn';
+      favBtn.append(viewerIcon('star'));
+      const isFav = Boolean(image.is_favorite);
+      favBtn.setAttribute('aria-pressed', String(isFav));
+      favBtn.setAttribute('aria-label', `${t(isFav ? '取消收藏' : '收藏')} (s)`);
+      favBtn.title = `${t(isFav ? '取消收藏' : '收藏')} (s)`;
+      actions.append(favBtn);
+    }
+
+    const launchSlideshow = async () => {
+      const current = state.currentImage;
+      if (!current) return;
+      const pool = Array.isArray(state.galleryItems) && state.galleryItems.some((item) => item.id === current.id)
+        ? state.galleryItems
+        : [current];
+      const startIndex = Math.max(0, pool.findIndex((item) => item.id === current.id));
+      try {
+        const { openSlideshow } = await import('./slideshow.js');
+        openSlideshow({ t, el, notify, dateText }, { items: pool, startIndex, title: state.album?.title || current.title || '' });
+      } catch (error) {
+        notify(error?.message || t('无法启动幻灯片放映'), 'error');
+      }
+    };
+    const slideBtn = makeButton('', 'ghost small viewer-slideshow-btn', launchSlideshow);
+    slideBtn.id = 'viewer-slideshow-btn';
+    slideBtn.append(viewerIcon('play'));
+    slideBtn.setAttribute('aria-label', `${t('幻灯片放映')} (p)`);
+    slideBtn.title = `${t('幻灯片放映')} (p)`;
+    actions.append(slideBtn);
+
     actions.append(inspectorBtn);
 
     const fullscreen = makeButton('', 'ghost small viewer-fullscreen', async () => {
@@ -1103,10 +1245,12 @@ export function createLightboxViewer({
       $('#image-next', navigation).disabled = Boolean(state.viewerNavigationBusy) || (index < 0 || index >= state.galleryItems.length - 1) && !(position && position.page < context.pages);
       if (context) context.notify = () => { if (version === state.routeVersion && page.isConnected) updateNeighbors(); };
       thumbs.replaceChildren();
-      if (!activeImage.album_id) { thumbs.hidden = true; return; }
-      const albumItems = state.galleryItems.filter((item) => item.album_id === activeImage.album_id);
-      const firstThumb = Math.max(0, Math.min(albumItems.length - 24, albumItems.findIndex((item) => item.id === activeImage.id) - 11));
-      for (const item of albumItems.slice(firstThumb, firstThumb + 24)) {
+      const stripItems = state.galleryItems;
+      if (stripItems.length <= 1) { thumbs.hidden = true; return; }
+      thumbs.setAttribute('aria-label', activeImage.album_id ? t('相册图片') : t('缩略图胶片条'));
+      const activeIdx = Math.max(0, stripItems.findIndex((item) => item.id === activeImage.id));
+      const firstThumb = Math.max(0, Math.min(stripItems.length - 24, activeIdx - 11));
+      for (const item of stripItems.slice(firstThumb, firstThumb + 24)) {
         const link = routeLink('', imageViewerPath(item), item.id === activeImage.id ? 'active' : '');
         const thumb = el('img');
         thumb.src = item.thumb_url;
@@ -1180,10 +1324,148 @@ export function createLightboxViewer({
         notify(error.message, 'error');
       }
     }));
+    const openShareDlg = async () => {
+      try {
+        const { openShareManagerDialog } = await import('./shares-ui.js');
+        await openShareManagerDialog(
+          { state, t, el, api, notify, copyText, makeButton },
+          { targetType: 'image', targetId: activeImage.id, title: activeImage.title || activeImage.filename }
+        );
+      } catch (error) {
+        notify(error.message, 'error');
+      }
+    };
+    if (activeImage.owned && state.features.share_links && state.features.accounts) {
+      const shareMgrBtn = makeButton(t('管理分享链接'), 'secondary small', openShareDlg);
+      shareMgrBtn.id = 'viewer-share-links';
+      actions.append(shareMgrBtn);
+    }
     if (image.owned && state.features.uploads) {
       actions.prepend(makeButton(t('编辑'), 'secondary small', () => renderImageEdit(activeImage)), makeButton(t('删除'), 'danger small', () => deleteImage(activeImage)));
     } else if (!image.user_id && state.features.uploads) {
       actions.prepend(makeButton(t('删除'), 'danger small', () => deleteImage(activeImage)));
+    }
+    if (state.features.uploads && state.user && (image.owned || state.user.role === 'admin') && isEditableRasterImage(image)) {
+      const editCopyBtn = makeButton(t('编辑副本'), 'secondary small', async () => {
+        editCopyBtn.disabled = true;
+        try {
+          const edited = await openImageEditor({
+            source: activeImage.url,
+            fallbackUrl: activeImage.medium_url || activeImage.thumb_url || '',
+            filename: activeImage.filename || 'image.png',
+            mime: activeImage.mime || 'image/png',
+            mode: 'copy',
+            title: t('编辑副本'),
+            confirmLabel: t('保存为新副本'),
+            t,
+            el,
+          });
+          if (!edited || !edited.file) return;
+          const fd = new FormData();
+          fd.append('files[]', edited.file);
+          const suffix = ` (${t('已编辑').replace(/^\(|\)$/g, '')})`;
+          const rawTitle = String(activeImage.title || activeImage.filename || 'image').trim();
+          const maxBase = Math.max(1, 200 - [...suffix].length);
+          const nextTitle = `${[...rawTitle].slice(0, maxBase).join('')}${suffix}`;
+          fd.append('title', nextTitle);
+          fd.append('visibility', activeImage.visibility || 'private');
+          fd.append('deduplicate', 'false');
+          if (activeImage.description) fd.append('description', activeImage.description);
+          if (activeImage.owned && activeImage.album_id && state.features.albums) {
+            fd.append('album_id', activeImage.album_id);
+          }
+          if (state.features.tags && Array.isArray(activeImage.tags)) {
+            for (const tag of activeImage.tags) {
+              if (tag?.name) fd.append('tags[]', tag.name);
+            }
+          }
+          if (state.features.categories && activeImage.category?.id) {
+            fd.append('category_id', activeImage.category.id);
+          }
+          const res = await fetch('/api/images', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'X-CSRF-Token': state.csrf, Accept: 'application/json' },
+            body: fd,
+          });
+          const payload = await res.json().catch(() => ({}));
+          if (!res.ok || !payload?.items?.[0]) {
+            throw new Error(payload?.error?.message || `${t('上传失败')} (${res.status})`);
+          }
+          const created = payload.items[0];
+          invalidateViewCache();
+          if (state.listingViewer) state.listingViewer.dirty = true;
+          notify(t('已保存为新副本'));
+          await navigate(imageViewerPath(created));
+        } catch (error) {
+          notify(error.message || t('无法保存新副本'), 'error');
+        } finally {
+          if (editCopyBtn.isConnected) editCopyBtn.disabled = false;
+        }
+      });
+      editCopyBtn.id = 'viewer-edit-copy';
+      actions.append(editCopyBtn);
+    }
+    if (videoMedia && state.features.video_uploads && state.user && (image.owned || state.user.role === 'admin')) {
+      const posterBtn = makeButton(t('将当前画面设为封面帧'), 'secondary small', async () => {
+        if (posterBtn.disabled) return;
+        const posterAt = Number.isFinite(photo.currentTime) ? Math.max(0, Number(photo.currentTime)) : 0;
+        posterBtn.disabled = true;
+        const origLabel = posterBtn.textContent;
+        posterBtn.textContent = t('正在提取封面帧…');
+        try {
+          const result = await api(`/api/images/${encodeURIComponent(activeImage.id)}/video-poster`, {
+            method: 'POST',
+            body: { poster_at: posterAt },
+          });
+          const updated = result?.image;
+          if (!updated) throw new Error('Invalid response');
+          const bustUrl = (raw) => {
+            if (!raw) return raw;
+            if (/[?&]v=/.test(raw)) return raw;
+            return `${raw}${raw.includes('?') ? '&' : '?'}v=${Date.now()}`;
+          };
+          updated.thumb_url = bustUrl(updated.thumb_url);
+          updated.medium_url = bustUrl(updated.medium_url);
+          activeImage = updated;
+          state.currentImage = updated;
+          photo.poster = updated.medium_url || updated.thumb_url;
+          state.galleryItems = state.galleryItems.map((item) => (item.id === updated.id ? { ...item, thumb_url: updated.thumb_url, medium_url: updated.medium_url } : item));
+          if (state.listingViewer) {
+            state.listingViewer.dirty = true;
+            state.listingViewer.items = state.listingViewer.items.map((item) => (item.id === updated.id ? { ...item, thumb_url: updated.thumb_url, medium_url: updated.medium_url } : item));
+            if (state.listingViewer.context?.pageMap) {
+              for (const [pageNo, items] of state.listingViewer.context.pageMap) {
+                state.listingViewer.context.pageMap.set(pageNo, items.map((item) => (item.id === updated.id ? { ...item, thumb_url: updated.thumb_url, medium_url: updated.medium_url } : item)));
+              }
+            }
+          }
+          for (const card of $$(`.image-card[data-id="${updated.id}"]`)) {
+            if (card.galleryImage) {
+              card.galleryImage = { ...card.galleryImage, thumb_url: updated.thumb_url, medium_url: updated.medium_url };
+            }
+            const cardImg = $('img', card);
+            if (cardImg) cardImg.src = updated.thumb_url;
+          }
+          for (const thumbLink of $$('.viewer-thumbnails a', page)) {
+            if (thumbLink.getAttribute('href')?.includes(`/image/${updated.id}`)) {
+              const tImg = $('img', thumbLink);
+              if (tImg) tImg.src = updated.thumb_url;
+            }
+          }
+          invalidateViewCache();
+          notify(t('视频封面帧已更新'));
+        } catch (error) {
+          notify(error.message || t('无法更新视频封面'), 'error');
+        } finally {
+          if (posterBtn.isConnected) {
+            posterBtn.disabled = false;
+            posterBtn.textContent = origLabel;
+          }
+        }
+      });
+      posterBtn.id = 'viewer-video-poster-btn';
+      actions.append(posterBtn);
     }
     let coverBtn = null;
     if (image.owned && state.features.albums) {
@@ -1301,6 +1583,156 @@ export function createLightboxViewer({
       });
       about.append(capture, el('p', 'muted form-hint', '按需读取此图片的拍摄信息，不会批量下载整个图库。'));
     }
+    const canStripExif = Boolean(
+      state.features.uploads
+      && state.user
+      && !videoMedia
+      && (activeImage.owned || state.user.role === 'admin')
+      && ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp', 'image/avif'].includes(activeImage.mime)
+      && (Object.keys(activeImage.exif || {}).length > 0 || Boolean(activeImage.has_location)),
+    );
+    if (canStripExif) {
+      const stripBtn = makeButton(t('清除隐私 EXIF / GPS'), 'danger small', () => {
+        openConfirmModal({ el, t }, {
+          title: t('清除隐私 EXIF / GPS'),
+          message: t('将安全移除原图中的 EXIF、GPS 位置、IPTC、XMP 与注释等隐私元数据，并生成新的存储文件指纹。'),
+          notice: t('此操作不可撤销；不会影响其他共享同一原始文件的图片副本。'),
+          confirmLabel: t('确认清除'),
+          danger: true,
+          onConfirm: async () => {
+            const result = await api(`/api/images/${encodeURIComponent(activeImage.id)}/strip-exif`, {
+              method: 'POST',
+              body: {},
+            });
+            const updated = result?.image;
+            if (updated) {
+              activeImage = updated;
+              state.currentImage = updated;
+              state.galleryItems = state.galleryItems.map((it) => (it.id === updated.id ? { ...it, ...updated } : it));
+              if (state.listingViewer) {
+                state.listingViewer.dirty = true;
+                state.listingViewer.items = state.listingViewer.items.map((it) => (it.id === updated.id ? { ...it, ...updated } : it));
+              }
+            }
+            invalidateViewCache();
+            notify(t('已清除原图 EXIF / GPS 隐私信息'));
+            if (version === state.routeVersion) {
+              await renderImagePage(activeImage.id, version, target);
+            }
+          },
+        });
+      });
+      stripBtn.id = 'viewer-strip-exif-btn';
+      const stripWrap = el('div', 'viewer-privacy-actions');
+      stripWrap.append(stripBtn);
+      about.append(stripWrap);
+    }
+
+    const aiCard = el('section', 'inspector-ai-card');
+    aiCard.id = 'viewer-ai-card';
+    const syncAiCard = (item) => {
+      const caption = typeof item.ai_caption === 'string' ? item.ai_caption.trim() : '';
+      const ocrText = typeof item.ocr_text === 'string' ? item.ocr_text.trim() : '';
+      const canAnalyze = Boolean(
+        state.features.ai_tagging
+        && state.user
+        && (item.owned || state.user.role === 'admin')
+        && !isVideoMedia(item)
+      );
+      const jobState = item.ai_job?.state || '';
+      if (!caption && !ocrText && !canAnalyze) {
+        aiCard.replaceChildren();
+        aiCard.hidden = true;
+        return;
+      }
+      aiCard.hidden = false;
+
+      const head = el('div', 'inspector-ai-head');
+      const titleWrap = el('div', 'inspector-ai-title');
+      titleWrap.append(viewerIcon('sparkles'), el('h3', 'inspector-section-title', t('AI 描述 / 识别文字')));
+      head.append(titleWrap);
+
+      const statusBadge = el('span', 'pg-badge');
+      statusBadge.id = 'viewer-ai-status';
+      if (jobState === 'pending') {
+        statusBadge.className = 'pg-badge is-warn';
+        statusBadge.textContent = t('排队分析中');
+      } else if (jobState === 'processing') {
+        statusBadge.className = 'pg-badge is-accent';
+        statusBadge.textContent = t('正在分析');
+      } else if (jobState === 'failed') {
+        statusBadge.className = 'pg-badge is-danger';
+        statusBadge.textContent = t('分析失败');
+      } else if (caption || ocrText || jobState === 'done') {
+        statusBadge.className = 'pg-badge is-ok';
+        statusBadge.textContent = t('已完成');
+      } else {
+        statusBadge.hidden = true;
+      }
+      head.append(statusBadge);
+
+      const nodes = [head];
+      if (caption) {
+        const capBlock = el('div', 'inspector-ai-block');
+        const capText = el('p', 'inspector-ai-caption', caption);
+        capText.id = 'viewer-ai-caption';
+        capBlock.append(el('div', 'inspector-ai-label', t('AI 画面描述')), capText);
+        nodes.push(capBlock);
+      }
+      if (ocrText) {
+        const ocrBlock = el('div', 'inspector-ai-block');
+        const ocrHead = el('div', 'inspector-ai-label-row');
+        ocrHead.append(
+          el('span', 'inspector-ai-label', t('识别文字 (OCR)')),
+          makeButton(t('复制文字'), 'ghost small', () => copyText(ocrText))
+        );
+        const ocrPre = el('pre', 'inspector-ai-ocr', ocrText);
+        ocrPre.id = 'viewer-ai-ocr';
+        ocrBlock.append(ocrHead, ocrPre);
+        nodes.push(ocrBlock);
+      }
+      if (canAnalyze) {
+        const actionRow = el('div', 'inspector-ai-actions');
+        const btnLabel = (caption || ocrText) ? t('重新 AI 分析 / 提取文字') : t('AI 分析 / 提取文字');
+        const analyzeBtn = makeButton(btnLabel, 'secondary small', async () => {
+          analyzeBtn.disabled = true;
+          try {
+            const res = await api(`/api/images/${encodeURIComponent(item.id)}/ai-analyze`, { method: 'POST', body: {} });
+            if (!aiCard.isConnected || version !== state.routeVersion) return;
+            const nextJob = res?.job || { state: 'pending' };
+            item.ai_job = nextJob;
+            activeImage.ai_job = nextJob;
+            syncAiCard(activeImage);
+            notify(res?.already_queued ? t('该图片已在 AI 分析队列中') : t('已加入 AI 分析队列，等待后台 Worker 处理'));
+          } catch (error) {
+            if (aiCard.isConnected && version === state.routeVersion) {
+              notify(error.message || t('无法提交 AI 分析任务'), 'error');
+            }
+          } finally {
+            if (analyzeBtn.isConnected) {
+              analyzeBtn.disabled = (activeImage.ai_job?.state === 'pending' || activeImage.ai_job?.state === 'processing');
+            }
+          }
+        });
+        analyzeBtn.id = 'viewer-ai-analyze';
+        analyzeBtn.disabled = jobState === 'pending' || jobState === 'processing';
+        actionRow.append(analyzeBtn);
+        nodes.push(actionRow);
+      }
+      aiCard.replaceChildren(...nodes);
+    };
+    syncAiCard(activeImage);
+    about.append(aiCard);
+
+    const colorCard = buildColorInspector(photo, viewer, videoMedia, version);
+    if (colorCard) {
+      about.append(colorCard.node);
+    }
+
+    const similarStrip = buildSimilarStrip(image, videoMedia, version);
+    if (similarStrip) {
+      about.append(similarStrip);
+    }
 
     const embed = el('section', 'viewer-tab-panel');
     embed.dataset.panel = 'embed';
@@ -1335,6 +1767,11 @@ export function createLightboxViewer({
     link.readOnly = true;
     link.value = image.url_viewer;
     share.append(el('label', '', '页面链接'), link, makeButton('复制页面链接', 'secondary small', () => copyText(image.url_viewer)));
+    if (activeImage.owned && state.features.share_links && state.features.accounts) {
+      const panelShareBtn = makeButton(t('管理独立分享链接'), 'primary small', openShareDlg);
+      panelShareBtn.id = 'viewer-tab-share-links';
+      share.append(panelShareBtn);
+    }
     const oembedBlock = el('div', 'viewer-oembed-block');
     const syncOembedBlock = (item) => {
       oembedBlock.replaceChildren();
@@ -1367,6 +1804,7 @@ export function createLightboxViewer({
       if (visibilityDd) visibilityDd.textContent = privacyName[effectivePrivacy(updated)];
       if (coverBtn) coverBtn.hidden = !updated.album_id;
       syncOembedBlock(updated);
+      syncAiCard(updated);
       updateNeighbors();
       syncQuickCopyUI();
     };
@@ -1423,12 +1861,207 @@ export function createLightboxViewer({
     const prevCleanup = stageCtrl.destroy;
     state.viewerCleanup = () => {
       prevCleanup();
+      colorCard?.destroy?.();
       if (activePageEl === page) activePageEl = null;
       if (activeZoomApi === stageCtrl) activeZoomApi = null;
     };
 
     view.replaceChildren(page);
     prefetchViewerBoundary(image, version);
+  }
+
+  function buildColorInspector(photo, viewer, videoMedia, version) {
+    if (videoMedia) return null;
+    const card = el('details', 'inspector-color-card');
+    card.id = 'viewer-color-inspector';
+    card.open = true;
+    const summary = el('summary', 'inspector-color-summary', t('色彩分布与主色'));
+    const body = el('div', 'inspector-color-body');
+    const histWrap = el('div', 'inspector-histogram-wrap');
+    histWrap.id = 'viewer-rgb-histogram';
+    const swatchesWrap = el('div', 'inspector-color-swatches');
+    swatchesWrap.id = 'viewer-color-swatches';
+    body.append(histWrap, swatchesWrap);
+    card.append(summary, body);
+    card.hidden = true;
+
+    let sampled = false;
+    const toHex = (r, g, b) => '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('').toUpperCase();
+
+    const buildChannelPath = (bins, maxVal) => {
+      const n = bins.length;
+      if (!maxVal) return '';
+      const step = 256 / (n - 1);
+      let d = 'M0,62 ';
+      for (let i = 0; i < n; i++) {
+        const x = (i * step).toFixed(1);
+        const y = (62 - (bins[i] / maxVal) * 56).toFixed(1);
+        d += `L${x},${y} `;
+      }
+      d += 'L256,62 Z';
+      return d;
+    };
+
+    const sample = () => {
+      if (sampled || version !== state.routeVersion || !card.isConnected) return;
+      if (!photo.complete || photo.naturalWidth <= 0 || viewer.classList.contains('image-failed')) return;
+      sampled = true;
+      try {
+        const size = 64;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx2d = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx2d) { card.hidden = true; return; }
+        ctx2d.drawImage(photo, 0, 0, size, size);
+        const data = ctx2d.getImageData(0, 0, size, size).data;
+
+        const rBins = new Uint32Array(32);
+        const gBins = new Uint32Array(32);
+        const bBins = new Uint32Array(32);
+        const buckets = new Map();
+        let opaqueCount = 0;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a < 128) continue;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          opaqueCount++;
+          rBins[r >> 3]++;
+          gBins[g >> 3]++;
+          bBins[b >> 3]++;
+          const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+          let entry = buckets.get(key);
+          if (!entry) { entry = { count: 0, r: 0, g: 0, b: 0 }; buckets.set(key, entry); }
+          entry.count++;
+          entry.r += r;
+          entry.g += g;
+          entry.b += b;
+        }
+        if (!opaqueCount) { card.hidden = true; return; }
+
+        let maxBin = 1;
+        for (let i = 0; i < 32; i++) {
+          if (rBins[i] > maxBin) maxBin = rBins[i];
+          if (gBins[i] > maxBin) maxBin = gBins[i];
+          if (bBins[i] > maxBin) maxBin = bBins[i];
+        }
+
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('viewBox', '0 0 256 64');
+        svg.setAttribute('class', 'inspector-histogram-svg');
+        svg.setAttribute('aria-hidden', 'true');
+        for (const [bins, color] of [[rBins, '#D95B4E'], [gBins, '#4A9E6D'], [bBins, '#4B7EC2']]) {
+          const p = document.createElementNS(svgNS, 'path');
+          p.setAttribute('d', buildChannelPath(bins, maxBin));
+          p.setAttribute('fill', color);
+          p.setAttribute('fill-opacity', '0.32');
+          p.setAttribute('stroke', color);
+          p.setAttribute('stroke-width', '1');
+          svg.append(p);
+        }
+        histWrap.replaceChildren(svg);
+
+        const ranked = [...buckets.values()].sort((a, b) => b.count - a.count).map((e) => ({
+          r: e.r / e.count, g: e.g / e.count, b: e.b / e.count, count: e.count,
+        }));
+        const chosen = [];
+        for (const cand of ranked) {
+          if (chosen.length >= 5) break;
+          const tooClose = chosen.some((c) => Math.hypot(c.r - cand.r, c.g - cand.g, c.b - cand.b) < 36);
+          if (!tooClose) chosen.push(cand);
+        }
+        for (const cand of ranked) {
+          if (chosen.length >= 5) break;
+          if (!chosen.includes(cand)) chosen.push(cand);
+        }
+
+        const frag = document.createDocumentFragment();
+        for (const c of chosen) {
+          const hex = toHex(c.r, c.g, c.b);
+          const btn = el('button', 'inspector-swatch-btn');
+          btn.type = 'button';
+          btn.dataset.hex = hex;
+          btn.title = `${t('按此颜色搜索')} ${hex}`;
+          btn.setAttribute('aria-label', `${t('按此颜色搜索')} ${hex}`);
+          const chip = el('span', 'inspector-swatch-chip');
+          chip.style.backgroundColor = hex;
+          const codeSpan = el('span', 'inspector-swatch-hex pg-mono', hex);
+          btn.append(chip, codeSpan);
+          btn.addEventListener('click', () => {
+            const targetUrl = '/search/images?q=' + encodeURIComponent('color:' + hex.toLowerCase());
+            if (state.listingViewer) closeListingViewer({ skipHistory: true });
+            navigate(targetUrl);
+          });
+          frag.append(btn);
+        }
+        swatchesWrap.replaceChildren(frag);
+        card.hidden = false;
+      } catch {
+        card.hidden = true;
+      }
+    };
+
+    const onLoad = () => sample();
+    if (photo.complete && photo.naturalWidth > 0) {
+      requestAnimationFrame(sample);
+    } else {
+      photo.addEventListener('load', onLoad, { once: true });
+    }
+    return {
+      node: card,
+      destroy: () => photo.removeEventListener('load', onLoad),
+    };
+  }
+
+  function buildSimilarStrip(image, videoMedia, version) {
+    if (videoMedia) return null;
+    const section = el('section', 'inspector-similar-strip');
+    section.id = 'viewer-similar-strip';
+    const heading = el('h3', 'inspector-section-title', t('相似图片'));
+    const body = el('div', 'inspector-similar-body');
+    body.append(el('span', 'muted form-hint', t('正在查找相似图片…')));
+    section.append(heading, body);
+
+    if (image.has_dhash === false) {
+      body.replaceChildren(el('span', 'muted form-hint', t('暂无相似图片')));
+      return section;
+    }
+
+    const req = api(`/api/images/${encodeURIComponent(image.id)}/similar?threshold=10&limit=12`, {
+      signal: state.routeController?.signal,
+    });
+    req.then((res) => {
+      if (!section.isConnected || version !== state.routeVersion) return;
+      const items = Array.isArray(res?.items) ? res.items : [];
+      if (!items.length) {
+        body.replaceChildren(el('span', 'muted form-hint', t('暂无视觉相似图片')));
+        return;
+      }
+      const grid = el('div', 'inspector-similar-grid');
+      for (const item of items) {
+        const link = routeLink('', imageViewerPath(item), 'inspector-similar-tile');
+        link.title = `${item.title || item.filename || item.id} · ${item.similarity ?? ''}%`;
+        const img = el('img');
+        img.src = item.thumb_url;
+        img.alt = item.title || item.filename || '';
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        if (item.sensitive_blurred) img.classList.add('sensitive-thumbnail');
+        const badge = el('span', 'inspector-similar-score pg-tabular', `${Math.round(Number(item.similarity || 0))}%`);
+        link.append(img, badge);
+        grid.append(link);
+      }
+      body.replaceChildren(grid);
+    }).catch((error) => {
+      if (!section.isConnected || error?.name === 'AbortError' || version !== state.routeVersion) return;
+      body.replaceChildren(el('span', 'muted form-hint', t('暂无视觉相似图片')));
+    });
+
+    return section;
   }
 
   function handleKeyDown(event) {
@@ -1465,6 +2098,59 @@ export function createLightboxViewer({
     if (lower === 'c' && !event.shiftKey) {
       event.preventDefault();
       triggerQuickCopy();
+      return true;
+    }
+    if (lower === 's' && !event.shiftKey) {
+      const favBtn = $('#viewer-favorite-btn', activePageEl);
+      if (favBtn && !favBtn.disabled) {
+        event.preventDefault();
+        favBtn.click();
+        return true;
+      }
+      return false;
+    }
+    if (lower === 'p' && !event.shiftKey) {
+      const slideBtn = $('#viewer-slideshow-btn', activePageEl);
+      if (slideBtn) {
+        event.preventDefault();
+        slideBtn.click();
+        return true;
+      }
+      return false;
+    }
+    if (lower === 'f' && !event.shiftKey) {
+      event.preventDefault();
+      const targetEl = state.listingViewer?.dialog || activePageEl;
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      } else if (typeof targetEl?.requestFullscreen === 'function') {
+        targetEl.requestFullscreen().catch(() => notify(t('此浏览器暂不支持全屏，请使用查看原图。')));
+      }
+      return true;
+    }
+    if (lower === 'd' && !event.shiftKey) {
+      const dl = $('.inspector-download-btn', activePageEl);
+      if (dl?.href) {
+        event.preventDefault();
+        dl.click();
+        return true;
+      }
+      return false;
+    }
+    if (event.key === ' ' && !event.shiftKey) {
+      if (event.target instanceof HTMLButtonElement || event.target instanceof HTMLAnchorElement) return false;
+      if (isVideoMedia(state.currentImage)) {
+        const video = $('video.video-media', activePageEl);
+        if (video) {
+          event.preventDefault();
+          if (video.paused) video.play().catch(() => {});
+          else video.pause();
+          return true;
+        }
+        return false;
+      }
+      event.preventDefault();
+      activeZoomApi?.toggleZoom?.();
       return true;
     }
     if (event.key === '+' || event.key === '=') {

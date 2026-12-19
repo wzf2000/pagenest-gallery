@@ -14,7 +14,7 @@
 [![Release](https://img.shields.io/github/v/release/wzf2000/pagenest-gallery?color=355848)](https://github.com/wzf2000/pagenest-gallery/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-355848.svg)](LICENSE)
 [![PHP 8.2+](https://img.shields.io/badge/PHP-8.2%2B-777BB4?logo=php&logoColor=white)](src/bootstrap.php)
-[![SQLite WAL](https://img.shields.io/badge/SQLite-WAL%20Schema%207-003B57?logo=sqlite&logoColor=white)](schema)
+[![SQLite WAL](https://img.shields.io/badge/SQLite-WAL%20Schema%2010-003B57?logo=sqlite&logoColor=white)](schema)
 [![Zero Build](https://img.shields.io/badge/依赖-零%20Composer%20%2F%20零前端构建-355848)](README_zh-CN.md)
 
 [English](README.md) · **简体中文** · [接口契约](docs/API-CONTRACT.md) · [集成配置](docs/INTEGRATIONS.md) · [部署指南](docs/DEPLOYMENT.md) · [更新记录](CHANGELOG.md)
@@ -25,37 +25,42 @@
 
 ## 为什么选择 PageNest Gallery？
 
-- **零构建依赖**：纯 PHP 8.2 后端 + 模块化原生 ESM 前端（`public/assets/styles/*` 与 `public/assets/ui/*`），无需 Composer 或 Webpack/Vite；部署时通过 `bin/build-assets.php` 生成内容哈希静态资源版本与清单。
-- **编辑级 UX v2 工作台**：暖纸松林浅色 / 岩板松深色无闪烁主题切换、自适应双模式骨架（可折叠 `200px` 工作台侧栏 + 访客自动零侧栏 Showcase 展陈）、零 CLS 等高拼图流、卡片一键悬浮复制、`⌘K` 命令面板、双栏 `340px` Split Inspector 灯箱、全屏拖拽/全局粘贴上传，以及双栏分组设置与管理后台。
-- **默认私有与严格 ACL**：`public/` 为唯一 Web 根目录，SQLite 数据库、会话、加密密钥与凭据均隔离在 `public/` 之外；每次媒体访问先校验图片与父相册权限，再签发短时方法绑定签名 URL（默认 60 秒）或由应用受控代理。
-- **工程化发布运维**：内置 GitHub Actions 全量 CI、带 `SHA256SUMS.txt` 的 Release 打包工作流、可移植 Playwright 端到端套件（`tests/ux-v2-browser.mjs`），支持 `releases/<版本>` + `current` 软链原子切流、硬链保留历史静态版本与一键回滚。
+- **零构建依赖**：纯 PHP 8.2 后端 + 模块化原生 ESM 前端（`public/assets/styles/*` 与 `public/assets/ui/*`）+ 零第三方依赖 Node.js 22 伴侣 CLI 与 **9 工具 MCP Server**（`integrations/mcp-cli/`），部署时通过 `bin/build-assets.php` 生成内容哈希静态资源版本与清单。
+- **编辑级 v3.x 工作台（Waves A–G）**：暖纸松林浅色 / 岩板松深色主题切换与 **5 套精选品牌主色 + 自定义 hex WCAG 对比度守护**（`/manage/display`）、自适应双模式骨架、零 CLS 等高拼图流、时间轴（`/timeline`）、**沉浸式幻灯片放映**、**双图拉帘对比**、**隔离博客嵌入小部件**（`/embed/*`）、**默认关闭的离线矢量足迹地图**（`/map`）、**EXIF 清除器**、**摄影器材统计**（`/settings/stats`）、**公开 Atom 1.0 RSS 订阅源**（`/feed.xml`、`/user/:username/feed.xml`）、**6 格式批量链接导出弹窗**、基于 **SQLite FTS5 + 纯 PHP GD 色彩/dHash 视觉索引** 的 `⌘K` 全局检索、收藏夹、动态智能相册、相册手动拖拽排序、原生 Canvas 图像编辑器、视频封面帧提取，以及双栏 `340px` Split Inspector 灯箱。
+- **默认私有与严格 ACL**：`public/` 为唯一 Web 根目录，SQLite 数据库（`schema 10`）、会话、加密密钥与凭据均隔离在 `public/` 之外；GPS 解析（`users.store_location`）默认关闭且坐标永不离开本人私密接口；`frame-ancestors *` 仅限 `200 OK` `/embed/*` 响应；公开 Atom 订阅源在私密站点自动隐藏并严格过滤私密/仅链接/敏感/密码相册/已删除内容。每次媒体访问、ZIP 流式打包、FTS5/智能相册检索与可撤销独立分享链均先校验图片与父相册权限，再签发短时签名 URL（默认 60 秒，支持 **S3 SigV4 与 OSS V4**）或附带 `ETag`/`304` 受控代理。
+- **无锁定运维与迁移体系**：内置 `bin/migrate.php`（支持 `schema 7/8/9 → 10` 可验证备份迁移）、`bin/storage-migrate.php`（可断点续传跨存储配置迁移）、`bin/export-archive.php` & `bin/import-archive.php`（Takeout 全量无锁定导出/导入）、异步加密 Webhook、可选默认关闭 AI 识图/OCR（`ai_tagging => false`），支持原子切流、一键回滚与 12 组可移植 Playwright 浏览器回归套件。
 
 ---
 
 ## 核心特性
 
-### 1. 画廊浏览、灯箱与多方式上传
+### 1. 画廊浏览、视觉检索、创作工具与开发者集成
 | 能力 | 说明 |
 | :--- | :--- |
-| **零 CLS 拼图流与一键复制** | 动态规划等高拼图流（Justified Grid）与 `1:1` 方形网格一键切换、卡片 **1-Click Hover Copy**（`Markdown` / `URL` / `HTML` / `BBCode`）、跨标签偏好同步、24 项分页，以及支持实时搜索与快捷指令的 **`⌘K` / `Ctrl+K` 命令面板**。 |
-| **双栏灯箱与 360° 全景** | 恒暗媒体舞台原生 `<dialog>` 灯箱，支持缩放平移、快捷键（`←`/`→`/`Esc`/`c`/`i`/`+`/`-`/`0`）、移动端左滑切图、可折叠 `340px` **Split Inspector**（移动端底部抽屉）、关闭返回 **0 次额外列表请求**、Top-Layer 置顶 Toast 及 360° 全景查看器。 |
-| **零摩擦多入口上传** | 全屏拖拽上传浮层、全局 `Cmd/Ctrl+V` 剪贴板粘贴上传（输入框内防误触）、记忆目标相册/可见范围/EXIF 默认项、上传完成 **批量复制操作条**，完整保留断点分片上传（`/api/uploads`）、SSRF 防护 URL 拉取、嵌入插件与 `/api/1/upload` + ShareX 导出。 |
-| **媒体处理与隐私** | JPEG/PNG/WebP 安全 EXIF 白名单读取与无损剥离、本人范围可选去重、敏感内容模糊/隐藏偏好、定时到期清理，以及受限 `ffmpeg`/`ffprobe` 视频首帧提取。 |
+| **拼图流、时间轴、FTS5 与视觉检索** | 动态规划等高拼图流与 `1:1` 方形网格切换、时间轴（`/timeline`）、**SQLite FTS5 Trigram 全文检索**（支持 `color:` / `favorite:` / `camera:` / `mime:` / `panorama:` / `album:` 操作符）、**纯 PHP GD 64 位 dHash 与 5 色主色盘**（`/api/images/:id/similar` 相似图与近似重复发现）、1-Click Hover Copy 与 `⌘K` 命令面板。 |
+| **专业双栏灯箱、360° 与 AI/OCR** | 恒暗原生 `<dialog>` 舞台、放大自动切原图、双指缩放、全局胶片条、实时 Canvas RGB 直方图与主色板、可折叠 `340px` Split Inspector、AI 描述/OCR 卡片、**自定义视频封面帧**（`POST /api/images/:id/video-poster`）及 360° 全景查看器。 |
+| **Canvas 编辑器、文件夹相册与 PWA** | 零依赖原生 Canvas 图像编辑器（裁剪比例、旋转/翻转、马赛克打码、遮挡框/箭头高亮、撤销/重做，支持上传前与灯箱「编辑副本」）、WebP 派生图（`.th.webp`/`.md.webp`）、客户端压缩、HEIC 支持、**递归文件夹拖拽 → 自动创建嵌套相册**、**PWA + Web Share Target** 与 `/api/1/upload`。 |
+| **写作工具配置、CLI 与 9 工具 MCP** | `/api-v1` 一键生成 **PicGo / PicList、Typora、Obsidian、uPic、Raycast、ShareX** 配置；提供 **零第三方依赖 Node.js 22 CLI 与 9 工具 STDIO MCP Server**（`integrations/mcp-cli/`）。 |
+| **收藏、智能相册与手动排序** | 私人收藏夹（`POST /api/images/:id/favorite`、`favorite:1`）、动态鉴权 **智能相册**（`/smart-albums`）与持久化 **相册手动拖拽排序**（`PATCH /api/albums/:id/order`、`default_sort='manual'`）。 |
+| **幻灯片、拉帘对比、嵌入与主题** | 全屏 **幻灯片放映**（`p` 键、慢推与随机播放）、双图 **拉帘/并排对比**（`#compare-dialog`）、安全隔离 **博客嵌入小部件**（`/embed/album/:id`、`/embed/s/:token` 与 `<iframe>` 生成器）以及 **品牌主色定制**（`/manage/display`、`GET /api/theme.css`）。 |
+| **私密足迹地图、EXIF 清除与器材统计** | 默认关闭的按需 TIFF GPS 解析（`users.store_location=0`）、零外部瓦片 **离线 SVG 足迹地图**（`/map`）、无损 **EXIF/GPS 清除器**（`POST /api/images/:id/strip-exif` 与批量操作）以及 **摄影器材统计**（`/settings/stats` 内联 SVG 图表）。 |
+| **公开 Atom 订阅与批量链接导出器** | 隐私隔离 **Atom 1.0 RSS 订阅源**（`GET /feed.xml`、`GET /user/:username/feed.xml`、`rss_feeds => true`、`ETag`/`304`、自动发现 `<link>`）与 **6 格式批量链接导出弹窗**（`#bulk-links-dialog`：URL、Markdown、HTML、BBCode、JSON、RFC 4180 CSV，支持 4 种变体与文件下载）。 |
 
-### 2. 账号体系、相册权限与站点治理
+### 2. 生命周期治理、外链分享与站点管理
 | 能力 | 说明 |
 | :--- | :--- |
-| **编辑级门禁与分享展陈** | 重构 `380px` 编辑级登录/注册/找回门禁（支持自定义 `auth_background`），私站下 `unlisted` 相册只读分享（`PrivateSiteShare`）自动切换零侧栏 Showcase 展陈模式，支持多种首页模式。 |
-| **嵌套与受保护相册** | 支持公开、仅链接、私密与密码保护相册、多层子相册、带容错比例框体的自定义封面、批量整理及实体标签。 |
-| **认证与双因素安全** | Argon2id 密码哈希、可选邮箱确认与加密邮件队列（SMTP / Brevo）、GitHub OAuth 登录、TOTP 双因素认证与恢复码、个人 Bearer API 密钥。 |
-| **双栏设置与审核治理** | 双栏分组个人设置与站点管理后台（含未保存吸底保存/还原条）、支持键盘快捷键（`j`/`k`/`x`/`a`/`r`）的人工审核队列、CIDR/限流策略、可选 Turnstile/hCaptcha/reCAPTCHA v3、Markdown 自定义页面、水印与访问同意屏。 |
+| **回收站与流式 ZIP 导出** | 软删除 **回收站**（`/trash`，默认保留 30 天，支持还原、彻底清理与 `bin/media-expiry.php` 自动过期 purge）、逐项鉴权 **流式 ZIP 导出**（`POST /api/export/zip` 与访客 `POST /api/s/:token/zip`）及批量标签/分类/敏感/AI 操作。 |
+| **可撤销多链分享（`/s/:token`）** | 单图与相册多条独立分享链接：标签、密码、有效期、`allow_download=0` 原图拦截加固、相册 ZIP 下载、访问计数、一键撤销/恢复及零侧栏访客展陈视图。 |
+| **存储配额、去重与审计日志** | 单用户与全站默认配额、`/settings/storage` 与 `/manage/storage` 分析、本人自助去重（`POST /api/account/storage/dedupe`）与管理员合并、近似重复检测及 `audit_logs` 审计日志（`/manage/audit`）。 |
+| **认证、Scoped API Token 与 2FA** | Argon2id、加密邮件队列、GitHub OAuth、TOTP 2FA 与恢复码、细粒度权限范围（`upload` / `read` / `manage`）、相册限定与有效期令牌。 |
+| **异步 Webhook、可选 AI/OCR 与风控** | `/manage/webhooks` + `bin/webhook-deliver.php`（飞书、Telegram、Discord、HMAC-SHA256）；**默认关闭** AI 识图/OCR（`bin/ai-worker.php`）；审核队列、CIDR/限流、人机验证、自定义页面、水印与同意屏。 |
 
-### 3. 私有对象存储与分发
+### 3. 私有对象存储、断点迁移与 Takeout 便携性
 | 能力 | 说明 |
 | :--- | :--- |
-| **本地、S3 兼容与阿里云 OSS** | 绑定位置指纹的存储 profile、持久化删除重试队列，对象存储直连禁用代理。 |
-| **ACL 鉴权签名跳转** | Bucket 始终保持私有；`/media/:id/:variant` 经权限校验后签发短时 `GET`/`HEAD` 跳转链接（支持 `inline` 预览与 `attachment` 安全文件名下载），支持 `APP_MEDIA_ORIGINS` 绑定自定义读取域名。 |
-| **响应式 WebP 预览** | 列表按实际渲染宽度与 DPR 自动请求 `320 / 480 / 768 / 1024` WebP Q85 预览图，原图字节与下载 SHA-256 始终保持不变。 |
+| **本地、S3/R2/MinIO 与阿里云 OSS** | 绑定位置指纹的存储 profile、持久化删除重试队列，对象存储直连禁用代理。 |
+| **ACL 鉴权签名跳转与 `ETag`** | Bucket 始终私有；`/media/:id/:variant` 鉴权后签发短时 `GET`/`HEAD` 跳转（同时支持 **S3 SigV4** 与 **OSS V4**）或附带 `ETag`/`304 Not Modified` 受控代理。 |
+| **可断点迁移与无锁定 Takeout** | `bin/storage-migrate.php` 支持在任意两个独立存储 profile 间断点续传迁移（SHA-256 校验、提交后再入队 `storage_cleanup`）；`bin/export-archive.php` 与 `bin/import-archive.php` 支持无锁定 JSON 清单 + 校验原图导出与幂等导入（`pagenest-takeout-v1`）。 |
 
 ---
 
@@ -63,7 +68,7 @@
 
 - **PHP 8.2+**，需启用扩展：`pdo_sqlite`、`gd`、`fileinfo`、`mbstring`、`curl`、`openssl`
 - **Python 3.10+**（运维辅助 CLI 与集成测试套件）
-- **Node.js 20+**（ESM 语法检查与可选 Playwright 浏览器回归测试）
+- **Node.js 22+**（ESM 语法检查、零依赖伴侣 CLI/MCP Server 与可选 Playwright 浏览器回归测试）
 - **可选**：`/usr/bin/ffmpeg` 与 `/usr/bin/ffprobe`（用于视频上传与首帧提取）
 
 ---
@@ -108,8 +113,11 @@ APP_VAR_DIR="$PWD/var" php bin/admin.php promote <username>
 # 完整无头回归套件（与 GitHub Actions CI 完全一致）
 ./scripts/run-ci-tests.sh --full
 
-# 可移植 Playwright 端到端套件（覆盖 UX v2 全部 5 大界面、1440/1024/390 视口与浅/深色主题）
+# 12 组可移植 Playwright 端到端套件（v2 基线 + v3 Phases 1–5 + Waves A–G）
 node tests/ux-v2-browser.mjs
+node tests/ux-v35-browser.mjs
+node tests/ux-v36-browser.mjs
+node tests/ux-v37-browser.mjs
 ```
 
 ---
@@ -123,7 +131,7 @@ node tests/ux-v2-browser.mjs
 ./scripts/sync-staging.sh --full
 
 # 2. 发布已校验的 GitHub Release 版本
-./scripts/deploy.sh --from-release v2.0.0 --confirm-production
+./scripts/deploy.sh --from-release v3.0.0 --confirm-production
 
 # 3. 一键回滚至上一个代码版本（不覆盖生产 SQLite 数据库）
 ./scripts/deploy.sh --rollback --confirm-production

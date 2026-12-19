@@ -4,7 +4,7 @@ WordPress site asset protocol v1 is defined in [SITE-ASSETS-CONTRACT.md](SITE-AS
 
 Current version: 0.5.0. Existing routes remain compatible; new response fields are additive.
 
-Standalone PHP 8.2 implementation in namespace `Gallery` using SQLite (`schema 7`). Public document root is `public/`; database and original/derived media live outside `public/` under `APP_VAR_DIR` (default `var/`).
+Standalone PHP 8.2 implementation in namespace `Gallery` using SQLite (`schema 10`). Public document root is `public/`; database and original/derived media live outside `public/` under `APP_VAR_DIR` (default `var/`).
 
 `src/bootstrap.php` autoloads `Gallery\\*` from `src/`. `App` owns PDO `$db`, array `$config`, array `$features`, nullable array `$user`, bool `$apiAuthenticated`. Modules implement constructor `(App $app)` and `handle(string $method, string $path): bool`. A handled response terminates using `$app->json(array $body, int $status=200): never`. Return false for unmatched route. Throw `HttpError($status, $message)` for client errors.
 
@@ -200,3 +200,139 @@ Published pages include `format` and server-owned `rendered_html`. Raw HTML inpu
 Public `site.presentation` carries safe routes/language metadata; `site.display` carries safe rendered banners, Cookie choice and public analytics options. Fixed official CAPTCHA providers may add only required CSP sources when configured. Analytics only extends validated `connect-src`, never executes third-party scripts, defaults off and waits for explicit signed consent. The age-consent gate uses451 for protected APIs/media and does not supersede401/private ACL. Necessary auth/recovery/configuration repair endpoints remain reachable.
 
 This contract does not cover arbitrary raw HTML/CommonMark, full EXIF writeback, full-site translation/SEO, or live third-party CAPTCHA/analytics service testing.
+
+## Version 3.0.0 (Schema 8) additions
+
+All `v3.0.0` routes and database columns (`schema/008-v3/*.sql`, `PRAGMA user_version = 8`) preserve full backward compatibility with v1/v2 endpoints, storage fingerprints, and ACL invariants.
+
+### Feature Flags (`config/features.php` / `APP_FEATURES`)
+
+| Flag | Default | Scope |
+| --- | --- | --- |
+| `trash` | `true` | Soft-delete Recycle Bin (`/api/trash*`, `/trash`), configurable `trash_retention_days` (`1..3650`, default `30`) |
+| `zip_export` | `true` | ACL-checked streaming ZIP archive export (`POST /api/export/zip`) |
+| `timeline` | `true` | Chronological Timeline API & view (`GET /api/timeline`, `/timeline`) |
+| `share_links` | `true` | Revocable multi-link sharing (`/api/shares*`, `/s/:token*`) |
+| `webhooks` | `true` | Admin async Webhook registry, delivery logs, and `bin/webhook-deliver.php` |
+| `ai_tagging` | `false` | Optional async OpenAI-compatible AI Vision & screenshot OCR pipeline (`/api/manage/ai*`, `/api/images/:id/ai-analyze`, `bin/ai-worker.php`) |
+| `heic_server_transcode` | `false` | Optional bounded server-side HEIC/HEIF transcode (`heif-convert` / `magick`) |
+
+### Phase 1 — Recycle Bin, Quotas, Duplicate Governance & Audit Log
+
+| Route | Contract |
+| --- | --- |
+| `DELETE /api/images/:id`, `POST /api/images/bulk` (`action:"delete"`) | Moves owned items to Recycle Bin (`deleted_at`, `deleted_by`, `purge_after`) when `trash` enabled unless `?permanent=1` or `permanent:true`. Soft-deleted rows are excluded from public discovery, `/media/:id/:variant`, search, timeline, ZIP exports, and share links. |
+| `GET /api/trash` | Authenticated browser/API user (`?q=&page=1&scope=mine|all`; `scope=all` requires `admin`). Returns `{items,page,pages,total,total_bytes,retention_days,scope}` with private `thumb_url` (`/api/trash/:id/thumb`). |
+| `POST /api/trash/restore` | `{ids:[1..100]}` -> restores trashed items, clears missing album refs if deleted, re-syncs `images_fts`, records `image.restore` audit log. |
+| `DELETE /api/trash/:id`, `DELETE /api/trash` | Permanently deletes trashed item(s), queues unreferenced objects in `storage_cleanup`, records `image.purge` / `trash.empty`. |
+| `GET/HEAD /api/trash/:id/thumb` | Owner or admin read of trashed thumbnail only; never uses public `/media/`. |
+| `GET /api/account/storage` | Personal quota, active/trash byte counts, `by_album`, `by_type`, `by_month`, `largest_files`, and `duplicate_groups`. |
+| `GET /api/manage/storage` | Admin browser -> `{storage, analytics}` (totals, top users, duplicate groups, storage profile reference counts; no credentials/paths). |
+| `POST /api/manage/storage/dedupe` | Admin browser + CSRF + `{sha256, user_id?, keep_id?}` -> safely merges duplicate rows for one owner, reassigns covers/tags/aliases/share links, queues physical deletion only if unreferenced. |
+| `PATCH /api/manage/users/:id/quota` | Admin browser + CSRF + `{quota_bytes: null | >=0}` -> updates per-user storage cap and writes `user.quota_update` audit event. |
+| `GET /api/manage/audit` | Admin browser -> `{items,actions,page,per_page,pages,total}` supporting `?action=&actor=&q=&page=&per_page=`. |
+
+### Phase 2 — FTS5 Search, Timeline & Streaming ZIP Export
+
+- `GET /api/search`: `type=images` queries `images_fts` (`tokenize='trigram'`) across `title`, `description`, `filename`, `tags_text`, `ai_caption`, and `ocr_text` (with indexed SQL `LIKE` fallback for 1–2 char queries), plus extended operators `camera:`, `mime:`, `panorama:`, and `album:`.
+- `GET /api/timeline`: `?scope=public|mine&media=all|image|video|panorama&month=YYYY-MM&page=1&per_page=24` -> `{items,months,page,per_page,pages,total,scope,media,month}` ordered by `COALESCE(captured_at, created_at) DESC, id DESC`.
+- `POST /api/export/zip`: `{album_id}` or `{image_ids:[...]}` (mutually exclusive) -> streams `application/zip` with `Content-Disposition: attachment`, enforcing `zip_export_max_files` / `zip_export_max_bytes` and per-item ACL checks.
+
+### Phase 3 — Revocable Share Links, Scoped API Tokens & Webhooks
+
+| Route | Contract |
+| --- | --- |
+| `GET/POST /api/shares` | Owner lists (`?target_type=&target_id=`) or creates share links `{target_type:"image"\|"album",target_id,label?,password?,allow_download?,expires_at?\|expires_in?}` -> `{share}` 201 (`token` unique random URL capability). |
+| `PATCH/DELETE /api/shares/:id` | Owner updates `label`, `allow_download`, `password`/`clear_password`, `expires_at`/`expires_in`, `revoked:bool`, or permanently deletes share link. |
+| `GET /api/s/:token` | Visitor read (`X-Robots-Tag: noindex, nofollow`, `Referrer-Policy: no-referrer`); locked shares return `{locked:true,items:[],target:null}` with zero target/owner leaks. |
+| `POST /api/s/:token/unlock` | Browser + CSRF + `{password}` unlocks share token in session (also aliased at `/api/shares/:token/unlock`). |
+| `GET/HEAD /s/:token/media/:id/:variant` | Token-scoped media stream; rejects `?download=1` with `403` when `allow_download=0`; confines access strictly to target image or album images. |
+| `GET/POST /api/keys` | Extended with `scopes` subset of `["upload","read","manage"]`, optional `album_id` pinning, `expires_days`/`expires_at`, and `last_used_at` / `last_used_ip`. `App::enforceApiScope()` enforces scopes on Bearer requests. |
+| `GET/POST /api/manage/webhooks`, `PATCH/DELETE /api/manage/webhooks/:id` | Admin browser + CSRF; `provider` in `custom|feishu|telegram|discord`; `url` and `secret` encrypted via `Gallery\Secrets` (never returned in plaintext, only `url_masked` + `has_secret`); strict SSRF validation. |
+| `POST /api/manage/webhooks/:id/test`, `GET /api/manage/webhooks/deliveries` | Enqueues `webhook.test` delivery (`201`) or inspects paginated delivery outbox (`?state=&webhook_id=&event=`). |
+
+### Phase 4 — Capabilities, PWA & Companion CLI/MCP
+
+- `GET /api/features` and `GET /api/session` include `media_capabilities` (`webp`, `avif`, `heic_server_transcode`, etc.) used to gate client compression options.
+- `GET/HEAD /manifest.webmanifest` and `GET/HEAD /sw.js` served at webroot via `AssetDelivery::serveRootAsset()`; Service Worker caches `/assets/releases/*` immutable files only (never `/api/*` or `/media/*`) and forwards Web Share Target POST payloads cleanly into `/upload?shared=1`.
+- Companion zero-dependency Node.js 22 CLI (`integrations/mcp-cli/pagenest-cli.mjs`) and STDIO MCP Server (`integrations/mcp-cli/pagenest-mcp.mjs`) expose `upload_image`, `search_images`, `list_albums`, and `create_share_link` over existing scoped Bearer APIs.
+
+### Phase 5 — Optional Async AI Vision & Screenshot OCR (`ai_tagging`)
+
+All `/api/manage/ai*` routes and `/api/images/:id/ai-analyze` return `403` when `ai_tagging` is `false` (default).
+
+| Route | Contract |
+| --- | --- |
+| `GET /api/manage/ai` | Admin browser -> `{config:{endpoint_url,model,has_api_key,auto_on_upload,allow_loopback,tasks,timeout_seconds,configured}, stats:{pending,processing,done,failed,total,unanalyzed_images}, recent_jobs, available_tasks}`. Never returns plaintext API key. |
+| `PATCH /api/manage/ai` | Admin browser + CSRF -> updates `endpoint_url`, `model`, encrypted `api_key` / `clear_api_key`, `auto_on_upload`, `allow_loopback`, `tasks` (subset of `["caption","tags","ocr"]`), `timeout_seconds` (`2..120`). Enforces SSRF policy (permanently blocks `169.254.169.254`, link-local, RFC1918, non-HTTP(S); permits `127.0.0.1` / `::1` / `localhost` only when `allow_loopback:true`). |
+| `POST /api/manage/ai/backfill` | Admin browser + CSRF + `{limit?: 1..500, tasks?}` -> enqueues active unanalyzed image rows into `ai_jobs` without duplicating `pending`/`processing`/`done` items. |
+| `GET /api/manage/ai/jobs` | Admin browser (`?page=&per_page=&state=&image_id=`) -> paginated `ai_jobs` records with sanitized errors. |
+| `POST /api/images/:id/ai-analyze` | Enabled `ai_tagging` + logged-in owner or admin + CSRF + rate limit -> enqueues `ai_jobs` (`201`, or `200` with `already_queued:true` if already active). Rejects soft-deleted, expired, or non-image MIME items. |
+
+- `imageView()` adds `captured_at`, `ai_caption`, and `ocr_text` (and `GET /api/images/:id` adds `ai_job` for owner/admin when `ai_tagging` is enabled).
+
+### Schema 8 / 9 / 10 CLI Workers (`bin/`)
+
+- `bin/migrate.php [--check | --backup-only | --execute] [--var=/abs/dir]` (supports `schema 7/8/9 → 10` verified backups and transactional upgrades)
+- `bin/rebuild-search-index.php [--dry-run | --execute] [--var=/abs/dir]`
+- `bin/rebuild-derivatives.php [--dry-run | --execute] [--limit=50] [--var=/abs/dir]` (Wave A legacy PNG → WebP derivative backfill)
+- `bin/backfill-visual-index.php [--dry-run | --execute] [--limit=200] [--var=/abs/dir]` (Wave C GD dHash + 5-color palette backfill)
+- `bin/storage-migrate.php --from=PROFILE --to=PROFILE [--batch=50] [--verify-sha256] [--delete-source] [--image=ID] [--dry-run | --execute] [--var=/abs/dir]` (Wave D resumable cross-profile migration)
+- `bin/export-archive.php --out=/abs/dir [--user=USERNAME] [--include-trash] [--dry-run | --execute] [--var=/abs/dir]` (Wave D portable Takeout export)
+- `bin/import-archive.php --in=/abs/dir --user=USERNAME [--dry-run | --execute] [--var=/abs/dir]` (Wave D idempotent Takeout import)
+- `bin/webhook-deliver.php [--var=/abs/dir] [--limit=20] [--dry-run | --execute]`
+- `bin/ai-worker.php [--var=/abs/dir] [--limit=10] [--dry-run | --execute]` (returns `{ok:true,enabled:false}` when `ai_tagging` is off; processes due jobs with 5-attempt exponential backoff and immediate `SearchIndex::syncImage()` FTS5 sync)
+
+## Post-v3.0.0 Waves A–D Additions (`schema 8` → `schema 9`)
+
+### Wave A (`v3.1.0`, `schema 8`) — WebP Derivatives, S3 SigV4, `ETag`/`304`, Share Hardening & Batch Tools
+- **WebP Derivatives**: New uploads generate `.th.webp` (320px, q=82) and `.md.webp` (1280px, q=85) when GD supports WebP; existing `.png` rows stay readable and can be converted via `bin/rebuild-derivatives.php`.
+- **S3 SigV4 Presigned Redirects & `ETag`/`304`**: `ObjectClient::presignedUrl()` supports `driver === 's3'` (`AWS4-HMAC-SHA256`, `response-content-disposition`, `response-cache-control`) alongside OSS V4; `MediaModule::stream()` emits weak `ETag` and honors `If-None-Match` (`304 Not Modified`) on non-Range GETs.
+- **Share Hardening & Visitor ZIP**: `ShareLinks::resolveMediaTarget()` rejects `variant=original` with `403` for non-video images when `allow_download=0`; added `POST /api/s/:token/zip` for unlocked album shares with `allow_download=1`.
+- **Extended Bulk, Search & Self-Dedupe**: `POST /api/images/bulk` adds `add_tags`, `remove_tags`, `replace_tags`, `category`, `sensitive`, and `ai_analyze`; `GET /api/images` unifies FTS5 for `?q=` and adds `sort=captured`; added `POST /api/account/storage/dedupe` scoped strictly to the authenticated owner.
+
+### Wave B (`v3.2.0`, `schema 8`) — Canvas Editor, Video Poster Frame & Folder Albums
+- **Custom Video Poster Frame (`POST /api/images/:id/video-poster`)**: Authenticated owner/admin supplies `{poster_at: number >= 0}`; extracts the exact frame using bounded `VideoService::extractFrameAt()`, regenerates `.th.webp`/`.md.webp`, swaps paths atomically, and queues old superseded derivative keys in `storage_cleanup`.
+- **Native Canvas Image Editor & Recursive Folder Upload**: Client-side zero-dep `public/assets/ui/image-editor.js` (crop presets, rotate/flip, mosaic/redaction/annotations, Undo/Redo) and recursive directory drag-and-drop / `webkitdirectory` folder-to-nested-album upload flow.
+
+### Wave C (`v3.3.0`, `schema 9`) — Visual Intelligence (dHash & Color), Favorites, Smart Albums & Manual Order
+- **Schema 9 (`schema/009-v33/*.sql`, `Gallery\Schema9`)**: Additive columns `images.dhash`, `images.dhash_b0..b3`, `images.dominant_color`, `images.color_hue`, `images.palette_json`, `images.is_favorite`, `images.album_position`, `albums.default_sort`, and table `smart_albums`; feature flag `smart_albums => true`.
+- **Color Search & Visual Similarity**:
+  - `GET /api/search?type=images&q=color:<name|#RRGGBB>` powered by `Gallery\VisualIndex`.
+  - `GET /api/images/:id/similar?threshold=0..24&limit=1..50` (ACL-enforced LSH 4×16-bit bucket lookup).
+  - `GET /api/account/storage/near-duplicates` (owner) and `GET /api/manage/storage/near-duplicates` (admin).
+- **Favorites**: `POST /api/images/:id/favorite` (`{favorite?: bool}` toggle/set, owner only); `favorite:1`/`favorite:0` operator on `/api/search` (owner scoped) and `GET /api/images?scope=mine&favorite=1`. `is_favorite` is emitted on `imageView()` strictly to the owner.
+- **Smart Albums**: `GET/POST /api/smart-albums` and `GET/PATCH/DELETE /api/smart-albums/:id` dynamically evaluate validated `SearchQuery` + `VisibleImages::predicate()` on every read without bypassing ACLs.
+- **Manual Album Ordering**: `PATCH /api/albums/:id/order` (`{image_ids:[1..500], set_default_sort?: bool}`) persists `images.album_position`; `albums.default_sort` supports `recent | oldest | captured | title | manual`, and `GET /api/images?album=:id` honors it by default.
+
+### Wave D (`v3.4.0`, `schema 9`, Zero DDL) — Storage Migration, Portable Takeout & 9-Tool MCP Ecosystem
+- **Resumable Storage Profile Migration (`bin/storage-migrate.php`)**: Never edits profile configs in place; migrates image variants and ready `retained_media_assets` across distinct profiles (`local ↔ oss ↔ s3/r2`), verifies SHA-256 (`--verify-sha256`) and target byte sizes (plus private ACL verification on remote uploads), commits `storage_profile`/`storage_fingerprint` atomically per image inside `BEGIN IMMEDIATE`, and queues unreferenced source keys in `storage_cleanup` **only after commit** when `--delete-source` is specified.
+- **Portable Takeout Archive (`bin/export-archive.php`, `bin/import-archive.php`)**: Exports `format: "pagenest-takeout-v1"` `manifest.json` (`0600`) + SHA-256-verified originals under `<out>/media/` (`0700`/`0600`), excluding all secrets/hashes/internal storage paths. Imports idempotently into an existing target user with strict containment/symlink/SHA-256 validation, topological nested-album creation, tags/categories/smart albums, `is_favorite`/`album_position`/`ai_caption`/`ocr_text`/visual index restoration, and immediate `SearchIndex::syncImage()` FTS5 updates.
+- **Zero-Dependency Node.js 22 CLI & 9-Tool MCP Server (`integrations/mcp-cli/`)**: Exposes `upload_image`, `search_images` (documenting `color:`, `favorite:`, `camera:`, `mime:`, `panorama:`, `album:`, etc.), `get_image`, `update_image`, `delete_image`, `list_albums`, `create_album`, `create_share_link`, and `trigger_ai_analyze` (`enabled: false` structured notice when `ai_tagging` is off), plus matching CLI commands (`get`, `update`, `delete`, `albums create`, `ai analyze`).
+
+## Post-v3.0.0 Waves E–G Additions (`schema 9` → `schema 10`)
+
+### Wave E (`v3.5.0`, `schema 9`, Zero DDL) — Slideshow, Split Compare, Blog Embeds & Accent Themes
+- **Ambient Slideshow & Curtain-Split Compare**: Client-side zero-dep `public/assets/ui/slideshow.js` (`p` shortcut, crossfade, Ken Burns, shuffle, `prefers-reduced-motion`) and `public/assets/ui/compare-viewer.js` (`#compare-dialog` vertical curtain slider + side-by-side metadata diff + Recycle Bin action).
+- **Frameless Blog Embed Widgets (`embed_widgets => true`)**:
+  - `GET/HEAD /embed/album/:id` and `GET/HEAD /embed/s/:token` supporting `?theme=auto|light|dark&layout=justified|grid|strip&cols=2..6&caption=1|0&limit=1..48`.
+  - Removes `X-Frame-Options` and emits `frame-ancestors *` strictly ONLY on `200 OK` responses from `/embed/*`. All other routes and error responses retain `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
+  - Public/unlisted password-free albums and shares only; `script-src` and `style-src` stay strictly `'self'`; share modals include a 1-click `<iframe>` snippet generator.
+- **Editorial Accent Theme Customizer**: `GET/HEAD /api/theme.css?a=<6hex>` serves dynamically computed WCAG AA contrast-guarded CSS custom properties; `/manage/display` persists curated presets (`forest`, `terracotta`, `slate`, `olive`, `plum`) or custom hex in `site_settings` (`site.display`), injected FOUC-free in `App.php`.
+
+### Wave F (`v3.6.0`, `schema 10`) — Privacy-First Opt-In GPS Map, EXIF Scrubber & Photo Gear Stats
+- **Schema 10 (`schema/010-v36/10-privacy-gps.sql`, `Gallery\Schema10`)**: Additive columns `images.gps_lat REAL`, `images.gps_lng REAL`, `users.store_location INTEGER NOT NULL DEFAULT 0`, and index `images_user_gps`; feature flag `photo_map => true`.
+- **Opt-In TIFF GPS Parsing & Preferences**: `PATCH /api/account/media-preferences` accepts `store_location: bool` (defaults to `false`). Pure PHP TIFF GPS IFD (`0x8825`, `II`/`MM`) parsing runs only when `store_location=true` and `exif_mode='preserve'`. `gps_lat`/`gps_lng` are never stored in `exif_json` and never exposed on public `imageView()`, share links, `/embed/*`, or `/oembed`; owner `imageView()` emits boolean `has_location` only.
+- **Retroactive EXIF/GPS Scrubber**: `POST /api/images/:id/strip-exif` and `POST /api/images/bulk` (`action: "strip_exif"`) losslessly remove APP1/GPS/IPTC/COM/trailing metadata from static image originals, protect shared `original_path` siblings, recompute `sha256`/`size`, clear `exif_json`/`gps_lat`/`gps_lng`/`captured_at`, and write `AuditLog` (`image.strip_exif`).
+- **Offline SVG Footprints Map**: `GET /api/map/points?year=YYYY&camera=&grid=0.25..30` (requires `photo_map` and owner login; `401` for guests) returns clustered coordinates with zero external tile calls; rendered at `/map` via embedded self-hosted SVG continent paths.
+- **Photography EXIF & Camera Gear Analytics**: `GET /api/account/photo-stats` (owner login) returns `totals`, Top 10 `cameras`, `focal_lengths`, `apertures`, `isos`, 12-month `monthly` activity, and `formats`, rendered at `/settings/stats` with zero-dep inline SVG charts.
+
+### Wave G (`v3.7.0`, `schema 10`, Zero DDL) — Public RSS/Atom Feeds & Batch Link Exporter
+- **Feature Flag & Reserved Route**: `config/features.php` `'rss_feeds' => true`; `'feed.xml'` added to `SiteRoutes::RESERVED`.
+- **Public Atom 1.0 Discovery Feeds (`src/Modules/FeedModule.php`)**:
+  - `GET/HEAD /feed.xml` (site-wide latest 50 public items) and `GET/HEAD /user/:username/feed.xml` (public user portfolio feed, latest 50 items).
+  - Returns `403` when `rss_feeds` is disabled, `405` for non-GET/HEAD, and `404` when `APP_SITE_PRIVATE=1` or target user has `profile_private=1`, `content_blocked=1`, or `status <> 'active'`.
+  - Strictly session-independent SQL + ancestor album validation: only `visibility='public'`, `moderation_status='approved'`, `deleted_at IS NULL`, `sensitive=0`, unexpired, active unblocked owner, and public password-free album chains are included. `gps_lat`, `gps_lng`, and `exif_json` are never selected or emitted.
+  - Emits `Content-Type: application/atom+xml; charset=utf-8`, `Cache-Control: public, max-age=60`, weak `ETag` supporting `If-None-Match` (`304 Not Modified`), `ENT_XML1` escaping with illegal XML control-character stripping, and `<link rel="enclosure">` pointing to `medium` previews.
+  - `GET /api/users/:username` adds additive `feed_url` (`"/user/<username>/feed.xml"` when publicly discoverable, otherwise `null`). Public HTML shells inject `<link rel="alternate" type="application/atom+xml" title="..." href="/feed.xml">` only when `rss_feeds` is enabled and `APP_SITE_PRIVATE=0`.
+- **Multi-Format Batch Link Exporter (`public/assets/ui/bulk-export-links.js`)**: Pure client-side `<dialog id="bulk-links-dialog">` launched from `#bulk-toolbar` (`#bulk-export-links-btn`), exporting selected items as Direct URL, Markdown, HTML `<img>` (`loading="lazy"`, safe attribute escaping), BBCode, pretty JSON, or RFC 4180 CSV across `original` / `medium` / `thumb` / `viewer` URL variants with copy and `.txt`/`.json`/`.csv` download.

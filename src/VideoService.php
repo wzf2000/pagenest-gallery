@@ -22,7 +22,13 @@ final class VideoService
     }
 
     /** @return array{image:GdImage,width:int,height:int,duration:float} Caller owns returned GD image. */
-    public function decodeFrame(string $source, string $mime): array
+    public function extractFrameAt(string $source, string $mime, float $posterAt): array
+    {
+        return $this->decodeFrame($source, $mime, $posterAt);
+    }
+
+    /** @return array{image:GdImage,width:int,height:int,duration:float} Caller owns returned GD image. */
+    public function decodeFrame(string $source, string $mime, ?float $posterAt = null): array
     {
         if (!self::available()) {
             throw new HttpError(503, '当前服务器尚未配置视频处理工具');
@@ -97,15 +103,42 @@ final class VideoService
             throw new HttpError(415, '暂不支持非直角旋转的视频');
         }
         if (abs($quarterTurns) % 2 === 1) [$width, $height] = [$height, $width];
+        $durationFloat = (float) $duration;
+        $seekArgs = [];
+        $seekAt = 0.0;
+        if ($posterAt !== null) {
+            if (!is_finite($posterAt) || $posterAt < 0.0 || $posterAt > max(0.0, $durationFloat)) {
+                throw new HttpError(422, '封面时间点超出视频总时长');
+            }
+            if ($posterAt > 0.0) {
+                $seekAt = max(0.0, min($posterAt, max(0.0, $durationFloat - 0.05)));
+                if ($seekAt > 0.0) {
+                    $seekArgs = ['-ss', sprintf('%.3F', $seekAt)];
+                }
+            }
+        }
         // Scale before sending PNG through stdout, keeping both dimensions and
         // decoded output bounded. reset_sar preserves display aspect ratio.
-        $png = $this->run([
-            self::FFMPEG, '-v', 'error', '-nostdin', '-threads', '1', '-filter_threads', '1',
-            '-max_alloc', '134217728', ...$input, '-i', $source, '-map', '0:v:0',
-            '-frames:v', '1', '-an', '-sn', '-dn', '-map_metadata', '-1',
-            '-vf', "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:reset_sar=1",
-            '-threads:v', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1',
-        ], 15.0, 8 * 1024 * 1024);
+        $extract = function (array $extraSeek) use ($input, $source): string {
+            return $this->run([
+                self::FFMPEG, '-v', 'error', '-nostdin', '-threads', '1', '-filter_threads', '1',
+                '-max_alloc', '134217728', ...$input, ...$extraSeek, '-i', $source, '-map', '0:v:0',
+                '-frames:v', '1', '-an', '-sn', '-dn', '-map_metadata', '-1',
+                '-vf', "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:reset_sar=1",
+                '-threads:v', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1',
+            ], 15.0, 8 * 1024 * 1024);
+        };
+        try {
+            $png = $extract($seekArgs);
+        } catch (HttpError $error) {
+            // Seeking right at EOF can yield 0 frames on low-fps videos; retry slightly earlier.
+            if ($error->status === 415 && $posterAt !== null && $seekAt > 0.0 && $seekAt > max(0.0, $durationFloat - 0.5)) {
+                $fallback = max(0.0, $durationFloat - 0.25);
+                $png = $extract($fallback > 0.0 ? ['-ss', sprintf('%.3F', $fallback)] : []);
+            } else {
+                throw $error;
+            }
+        }
         $info = @getimagesizefromstring($png);
         if ($info === false || ($info['mime'] ?? '') !== 'image/png' || $info[0] < 1 || $info[1] < 1
             || $info[0] > 1280 || $info[1] > 1280) {

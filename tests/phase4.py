@@ -84,7 +84,7 @@ PRAGMA user_version = 1;
         with h.server(var_dir=var) as (base, _):
             response(h.Client(base), 'GET', '/api/health')
         with sqlite3.connect(path) as db:
-            assert db.execute('PRAGMA user_version').fetchone()[0] == 7
+            assert db.execute('PRAGMA user_version').fetchone()[0] == 10
             assert db.execute('SELECT username,email,password_hash,created_at,display_name,bio,website,session_version FROM users').fetchone() == (
                 'migration_user', 'migration@example.test', password_hash, '2020-01-02T03:04:05Z', '', '', '', 0)
             assert db.execute('SELECT title,album_id,original_path FROM images').fetchone() == ('Existing image', '2' * 20, 'synthetic/original.png')
@@ -92,15 +92,15 @@ PRAGMA user_version = 1;
             assert db.execute('SELECT source_sha256,exif_json,exif_mode,is_panorama,sensitive,expires_at FROM images').fetchone() == (None, '{}', 'preserve', 0, 0, None)
             assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
             assert db.execute('PRAGMA foreign_key_check').fetchall() == []
-            db.execute('PRAGMA user_version = 8')
+            db.execute('PRAGMA user_version = 11')
         attempt = subprocess.run(['php', '-r',
             'require $argv[1]."/src/bootstrap.php"; try { Gallery\\Database::open($argv[2]); echo "opened"; } catch (RuntimeException $e) { echo $e->getMessage(); exit(17); }',
             str(h.ROOT), str(var)], capture_output=True, text=True)
         assert attempt.returncode == 17 and 'newer' in attempt.stdout.lower(), attempt
         with sqlite3.connect(path) as db:
-            assert db.execute('PRAGMA user_version').fetchone()[0] == 8
+            assert db.execute('PRAGMA user_version').fetchone()[0] == 11
             assert db.execute('SELECT COUNT(*) FROM images').fetchone()[0] == 1
-    SCENARIOS.append('schema-v1 to v7 migration preserves synthetic accounts/image metadata, reopens idempotently and refuses the immediately newer v8 schema')
+    SCENARIOS.append('schema-v1 to v10 migration preserves synthetic accounts/image metadata, reopens idempotently and refuses the immediately newer v11 schema')
 
 
 def main():
