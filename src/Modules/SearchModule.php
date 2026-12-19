@@ -13,6 +13,7 @@ use Gallery\ProfileMedia;
 use Gallery\SearchIndex;
 use Gallery\SearchQuery;
 use Gallery\VisibleImages;
+use Gallery\VisualIndex;
 use PDO;
 
 /** ACL-filtered search and album/profile tag editing. */
@@ -116,14 +117,44 @@ final class SearchModule
 
     private function searchImages(SearchQuery $query): never
     {
-        $discovery = !$query->mine;
+        $this->app->json($this->executeImageSearch($query));
+    }
+
+    /**
+     * Reusable ACL-enforced image search engine for /api/search and Smart Albums.
+     *
+     * @param array{owner_id?:?string,force_discovery?:bool,allow_favorite_filter?:bool} $options
+     * @return array<string, mixed>
+     */
+    public function executeImageSearch(SearchQuery $query, array $options = []): array
+    {
+        $ownerFilter = $options['owner_id'] ?? null;
+        $forceDiscovery = (bool) ($options['force_discovery'] ?? false);
+        $allowFavoriteFilter = (bool) ($options['allow_favorite_filter'] ?? true);
+        $discovery = $forceDiscovery ? true : !$query->mine;
         $visibility = new VisibleImages($this->app);
         [$visibleSql, $params] = $visibility->predicate('i', $discovery);
         $clauses = ['(' . $visibleSql . ')'];
 
-        if ($query->mine) {
+        if (is_string($ownerFilter) && $ownerFilter !== '') {
+            $clauses[] = 'i.user_id = ?';
+            $params[] = $ownerFilter;
+        } elseif ($query->mine) {
             $clauses[] = 'i.user_id = ?';
             $params[] = $this->app->user['id'];
+        }
+
+        if ($query->uses('color')) {
+            $this->app->db->sqliteCreateFunction(
+                'gallery_color_match',
+                static fn (mixed $dominant, mixed $palette, mixed $spec): int =>
+                    VisualIndex::colorMatchesSpec(
+                        is_string($dominant) ? $dominant : null,
+                        is_string($palette) ? $palette : null,
+                        (string) $spec
+                    ) ? 1 : 0,
+                3
+            );
         }
 
         $ftsParts = [];
@@ -242,6 +273,22 @@ final class SearchModule
                     $clauses[] = 'i.is_panorama = ?';
                     $params[] = $value ? 1 : 0;
                     break;
+                case 'color':
+                    $clauses[] = 'gallery_color_match(i.dominant_color, i.palette_json, ?) = 1';
+                    $params[] = (string) $value;
+                    break;
+                case 'favorite':
+                    if (!$allowFavoriteFilter || $this->app->user === null) {
+                        $clauses[] = '0 = 1';
+                    } else {
+                        if (!$query->mine && (!is_string($ownerFilter) || $ownerFilter !== $this->app->user['id'])) {
+                            $clauses[] = 'i.user_id = ?';
+                            $params[] = $this->app->user['id'];
+                        }
+                        $clauses[] = 'i.is_favorite = ?';
+                        $params[] = $value ? 1 : 0;
+                    }
+                    break;
                 case 'album':
                     $needsAlbumJoin = true;
                     $clauses[] = "(i.album_id = ? OR COALESCE(a.title, '') LIKE ? ESCAPE '\\')";
@@ -321,7 +368,7 @@ final class SearchModule
             throw $error;
         }
 
-        $this->app->json([
+        return [
             'type' => 'images',
             'items' => $items,
             'total' => $total,
@@ -329,7 +376,7 @@ final class SearchModule
             'per_page' => $query->perPage,
             'pages' => max(1, (int) ceil($total / $query->perPage)),
             'query' => $query->query,
-        ]);
+        ];
     }
 
     private static function escapeLike(string $value): string

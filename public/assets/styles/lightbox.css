@@ -1020,3 +1020,56 @@ h1.viewer-heading {
   .viewer-thumbnails { min-height: 54px; padding: 4px 8px; }
   .viewer-thumbnails a { width: 42px; height: 42px; flex-basis: 42px; }
 }
+
+/* Wave C: Lightbox Favorite Star & Similar Images Strip */
+.viewer-favorite-btn.is-favorite {
+  color: #F4C44E;
+}
+.viewer-favorite-btn.is-favorite svg {
+  fill: #F4C44E;
+}
+.inspector-similar-strip {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-surface-soft);
+  min-width: 0;
+}
+.inspector-similar-strip .inspector-section-title {
+  margin-bottom: 8px;
+}
+.inspector-similar-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.inspector-similar-tile {
+  position: relative;
+  display: block;
+  aspect-ratio: 1;
+  border-radius: var(--pg-radius-sm);
+  overflow: hidden;
+  background: var(--pg-surface);
+  border: 1px solid var(--pg-line);
+}
+.inspector-similar-tile:hover {
+  border-color: var(--pg-accent);
+}
+.inspector-similar-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.inspector-similar-score {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(16, 22, 19, 0.78);
+  color: #FFFFFF;
+  font-size: 10px;
+  line-height: 1.3;
+}

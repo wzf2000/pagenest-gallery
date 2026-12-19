@@ -72,12 +72,14 @@ PY_TESTS=(
   tests/pro-network9.py
   tests/ux12-static-assets.py
   tests/schema8-migration.py
+  tests/schema9-migration.py
   tests/v3-trash-quota-audit.py
   tests/v3-fts5-timeline-zip.py
   tests/v3-shares-tokens-webhooks.py
   tests/v3-ai-ocr.py
   tests/v31-core-perf.py
   tests/v32-creator-editor.py
+  tests/v33-visual-smart-albums.py
 )
 if [[ "$MODE" == "--full" ]]; then
   PY_TESTS+=(

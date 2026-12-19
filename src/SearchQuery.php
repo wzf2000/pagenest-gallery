@@ -32,20 +32,21 @@ final class SearchQuery
             if (str_contains($token, ':')) {
                 [$field, $value] = explode(':', $token, 2);
                 $field = strtolower($field);
-                if (!in_array($field, ['title', 'description', 'user', 'tag', 'category', 'after', 'before', 'min_size', 'max_size', 'min_width', 'max_width', 'min_height', 'max_height', 'visibility', 'camera', 'mime', 'panorama', 'album'], true)) {
+                if (!in_array($field, ['title', 'description', 'user', 'tag', 'category', 'after', 'before', 'min_size', 'max_size', 'min_width', 'max_width', 'min_height', 'max_height', 'visibility', 'camera', 'mime', 'panorama', 'album', 'color', 'favorite'], true)) {
                     throw new HttpError(422, '不支持搜索操作符：' . mb_substr($field, 0, 40));
                 }
             }
             if ($value === '') throw new HttpError(422, '搜索操作符后需要填写内容');
-            if ((in_array($field, ['category', 'camera', 'mime', 'panorama', 'album'], true)
+            if ((in_array($field, ['category', 'camera', 'mime', 'panorama', 'album', 'color', 'favorite'], true)
                 || preg_match('/^(?:min|max)_(?:size|width|height)$/D', $field)) && $this->type !== 'images') {
-                throw new HttpError(422, '分类、尺寸、大小及媒体条件仅适用于图片');
+                throw new HttpError(422, '分类、尺寸、大小、颜色及媒体条件仅适用于图片');
             }
             if ($field === 'visibility') $value = $this->choice($value, ['public', 'unlisted', 'private'], '可见范围条件无效');
             if ($field === 'after' || $field === 'before') $value = $this->date($value, $field === 'before');
             elseif (preg_match('/^(?:min|max)_(?:size|width|height)$/D', $field)) $value = $this->measurement($value, str_ends_with($field, '_size'));
             elseif ($field === 'mime') $value = $this->mime($value);
-            elseif ($field === 'panorama') $value = $this->boolean($value);
+            elseif ($field === 'panorama' || $field === 'favorite') $value = $this->boolean($value);
+            elseif ($field === 'color') $value = VisualIndex::parseColorQuery($value);
             $this->terms[] = [$field, $value];
         }
     }
@@ -87,6 +88,12 @@ final class SearchQuery
                 'camera' => $this->matchesCamera($row, $value),
                 'mime' => $this->matchesMime((string) ($row['mime'] ?? ''), $value),
                 'panorama' => (bool) ($row['is_panorama'] ?? false) === $value,
+                'color' => VisualIndex::colorMatchesSpec(
+                    is_string($row['dominant_color'] ?? null) ? $row['dominant_color'] : null,
+                    is_string($row['palette_json'] ?? null) ? $row['palette_json'] : null,
+                    (string) $value
+                ),
+                'favorite' => !empty($context['allow_favorite']) && (bool) ($row['is_favorite'] ?? false) === $value,
                 'album' => ($row['album_id'] ?? null) === $value || $this->contains((string) ($context['album_title'] ?? ''), $value),
                 default => false,
             };
@@ -172,7 +179,7 @@ final class SearchQuery
         $normalized = strtolower(trim($value));
         if ($normalized === '1' || $normalized === 'true') return true;
         if ($normalized === '0' || $normalized === 'false') return false;
-        throw new HttpError(422, '全景条件需为 1、0、true 或 false');
+        throw new HttpError(422, '布尔条件需为 1、0、true 或 false');
     }
 
     private function matchesCamera(array $row, string $needle): bool

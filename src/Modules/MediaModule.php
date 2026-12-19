@@ -16,6 +16,8 @@ use Gallery\SearchIndex;
 use Gallery\Storage\StorageManager;
 use Gallery\UploadService;
 use Gallery\VideoService;
+use Gallery\VisibleImages;
+use Gallery\VisualIndex;
 use Gallery\Webhooks;
 use PDO;
 
@@ -59,6 +61,18 @@ final class MediaModule
                 throw new HttpError(405, '设置视频封面需要 POST 请求');
             }
             $this->videoPoster($this->find($matches[1]));
+        }
+        if (preg_match('#^/api/images/([a-f0-9]{20})/similar$#D', $path, $matches)) {
+            if ($method !== 'GET') {
+                throw new HttpError(405, '相似图片查询仅支持 GET 请求');
+            }
+            $this->similar($this->find($matches[1]));
+        }
+        if (preg_match('#^/api/images/([a-f0-9]{20})/favorite$#D', $path, $matches)) {
+            if ($method !== 'POST') {
+                throw new HttpError(405, '收藏操作仅支持 POST 请求');
+            }
+            $this->favorite($this->find($matches[1]));
         }
         if (preg_match('#^/api/images/([a-f0-9]{20})$#D', $path, $matches)) {
             $row = $this->find($matches[1]);
@@ -120,17 +134,28 @@ final class MediaModule
             throw new HttpError(422, '页码无效');
         }
         $page = (int) $pageString;
-        $sort = $_GET['sort'] ?? 'recent';
+        $favorite = $_GET['favorite'] ?? '';
+        if (!is_string($favorite) || ($favorite !== '' && !in_array($favorite, ['0', '1'], true))) {
+            throw new HttpError(422, '收藏筛选参数无效');
+        }
+        if ($favorite !== '' && $scope !== 'mine') {
+            throw new HttpError(422, '收藏筛选仅适用于个人图库范围');
+        }
         $orders = [
             'recent' => 'i.created_at DESC, i.id DESC',
             'oldest' => 'i.created_at ASC, i.id ASC',
             'captured' => 'COALESCE(i.captured_at, i.created_at) DESC, i.id DESC',
             'name' => 'i.title COLLATE NOCASE ASC, i.id ASC',
+            'title' => 'i.title COLLATE NOCASE ASC, i.id ASC',
             'largest' => 'i.size DESC, i.id DESC',
+            'manual' => 'COALESCE(i.album_position, 2147483647) ASC, i.created_at DESC, i.id DESC',
         ];
-        if (!is_string($sort) || !isset($orders[$sort])) {
+        $rawSort = $_GET['sort'] ?? '';
+        if (!is_string($rawSort)) {
             throw new HttpError(422, '排序方式无效');
         }
+        $sort = $rawSort;
+        $albumRow = null;
         $parameters = [];
         $clauses = [];
         $imageVisibility = new \Gallery\VisibleImages($this->app);
@@ -163,6 +188,12 @@ final class MediaModule
             // Parent permissions still apply if an invalid/inconsistent import ever exists.
             $clauses[] = '(i.album_id IS NULL OR a.visibility <> \'private\' OR a.user_id = ?)';
             $parameters[] = $user['id'];
+            if ($album !== '' && preg_match('/^[a-f0-9]{20}$/D', $album)) {
+                $candidateAlbum = $this->findAlbum($album);
+                if (hash_equals((string) $candidateAlbum['user_id'], (string) $user['id'])) {
+                    $albumRow = $candidateAlbum;
+                }
+            }
         } elseif ($album !== '' && $profileId === null) {
             $discovery = false;
             $this->app->requireFeature('albums');
@@ -179,6 +210,16 @@ final class MediaModule
         } else {
             $clauses[] = "i.visibility = 'public'";
             $clauses[] = "(i.album_id IS NULL OR a.visibility = 'public')";
+        }
+        if ($sort === '') {
+            $albumDefault = is_array($albumRow) ? (string) ($albumRow['default_sort'] ?? 'recent') : 'recent';
+            $sort = isset($orders[$albumDefault]) ? $albumDefault : 'recent';
+        } elseif (!isset($orders[$sort])) {
+            throw new HttpError(422, '排序方式无效');
+        }
+        if ($favorite !== '') {
+            $clauses[] = 'i.is_favorite = ?';
+            $parameters[] = (int) $favorite;
         }
         if ($album !== '') {
             if (!preg_match('/^[a-f0-9]{20}$/D', $album)) {
@@ -853,6 +894,133 @@ final class MediaModule
             'ok' => true,
             'poster_at' => round($posterAt, 3),
             'image' => $view,
+        ]);
+    }
+
+    private function similar(array $row): never
+    {
+        if (!$this->app->imageVisible($row)) {
+            throw new HttpError(404, '未找到该图片');
+        }
+        $thresholdRaw = $_GET['threshold'] ?? '10';
+        $limitRaw = $_GET['limit'] ?? '12';
+        if (!is_string($thresholdRaw) || !preg_match('/^(?:0|[1-9][0-9]*)$/D', $thresholdRaw) || (int) $thresholdRaw > 24) {
+            throw new HttpError(422, '相似度阈值需为 0–24 的整数');
+        }
+        if (!is_string($limitRaw) || !preg_match('/^[1-9][0-9]*$/D', $limitRaw) || (int) $limitRaw > 50) {
+            throw new HttpError(422, '返回数量需为 1–50 的整数');
+        }
+        $threshold = (int) $thresholdRaw;
+        $limit = (int) $limitRaw;
+
+        $targetHash = is_string($row['dhash'] ?? null) ? strtolower($row['dhash']) : '';
+        if (strlen($targetHash) !== 16 || !ctype_xdigit($targetHash)) {
+            $this->app->json([
+                'image_id' => $row['id'],
+                'threshold' => $threshold,
+                'items' => [],
+            ]);
+        }
+
+        $b0 = (int) ($row['dhash_b0'] ?? hexdec(substr($targetHash, 0, 4)));
+        $b1 = (int) ($row['dhash_b1'] ?? hexdec(substr($targetHash, 4, 4)));
+        $b2 = (int) ($row['dhash_b2'] ?? hexdec(substr($targetHash, 8, 4)));
+        $b3 = (int) ($row['dhash_b3'] ?? hexdec(substr($targetHash, 12, 4)));
+
+        $visibility = new VisibleImages($this->app);
+        [$visSql, $visParams] = $visibility->predicate('i', false);
+
+        $stmt = $this->app->db->prepare(
+            'SELECT i.* FROM images i WHERE (' . $visSql . ')'
+            . ' AND i.id <> ? AND i.dhash IS NOT NULL'
+            . ' AND (i.dhash_b0 = ? OR i.dhash_b1 = ? OR i.dhash_b2 = ? OR i.dhash_b3 = ?)'
+            . ' LIMIT 500'
+        );
+        $stmt->execute([...$visParams, $row['id'], $b0, $b1, $b2, $b3]);
+        $candidates = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $stmt->closeCursor();
+
+        $matches = [];
+        foreach ($candidates as $cand) {
+            $dist = VisualIndex::hammingDistance($targetHash, (string) ($cand['dhash'] ?? ''));
+            if ($dist === null || $dist > $threshold) {
+                continue;
+            }
+            if (!$this->app->imageVisible($cand, false)) {
+                continue;
+            }
+            $matches[] = ['row' => $cand, 'distance' => $dist];
+        }
+        usort($matches, static function (array $a, array $b): int {
+            if ($a['distance'] !== $b['distance']) {
+                return $a['distance'] <=> $b['distance'];
+            }
+            $cmp = strcmp((string) $b['row']['created_at'], (string) $a['row']['created_at']);
+            return $cmp !== 0 ? $cmp : strcmp((string) $b['row']['id'], (string) $a['row']['id']);
+        });
+        $matches = array_slice($matches, 0, $limit);
+        ContentMetadata::prime($this->app, array_column($matches, 'row'));
+
+        $items = [];
+        foreach ($matches as $m) {
+            $dist = $m['distance'];
+            $items[] = $this->app->imageView($m['row']) + [
+                'distance' => $dist,
+                'similarity' => round((64 - $dist) / 64 * 100, 1),
+            ];
+        }
+        $this->app->json([
+            'image_id' => $row['id'],
+            'threshold' => $threshold,
+            'items' => $items,
+        ]);
+    }
+
+    private function favorite(array $row): never
+    {
+        $this->app->requireFeature('accounts');
+        $this->app->authorizeMutation();
+        $user = $this->app->requireUser();
+        if (($row['deleted_at'] ?? null) !== null || $row['user_id'] === null || !hash_equals((string) $row['user_id'], (string) $user['id'])) {
+            throw new HttpError(404, '未找到可收藏的图片');
+        }
+        $raw = file_get_contents('php://input', false, null, 0, 1024);
+        $input = ($raw === false || trim($raw) === '') && $_POST === [] ? [] : $this->app->input();
+        if (array_diff(array_keys($input), ['favorite']) !== []) {
+            throw new HttpError(422, '收藏参数无效');
+        }
+        if (array_key_exists('favorite', $input)) {
+            if (!is_bool($input['favorite'])) {
+                throw new HttpError(422, 'favorite 需为布尔值');
+            }
+            $next = $input['favorite'] ? 1 : 0;
+        } else {
+            $next = ((int) ($row['is_favorite'] ?? 0)) === 1 ? 0 : 1;
+        }
+        $now = $this->app->now();
+        $this->app->db->beginTransaction();
+        try {
+            $stmt = $this->app->db->prepare(
+                'UPDATE images SET is_favorite = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL'
+            );
+            $stmt->execute([$next, $now, $row['id'], $user['id']]);
+            if ($stmt->rowCount() !== 1) {
+                throw new HttpError(404, '未找到可收藏的图片');
+            }
+            AuditLog::record($this->app, 'image.favorite', 'image', $row['id'], [
+                'favorite' => $next === 1,
+            ]);
+            $this->app->db->commit();
+        } catch (\Throwable $error) {
+            if ($this->app->db->inTransaction()) {
+                $this->app->db->rollBack();
+            }
+            throw $error;
+        }
+        $this->app->json([
+            'ok' => true,
+            'favorite' => $next === 1,
+            'image' => $this->app->imageView($this->find($row['id'])),
         ]);
     }
 

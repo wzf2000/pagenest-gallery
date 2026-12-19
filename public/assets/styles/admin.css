@@ -1355,6 +1355,61 @@ canvas.brand-watermark-preview {
   .pg-audit-detail-pills { max-width: none; }
 }
 
+/* Wave C: Near-Duplicates Visual Similarity Cards */
+.pg-near-dup-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+.pg-near-dup-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface);
+  min-width: 0;
+}
+.pg-near-dup-thumb {
+  display: block;
+  aspect-ratio: 16 / 10;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--pg-surface-soft);
+}
+.pg-near-dup-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.pg-near-dup-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pg-near-dup-title {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pg-near-dup-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+@media (max-width: 767px) {
+  .pg-near-dup-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Admin Webhooks (/manage/webhooks) */
 .pg-webhooks-admin {
   display: grid;

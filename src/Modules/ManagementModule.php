@@ -95,6 +95,20 @@ final class ManagementModule
                 'analytics' => (new StorageGovernance($this->app))->adminAnalytics(),
             ]);
         }
+        if ($path === '/api/manage/storage/near-duplicates') {
+            AuthSession::browser($this->app);
+            if ($method !== 'GET') throw new HttpError(405, '视觉相似检测仅支持 GET 请求');
+            $thresholdRaw = $_GET['threshold'] ?? '8';
+            if (!is_string($thresholdRaw) || !preg_match('/^(?:0|[1-9][0-9]*)$/D', $thresholdRaw) || (int) $thresholdRaw > 24) {
+                throw new HttpError(422, '相似度阈值需为 0–24 的整数');
+            }
+            $threshold = (int) $thresholdRaw;
+            $groups = (new StorageGovernance($this->app))->nearDuplicateGroups(null, $threshold, 50);
+            $this->app->json([
+                'threshold' => $threshold,
+                'groups' => $groups,
+            ]);
+        }
         if ($path === '/api/manage/storage/dedupe') {
             if ($method !== 'POST') throw new HttpError(405, '重复文件清理需要 POST 请求');
             $this->dedupeStorage();

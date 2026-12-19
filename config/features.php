@@ -33,4 +33,6 @@ return [
     'webhooks' => true,
     'ai_tagging' => false,
     'heic_server_transcode' => false,
+    // v3.3.0 feature switches
+    'smart_albums' => true,
 ];

@@ -24,7 +24,7 @@ const state = {
   chunkResume: null, user: null, csrf: '', features: {}, limits: {}, mediaCapabilities: { webp: true, avif: false, heic_server_transcode: false }, page: 1, query: '', providers: {}, twoFactorPending: false,
   album: null, uploadFiles: [], uploadResults: [], deleteTokens: new Map(), uploadCompressMap: new WeakMap(), uploadCompressRevision: 0,
   currentImage: null, routeVersion: 0, uploadBusy: false, imageReturnPath: '/',
-  galleryItems: [], selected: new Set(), selectionMode: false, sort: 'recent',
+  galleryItems: [], selected: new Set(), selectionMode: false, sort: 'recent', sortExplicit: false, favorite: false,
   density: 'comfortable', previewUrls: new Map(), routeController: null, library: null,
   site: { name: 'PageNest Gallery', private: true, home_mode: 'landing' },
   uploadReturnPath: '/', listingView: 'justified', albumTarget: null,
@@ -175,6 +175,7 @@ function svgIcon(name) {
     check: ['M20 6 9 17l-5-5'],
     search: ['M21 21l-5-5', 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0'],
     lock: ['M7 11V7a5 5 0 0 1 10 0v4', 'M5 11h14v10H5z'],
+    star: ['m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2Z'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [key, value] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(key, value);
@@ -698,6 +699,7 @@ async function openAlbumForm(album = null, options = {}) {
     <form id="album-form"><div class="field"><label for="album-title">相册名称</label><input id="album-title" name="title" required maxlength="200" placeholder="例如：旅行的片段"></div>
     <div class="field"><label for="album-description">相册描述</label><textarea id="album-description" name="description" rows="3" maxlength="5000" placeholder="这本相册记录了什么？"></textarea></div>
     <div class="field"><label for="album-visibility">可见范围</label><select id="album-visibility" name="visibility"><option value="public">公开 · 可在相册列表发现</option><option value="unlisted">仅链接可见 · 不出现在公开列表</option><option value="private">私密 · 仅自己可见</option></select></div>
+    ${album ? '<div class="field"><label for="album-default-sort">默认排序</label><select id="album-default-sort" name="default_sort"><option value="recent">最新</option><option value="oldest">最早</option><option value="captured">拍摄时间</option><option value="title">名称</option><option value="manual">手动排序</option></select></div>' : ''}
     <div class="field"><label for="album-parent">上级相册</label><select id="album-parent" name="parent_id"><option value="">无 · 顶层相册</option></select><small class="muted">子相册同时遵守上级相册的访问限制。</small></div>
     <div class="field album-password-fields"><label for="album-password">${album ? '设置新相册密码' : '相册密码（可选）'}</label><input id="album-password" name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password"><small class="muted">至少 8 个字符。${album ? '留空保留现有设置。' : '留空不设置密码。'}</small></div>
     ${album?.password_protected ? '<label class="settings-checkbox"><input id="album-password-clear" type="checkbox">移除当前相册密码</label>' : ''}
@@ -707,6 +709,7 @@ async function openAlbumForm(album = null, options = {}) {
   $('h2', dialog).id = 'album-form-title'; const form = $('#album-form');
   if (album) {
     $('#album-title', form).value = album.title; $('#album-description', form).value = album.description || ''; $('#album-visibility', form).value = album.visibility;
+    const defaultSortEl = $('#album-default-sort', form); if (defaultSortEl) defaultSortEl.value = album.default_sort || 'recent';
     const remove = makeButton('删除相册', 'danger', async () => {
       if (!confirm('只有没有图片和子相册的空相册可以删除。确定删除此相册？')) return;
       try { await api(`/api/albums/${album.id}`, { method: 'DELETE', body: {} }); closeDialog(dialog); notify('相册已删除'); navigate('/albums'); }
@@ -1010,8 +1013,9 @@ function updateAccount() {
       details.addEventListener('toggle', () => summary.setAttribute('aria-expanded', String(details.open)));
       summary.addEventListener('click', () => { if (!details.open) { setMenu(false); setExploreOpen(false); setSearchOpen(false); } });
       summary.append(avatarNode(state.user, 'account-avatar'), el('span', 'account-name', userLabel(state.user)));
-      const menu = el('div', 'account-menu-content'); menu.append(routeLink(t('个人主页'), profilePath(state.user.username)), routeLink(t('我的图片'), '/mine'));
+      const menu = el('div', 'account-menu-content'); menu.append(routeLink(t('个人主页'), profilePath(state.user.username)), routeLink(t('我的图片'), '/mine'), routeLink(t('我的收藏'), '/mine?favorite=1'));
       if (state.features.albums) menu.append(routeLink(t('我的相册'), '/albums'));
+      if (state.features.smart_albums !== false && state.features.search !== false) menu.append(routeLink(t('智能相册'), '/smart-albums'));
       if (state.features.trash) menu.append(routeLink(t('回收站'), '/trash'));
       if (state.features.share_links) menu.append(routeLink(t('分享管理'), '/shares'));
       menu.append(routeLink(t('存储与配额'), '/settings/storage'), routeLink(t('账户设置'), '/settings/profile'));
@@ -1136,7 +1140,10 @@ function routeParameters() {
   const query = new URLSearchParams(location.search);
   state.page = /^[1-9][0-9]{0,5}$/.test(query.get('page') || '') ? Number(query.get('page')) : 1;
   state.query = query.get('q') || '';
-  state.sort = ['recent', 'oldest', 'captured', 'name', 'largest'].includes(query.get('sort')) ? query.get('sort') : 'recent';
+  state.favorite = query.get('favorite') === '1';
+  const rawSort = query.get('sort') || '';
+  state.sortExplicit = ['recent', 'oldest', 'captured', 'name', 'title', 'largest', 'manual'].includes(rawSort);
+  state.sort = state.sortExplicit ? rawSort : 'recent';
 }
 function listingURL(changes = {}, path = location.pathname) {
   const query = new URLSearchParams(location.search);
@@ -1222,6 +1229,19 @@ async function renderRouteContent() {
     const { renderTimelineView } = await import('./ui/timeline-ui.js');
     if (version !== state.routeVersion) return;
     await renderTimelineView(uiContext(), $('#view'), version);
+    return;
+  }
+  if (path === '/smart-albums') {
+    const { renderSmartAlbumsList } = await import('./ui/smart-albums-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderSmartAlbumsList(uiContext(), $('#view'), version);
+    return;
+  }
+  const smartAlbumMatch = path.match(/^\/smart-album\/([a-f0-9]{20})$/);
+  if (smartAlbumMatch) {
+    const { renderSmartAlbumDetail } = await import('./ui/smart-albums-ui.js');
+    if (version !== state.routeVersion) return;
+    await renderSmartAlbumDetail(uiContext(), $('#view'), smartAlbumMatch[1], version);
     return;
   }
   if (share) {
@@ -1593,8 +1613,12 @@ function listingBar(title, { mine = false, album = null, albums = false, search 
   else if (!showcaseAlbum) tabs.append(el('span', 'active', search ? '搜索结果' : '图片'));
   if (!showcaseAlbum) header.append(tabs);
   const tools = el('div', 'listing-tools'); const sort = el('select', 'sort-select'); sort.id = 'gallery-sort'; sort.setAttribute('aria-label', '排序');
-  for (const [value, label] of [['recent', '最新'], ['captured', '拍摄时间'], ['oldest', '最早'], ['name', '名称'], ['largest', '大小']]) { const option = el('option', '', label); option.value = value; sort.append(option); }
-  sort.value = state.sort; sort.addEventListener('change', () => navigate(listingURL({ sort: sort.value, page: 1 })));
+  const sortItems = album
+    ? [['recent', '最新'], ['captured', '拍摄时间'], ['oldest', '最早'], ['title', '名称'], ['largest', '大小'], ['manual', '手动排序']]
+    : [['recent', '最新'], ['captured', '拍摄时间'], ['oldest', '最早'], ['name', '名称'], ['largest', '大小']];
+  for (const [value, label] of sortItems) { const option = el('option', '', t(label)); option.value = value; sort.append(option); }
+  sort.value = sortItems.some(([v]) => v === state.sort) ? state.sort : 'recent';
+  sort.addEventListener('change', () => navigate(listingURL({ sort: sort.value, page: 1 })));
   if (!albums) tools.append(sort);
   const views = el('div', 'view-switch');
   state.listingView = preferences.getGridMode();
@@ -1684,6 +1708,7 @@ let lastCopyAnnouncement = '';
 function mountCardCopy(card, image) {
   if (!card || !image || typeof image.url !== 'string') return;
   const wrap = el('div', 'card-copy');
+  const stopBubble = (event) => { event.stopPropagation(); };
   const button = el('button', 'card-copy-btn');
   button.type = 'button';
   const iconSlot = el('span', 'card-copy-icon');
@@ -1694,6 +1719,41 @@ function mountCardCopy(card, image) {
   live.setAttribute('role', 'status');
   button.append(iconSlot, label);
   wrap.append(button, live);
+  if (image.owned && state.user && state.features.accounts !== false) {
+    const favBtn = el('button', `card-fav-btn${image.is_favorite ? ' is-favorite' : ''}`);
+    favBtn.type = 'button';
+    favBtn.append(svgIcon('star'));
+    const syncFavBtn = (val) => {
+      favBtn.classList.toggle('is-favorite', Boolean(val));
+      favBtn.setAttribute('aria-pressed', String(Boolean(val)));
+      const tip = t(val ? '取消收藏' : '收藏');
+      favBtn.setAttribute('aria-label', tip);
+      favBtn.title = tip;
+    };
+    syncFavBtn(image.is_favorite);
+    favBtn.addEventListener('pointerdown', stopBubble);
+    favBtn.addEventListener('mousedown', stopBubble);
+    favBtn.addEventListener('click', async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (favBtn.disabled) return;
+      favBtn.disabled = true;
+      const cur = Boolean(card.galleryImage?.is_favorite);
+      try {
+        const res = await api(`/api/images/${encodeURIComponent(image.id)}/favorite`, { method: 'POST', body: { favorite: !cur } });
+        const nextFav = Boolean(res?.favorite);
+        if (card.galleryImage) card.galleryImage = { ...card.galleryImage, is_favorite: nextFav };
+        syncFavBtn(nextFav);
+        invalidateViewCache();
+        notify(t(nextFav ? '已加入收藏' : '已取消收藏'));
+      } catch (error) {
+        notify(error?.message || t('操作失败，请稍后重试。'), 'error');
+      } finally {
+        if (favBtn.isConnected) favBtn.disabled = false;
+      }
+    });
+    wrap.prepend(favBtn);
+  }
 
   const titleText = image.title || image.filename || t('图片');
   const syncLabel = () => {
@@ -1707,7 +1767,6 @@ function mountCardCopy(card, image) {
   card._syncCopyLabel = syncLabel;
   syncLabel();
 
-  const stopBubble = (event) => { event.stopPropagation(); };
   button.addEventListener('pointerdown', stopBubble);
   button.addEventListener('mousedown', stopBubble);
   button.addEventListener('click', async (event) => {
@@ -1774,7 +1833,11 @@ function imageCard(image, index = 99, { selectable = true } = {}) {
 }
 async function renderGallery(version, { mine = false, album = null, search = false, append = false, profile = null, taxonomy = null } = {}) {
   const view = $('#view'); if (!append) view.replaceChildren();
-  const title = album ? album.title : taxonomy ? taxonomy.name : profile ? '图片' : mine ? state.user.username : search ? '搜索' : '最新'; siteTitle(profile ? userLabel(profile) : title);
+  const isFavorites = Boolean(state.favorite && (mine || profile?.owned));
+  if (album && !state.sortExplicit && album.default_sort) {
+    state.sort = ['recent', 'oldest', 'captured', 'name', 'title', 'largest', 'manual'].includes(album.default_sort) ? album.default_sort : 'recent';
+  }
+  const title = album ? album.title : taxonomy ? taxonomy.name : isFavorites ? t('我的收藏') : profile ? '图片' : mine ? state.user.username : search ? '搜索' : '最新'; siteTitle(isFavorites ? t('我的收藏') : profile ? userLabel(profile) : title);
   if (album) {
     const showcaseAlbum = !album.owned;
     const heading = el('section', 'album-page-header');
@@ -1883,8 +1946,16 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   }
   const listing = listingBar(title, { mine, album, search: search || Boolean(taxonomy), profile }); view.append(listing.bar);
   const content = el('div', 'content-width listing-content'); const grid = el('div', 'image-grid'); grid.id = 'listing-grid'; grid.dataset.view = state.listingView;
-  const bulk = el('div', 'bulk-toolbar'); bulk.id = 'bulk-toolbar'; bulk.hidden = true; content.append(bulk, grid); view.append(content);
-  const params = new URLSearchParams({ page: String(state.page), sort: state.sort }); if (profile) params.set('user', profile.username); else if (mine) params.set('scope', 'mine'); if (album) params.set('album', album.id); if (state.query) params.set('q', state.query); if (taxonomy) params.set(taxonomy.kind, taxonomy.id);
+  const bulk = el('div', 'bulk-toolbar'); bulk.id = 'bulk-toolbar'; bulk.hidden = true;
+  const reorderBar = el('div', 'album-reorder-bar'); reorderBar.id = 'album-reorder-bar'; reorderBar.hidden = true;
+  content.append(bulk, reorderBar, grid); view.append(content);
+  const params = new URLSearchParams({ page: String(state.page), sort: state.sort });
+  if (isFavorites) { params.set('scope', 'mine'); params.set('favorite', '1'); }
+  else if (profile) params.set('user', profile.username);
+  else if (mine) params.set('scope', 'mine');
+  if (album) params.set('album', album.id);
+  if (state.query) params.set('q', state.query);
+  if (taxonomy) params.set(taxonomy.kind, taxonomy.id);
   gallerySkeleton(grid);
   const snapshotKey = location.pathname + location.search; const snapshot = listingSnapshot(snapshotKey);
   const result = snapshot?.result || await api(`/api/images?${params}`, { signal: state.routeController.signal }); if (version !== state.routeVersion) return;
@@ -1892,12 +1963,177 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   setGalleryContext(params, result); grid.replaceChildren(); grid.removeAttribute('aria-busy');
   listing.title.textContent = album && !album.owned ? `共 ${result.total} 张图片` : `${title} (${result.total})`;
   listing.title.title = `${title} (${result.total})`;
-  if (!result.items.length) { $('#album-zip-export')?.remove(); const empty = emptyState(state.query ? '没有找到匹配的图片' : '这里还没有图片', state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
+  if (!result.items.length) { $('#album-zip-export')?.remove(); const empty = emptyState(isFavorites ? t('还没有收藏的图片') : state.query ? '没有找到匹配的图片' : '这里还没有图片', isFavorites ? t('在灯箱或图片卡片上点击星标即可加入收藏。') : state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && !isFavorites && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
   fillGrid(grid, result.items);
+  if (album && album.owned && result.items.length > 1) {
+    mountAlbumReorder(grid, reorderBar, album, listing.tools, version);
+  }
   if (result.items.some((item) => item.owned)) {
     const choose = makeButton(t(state.selectionMode ? '完成选择' : '选择'), 'ghost small selection-toggle', () => { state.selectionMode = !state.selectionMode; state.selected.clear(); renderBulkToolbar(); }); choose.id = 'selection-toggle'; listing.tools.append(choose); renderBulkToolbar();
   }
   mountGalleryPager(content, grid, result, params, version, snapshot?.loadedPage || result.page, snapshotKey);
+}
+
+function mountAlbumReorder(grid, bar, album, tools, version) {
+  let active = false;
+  let draggingCard = null;
+  let originalOrder = [];
+
+  const toggleBtn = makeButton(t('调整排序'), 'secondary small album-reorder-toggle', () => {
+    if (!active) enter();
+    else exit(true);
+  });
+  toggleBtn.id = 'album-reorder-toggle';
+  const albumActions = $('.album-actions');
+  (albumActions || tools).append(toggleBtn);
+
+  const hint = el('span', 'muted album-reorder-hint', t('拖拽图片或使用前移/后移按钮调整顺序，保存后设为手动排序。'));
+  const saveBtn = makeButton(t('保存排序'), 'primary small', () => save());
+  saveBtn.id = 'album-reorder-save';
+  const cancelBtn = makeButton(t('取消'), 'ghost small', () => exit(true));
+  cancelBtn.id = 'album-reorder-cancel';
+  const actionsWrap = el('div', 'album-reorder-actions');
+  actionsWrap.append(saveBtn, cancelBtn);
+  bar.replaceChildren(hint, actionsWrap);
+
+  const refreshOrderUI = () => {
+    const cards = $$('.image-card[data-id]', grid);
+    cards.forEach((card, idx) => {
+      const idxLabel = $('.reorder-index', card);
+      if (idxLabel) idxLabel.textContent = String(idx + 1);
+      const prevBtn = $('.reorder-move-prev', card);
+      const nextBtn = $('.reorder-move-next', card);
+      if (prevBtn) prevBtn.disabled = idx === 0;
+      if (nextBtn) nextBtn.disabled = idx === cards.length - 1;
+    });
+  };
+
+  const enter = () => {
+    active = true;
+    state.selectionMode = false;
+    state.selected.clear();
+    renderBulkToolbar();
+    const cards = $$('.image-card[data-id]', grid);
+    originalOrder = [...cards];
+    grid.classList.add('is-reordering');
+    bar.hidden = false;
+    toggleBtn.textContent = t('完成调整');
+    cards.forEach((card) => {
+      card.draggable = true;
+      card.style.removeProperty('flex');
+      card.style.removeProperty('width');
+      card.style.removeProperty('height');
+      if (!$('.reorder-controls', card)) {
+        const ctrl = el('div', 'reorder-controls');
+        const prev = el('button', 'reorder-move-prev', '←');
+        prev.type = 'button';
+        prev.setAttribute('aria-label', t('前移'));
+        prev.title = t('前移');
+        prev.addEventListener('click', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          const p = card.previousElementSibling;
+          if (p) { grid.insertBefore(card, p); refreshOrderUI(); prev.focus({ preventScroll: true }); }
+        });
+        const badge = el('span', 'reorder-index pg-tabular', '');
+        const next = el('button', 'reorder-move-next', '→');
+        next.type = 'button';
+        next.setAttribute('aria-label', t('后移'));
+        next.title = t('后移');
+        next.addEventListener('click', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          const n = card.nextElementSibling;
+          if (n) { grid.insertBefore(n, card); refreshOrderUI(); next.focus({ preventScroll: true }); }
+        });
+        ctrl.append(prev, badge, next);
+        card.append(ctrl);
+      }
+      grid.append(card);
+    });
+    refreshOrderUI();
+  };
+
+  const exit = (restore) => {
+    active = false;
+    draggingCard = null;
+    grid.classList.remove('is-reordering');
+    bar.hidden = true;
+    toggleBtn.textContent = t('调整排序');
+    const cards = restore && originalOrder.length ? originalOrder : $$('.image-card[data-id]', grid);
+    cards.forEach((card) => {
+      card.draggable = false;
+      card.classList.remove('is-dragging', 'is-drag-over');
+      $('.reorder-controls', card)?.remove();
+      grid.append(card);
+    });
+    grid.galleryCards = cards;
+    arrangeGrid(grid, { updatePreviews: false });
+  };
+
+  const save = async () => {
+    if (!active || saveBtn.disabled || version !== state.routeVersion) return;
+    const ids = $$('.image-card[data-id]', grid).map((c) => c.dataset.id).filter(Boolean);
+    if (!ids.length) return;
+    saveBtn.disabled = true;
+    cancelBtn.disabled = true;
+    try {
+      await api(`/api/albums/${encodeURIComponent(album.id)}/order`, {
+        method: 'PATCH',
+        body: { image_ids: ids, set_default_sort: true },
+      });
+      invalidateViewCache();
+      album.default_sort = 'manual';
+      notify(t('相册顺序已保存'));
+      exit(false);
+      navigate(`/album/${encodeURIComponent(album.id)}?sort=manual`, { replace: true });
+    } catch (error) {
+      notify(error?.message || t('保存相册排序失败'), 'error');
+    } finally {
+      if (saveBtn.isConnected) saveBtn.disabled = false;
+      if (cancelBtn.isConnected) cancelBtn.disabled = false;
+    }
+  };
+
+  grid.addEventListener('click', (e) => {
+    if (active && e.target instanceof Element && e.target.closest('.image-card-link')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+  grid.addEventListener('dragstart', (e) => {
+    if (!active) return;
+    const card = e.target instanceof Element ? e.target.closest('.image-card[data-id]') : null;
+    if (!card) return;
+    draggingCard = card;
+    card.classList.add('is-dragging');
+    try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', card.dataset.id || ''); } catch {}
+  });
+  grid.addEventListener('dragover', (e) => {
+    if (!active || !draggingCard) return;
+    e.preventDefault();
+    const target = e.target instanceof Element ? e.target.closest('.image-card[data-id]') : null;
+    $$('.image-card.is-drag-over', grid).forEach((elCard) => { if (elCard !== target) elCard.classList.remove('is-drag-over'); });
+    if (target && target !== draggingCard) {
+      target.classList.add('is-drag-over');
+      try { e.dataTransfer.dropEffect = 'move'; } catch {}
+    }
+  });
+  grid.addEventListener('drop', (e) => {
+    if (!active || !draggingCard) return;
+    e.preventDefault();
+    const target = e.target instanceof Element ? e.target.closest('.image-card[data-id]') : null;
+    if (target && target !== draggingCard) {
+      const rect = target.getBoundingClientRect();
+      const before = (e.clientX - rect.left) < rect.width / 2;
+      grid.insertBefore(draggingCard, before ? target : target.nextElementSibling);
+      refreshOrderUI();
+    }
+    $$('.image-card.is-drag-over', grid).forEach((elCard) => elCard.classList.remove('is-drag-over'));
+  });
+  grid.addEventListener('dragend', () => {
+    draggingCard?.classList.remove('is-dragging');
+    $$('.image-card.is-drag-over', grid).forEach((elCard) => elCard.classList.remove('is-drag-over'));
+    draggingCard = null;
+  });
 }
 function renderBulkToolbar() {
   const toolbar = $('#bulk-toolbar'); if (!toolbar) return;
@@ -2089,6 +2325,7 @@ function openShortcutsDialog() {
         [['f'], t('切换全屏预览')],
         [['i'], t('展开或收起右侧信息栏')],
         [['c'], t('一键复制当前默认格式')],
+        [['s'], t('收藏或取消收藏')],
         [['d'], t('下载原图 / 原视频')],
       ],
     },

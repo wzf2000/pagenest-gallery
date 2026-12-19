@@ -35,6 +35,8 @@ function navIcon(name) {
     login: ['M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4', 'm10 17 5-5-5-5', 'M15 12H3'],
     signup: ['M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2', 'M8.5 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z', 'M20 8v6', 'M23 11h-6'],
     consent: ['M9 11l3 3L22 4', 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11'],
+    star: ['m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2Z'],
+    sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z'],
     brand: ['M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z', 'm3 16 5-5 4 4 3-3 6 6', 'M15 9h.01'],
     close: ['M18 6 6 18', 'm6 6 12 12'],
   };
@@ -244,9 +246,11 @@ export function createShellNav({
     if (state.user) {
       const libraryItems = [
         buildNavItem('全部图片', '/mine', 'image'),
+        buildNavItem('我的收藏', '/mine?favorite=1', 'star'),
       ];
       if (state.features.timeline) libraryItems.push(buildNavItem('时间轴', '/timeline', 'timeline'));
       if (state.features.albums) libraryItems.push(buildNavItem('相册', '/albums', 'folder'));
+      if (state.features.smart_albums !== false && state.features.search !== false) libraryItems.push(buildNavItem('智能相册', '/smart-albums', 'sparkles'));
       if (state.features.trash) libraryItems.push(buildNavItem('回收站', '/trash', 'trash'));
       libraryItems.push(buildNavItem('探索', '/explore/recent', 'grid'));
       if (state.features.tags) libraryItems.push(buildNavItem('标签', '/explore/tags', 'tag'));
@@ -367,9 +371,10 @@ export function createShellNav({
   }
 
   function viewBreadcrumbLabel(path) {
-    if (path === '/mine') return t('全部图片');
+    if (path === '/mine') return new URLSearchParams(location.search).get('favorite') === '1' ? t('我的收藏') : t('全部图片');
     if (path === '/timeline') return t('时间轴');
     if (path === '/albums') return t('相册');
+    if (path === '/smart-albums' || path.startsWith('/smart-album/')) return t('智能相册');
     if (path === '/trash') return t('回收站');
     if (path === '/shares' || path === '/settings/shares') return t('分享管理');
     if (path === '/upload') return t('上传');
@@ -395,17 +400,22 @@ export function createShellNav({
 
   function updateActive() {
     const here = canonicalHere().replace(/\/$/, '') || '/';
+    const hereQuery = new URLSearchParams(location.search);
+    const viewingFavorites = hereQuery.get('favorite') === '1';
     const ownProfile = state.user ? profilePath(state.user.username) : null;
     const ownAlbums = state.user ? profilePath(state.user.username, true) : null;
 
     for (const link of $$('#site-menu a[data-route], #explore-menu a[data-route]')) {
-      const target = canonicalPath(new URL(link.href).pathname, state.site).replace(/\/$/, '') || '/';
-      let active = target === here;
+      const linkUrl = new URL(link.href);
+      const target = canonicalPath(linkUrl.pathname, state.site).replace(/\/$/, '') || '/';
+      const targetFav = linkUrl.searchParams.get('favorite') === '1';
+      let active = target === here && targetFav === viewingFavorites;
       if (link.closest('.pg-nav-drawer-only') && ownProfile && here === ownProfile) {
         active = false;
       } else if (!active && link.closest('#site-menu')) {
-        if (target === '/mine' && ownProfile && here === ownProfile) active = true;
+        if (target === '/mine' && ownProfile && here === ownProfile && targetFav === viewingFavorites) active = true;
         else if (target === '/albums' && ownAlbums && here === ownAlbums) active = true;
+        else if (target === '/smart-albums' && here.startsWith('/smart-album/')) active = true;
         else if (target === '/settings/profile' && here.startsWith('/settings/') && here !== '/settings/api' && here !== '/settings/shares') active = true;
         else if (target === '/manage' && here.startsWith('/manage')) active = true;
         else if (target === '/shares' && here === '/settings/shares') active = true;

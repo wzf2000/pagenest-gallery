@@ -12,6 +12,7 @@ require dirname(__DIR__) . '/src/bootstrap.php';
 use Gallery\Config;
 use Gallery\Database;
 use Gallery\Schema8;
+use Gallery\Schema9;
 
 umask(0077);
 
@@ -134,7 +135,7 @@ try {
                 'current_version' => 0,
                 'target_version' => Database::TARGET_VERSION,
                 'needs_migration' => true,
-                'migration_files' => array_map('basename', Schema8::files()),
+                'migration_files' => array_map('basename', array_merge(Schema8::files(), Schema9::files())),
             ], JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . "\n";
             exit(0);
         }
@@ -147,6 +148,13 @@ try {
         $integrity = (string) $ro->query('PRAGMA integrity_check')->fetchColumn();
         $fkErrors = $ro->query('PRAGMA foreign_key_check')->fetchAll();
         $ok = $integrity === 'ok' && $fkErrors === [] && $version <= Database::TARGET_VERSION;
+        $pendingFiles = [];
+        if ($version < 8) {
+            $pendingFiles = array_merge($pendingFiles, Schema8::files());
+        }
+        if ($version < 9) {
+            $pendingFiles = array_merge($pendingFiles, Schema9::files());
+        }
         echo json_encode([
             'ok' => $ok,
             'mode' => 'check',
@@ -156,7 +164,7 @@ try {
             'needs_migration' => $version < Database::TARGET_VERSION,
             'integrity_check' => $integrity,
             'foreign_key_errors' => count($fkErrors),
-            'migration_files' => array_map('basename', Schema8::files()),
+            'migration_files' => array_map('basename', $pendingFiles),
         ], JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . "\n";
         exit($ok ? 0 : 1);
     }

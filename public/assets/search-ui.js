@@ -2,8 +2,33 @@
 // User-controlled labels are always DOM text, never HTML.
 const TYPES = [['images', '图片'], ['albums', '相册'], ['users', '用户']];
 const SORTS = [['newest', '最新'], ['oldest', '最早'], ['title', '名称'], ['size', '大小']];
+const COLOR_SWATCHES = [
+  ['red', '#dc3030', '红色'],
+  ['orange', '#eb8228', '橙色'],
+  ['yellow', '#f0d232', '黄色'],
+  ['green', '#3caa4b', '绿色'],
+  ['teal', '#28a09b', '青色'],
+  ['blue', '#2d6ee1', '蓝色'],
+  ['purple', '#8746c8', '紫色'],
+  ['pink', '#e669a0', '粉色'],
+  ['brown', '#82502d', '棕色'],
+  ['gray', '#808080', '灰色'],
+  ['black', '#141414', '黑色'],
+  ['white', '#f2f2f2', '白色'],
+];
 const validId = (value) => typeof value === 'string' && /^[a-f0-9]{20}$/.test(value);
 let sequence = 0;
+
+function replaceColorToken(rawQuery, nextColor) {
+  const cleaned = String(rawQuery || '').replace(/(?:^|\s)color:(?:"[^"]*"|\S+)/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (!nextColor) return cleaned;
+  return (cleaned ? cleaned + ' ' : '') + 'color:' + nextColor;
+}
+
+function activeColorFromQuery(rawQuery) {
+  const match = String(rawQuery || '').match(/(?:^|\s)color:([a-z]+|#?[a-f0-9]{6})(?=\s|$)/i);
+  return match ? match[1].toLowerCase() : '';
+}
 
 function ui(ctx) {
   const el = (tag, className = '', text = '') => {
@@ -135,10 +160,54 @@ export async function renderSearch(ctx, root, version = ctx.state?.routeVersion)
   scope.value = params.get('scope') || 'public'; if (!scope.value) scope.value = 'public';
   if (type === 'users') scope.hidden = true;
   const submit = el('button', 'button primary', '搜索'); submit.type = 'submit';
-  form.append(input, sort, scope, submit); content.append(form);
+  form.append(input, sort, scope, submit);
+  if (type === 'images' && state.user && features.smart_albums !== false) {
+    const saveSmartBtn = button(typeof ctx.t === 'function' ? ctx.t('保存为智能相册') : '保存为智能相册', async () => {
+      try {
+        const { openSmartAlbumDialog } = await import('./ui/smart-albums-ui.js');
+        openSmartAlbumDialog(ctx, { initialQuery: input.value.trim(), initialSort: sort.value });
+      } catch (error) {
+        if (typeof ctx.notify === 'function') ctx.notify(error?.message || '无法打开智能相册弹窗', 'error');
+      }
+    }, 'secondary');
+    saveSmartBtn.id = 'save-smart-album-btn';
+    form.append(saveSmartBtn);
+  }
+  content.append(form);
+  if (type === 'images') {
+    const colorBar = el('div', 'pg-color-filter-bar');
+    colorBar.id = 'search-color-filter-bar';
+    colorBar.setAttribute('role', 'group');
+    colorBar.setAttribute('aria-label', typeof ctx.t === 'function' ? ctx.t('按主色筛选') : '按主色筛选');
+    const activeColor = activeColorFromQuery(q);
+    for (const [name, hex, label] of COLOR_SWATCHES) {
+      const dot = el('button', 'pg-color-dot' + (activeColor === name ? ' is-active' : ''));
+      dot.type = 'button';
+      dot.dataset.color = name;
+      dot.style.backgroundColor = hex;
+      const tip = typeof ctx.t === 'function' ? ctx.t(label) : label;
+      dot.title = tip;
+      dot.setAttribute('aria-label', tip);
+      dot.setAttribute('aria-pressed', String(activeColor === name));
+      dot.addEventListener('click', () => {
+        const nextVal = activeColor === name ? '' : name;
+        const nextQ = replaceColorToken(input.value, nextVal);
+        ctx.navigate(pageURL(type, params, { q: nextQ || null, sort: sort.value, scope: scope.value === 'mine' ? 'mine' : null, page: null }));
+      });
+      colorBar.append(dot);
+    }
+    if (activeColor) {
+      const clearColor = button(typeof ctx.t === 'function' ? ctx.t('清除颜色') : '清除颜色', () => {
+        const nextQ = replaceColorToken(input.value, '');
+        ctx.navigate(pageURL(type, params, { q: nextQ || null, sort: sort.value, scope: scope.value === 'mine' ? 'mine' : null, page: null }));
+      }, 'ghost small pg-color-clear-btn');
+      colorBar.append(clearColor);
+    }
+    content.append(colorBar);
+  }
   const help = el('details'); const summary = el('summary', 'muted', '高级搜索说明');
-  help.append(summary, el('p', 'muted form-hint', '多个条件取交集，带空格的值请加双引号。例如：title:"海边 日落" camera:Sony mime:image/webp panorama:1 album:旅行。'));
-  help.append(el('p', 'muted form-hint', '支持 title、description、user、tag、category、album、camera、mime、panorama、after、before、min_size、max_size、min_width、max_width、min_height、max_height、visibility。大小单位为字节；相册和用户只支持适用的条件。'));
+  help.append(summary, el('p', 'muted form-hint', '多个条件取交集，带空格的值请加双引号。例如：title:"海边 日落" color:blue favorite:1 camera:Sony mime:image/webp panorama:1 album:旅行。'));
+  help.append(el('p', 'muted form-hint', '支持 title、description、user、tag、category、album、color、favorite、camera、mime、panorama、after、before、min_size、max_size、min_width、max_width、min_height、max_height、visibility。颜色支持常见颜色名或 #RRGGBB；favorite:1 仅匹配个人收藏。'));
   content.append(help);
   const results = el('div'); results.setAttribute('aria-live', 'polite'); results.append(el('div', 'loading', '正在搜索…')); content.append(results);
   root.replaceChildren(bar, content);

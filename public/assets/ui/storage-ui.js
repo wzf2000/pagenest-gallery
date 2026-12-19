@@ -259,7 +259,95 @@ export async function renderPersonalStorage(ctx, body, version) {
     }
   }
 
-  body.replaceChildren(overviewCard, ...buildDistributionCards(ctx, data, { showOwner: false }), dupCard);
+  const nearDupCard = el('section', 'pg-settings-card pg-settings-card-wide');
+  nearDupCard.id = 'near-duplicates-card';
+  nearDupCard.append(
+    cardHead(ctx, t('视觉相似 / 近重复'), t('基于 64 位感知哈希（dHash）检测缩放、轻修或转码后的近似副本，不含完全相同的重复文件。')),
+    el('p', 'muted', t('正在检测视觉相似图片…'))
+  );
+
+  body.replaceChildren(overviewCard, ...buildDistributionCards(ctx, data, { showOwner: false }), dupCard, nearDupCard);
+  mountNearDuplicatesCard(ctx, nearDupCard, '/api/account/storage/near-duplicates?threshold=8', {
+    allowTrash: true,
+    onChanged: () => renderPersonalStorage(ctx, body, version),
+    isActive: active,
+  });
+}
+
+async function mountNearDuplicatesCard(ctx, card, endpoint, { allowTrash = false, showOwner = false, onChanged = null, isActive = () => true } = {}) {
+  const { el, t, api, bytes, routeLink, makeButton, notify, state } = ctx;
+  try {
+    const res = await api(endpoint, { signal: state.routeController?.signal });
+    if (!isActive() || !card.isConnected) return;
+    const groups = Array.isArray(res?.groups) ? res.groups : [];
+    const head = cardHead(ctx, t('视觉相似 / 近重复'), t('基于 64 位感知哈希（dHash）检测缩放、轻修或转码后的近似副本，不含完全相同的重复文件。'));
+    if (!groups.length) {
+      card.replaceChildren(head, el('p', 'muted', t('未检测到视觉相似的近重复图片。')));
+      return;
+    }
+    const nodes = [head];
+    for (const group of groups) {
+      const box = el('article', 'pg-dedupe-group pg-near-dup-group');
+      const gHead = el('div', 'pg-dedupe-group-head');
+      const gMeta = el('div', 'pg-dedupe-group-meta');
+      if (showOwner && group.username) {
+        gMeta.append(el('strong', '', `@${group.username}`));
+      }
+      gMeta.append(
+        el('strong', 'pg-tabular', `${group.count} ${t('张相似图片')} · ${t('最高相似度')} ${Number(group.similarity || 0)}%`),
+        el('span', 'badge pg-tabular', `d=${Number(group.min_distance || 0)}`),
+        el('span', 'muted pg-tabular', `${t('可释放')} ${bytes(group.reclaimable_bytes || 0)}`)
+      );
+      gHead.append(gMeta);
+
+      const list = el('div', 'pg-near-dup-grid');
+      for (const item of group.items || []) {
+        const tile = el('div', 'pg-near-dup-item');
+        const thumbLink = routeLink('', '/image/' + encodeURIComponent(item.id), 'pg-near-dup-thumb');
+        const img = el('img');
+        img.src = item.thumb_url;
+        img.alt = item.title || item.filename || item.id;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        thumbLink.append(img);
+
+        const info = el('div', 'pg-near-dup-info');
+        info.append(
+          el('span', 'pg-near-dup-title', item.title || item.filename || item.id),
+          el('span', 'muted pg-tabular', `${item.width || 0}×${item.height || 0} · ${bytes(item.size || 0)}`)
+        );
+        const actions = el('div', 'pg-near-dup-actions');
+        actions.append(routeLink(t('查看对比'), '/image/' + encodeURIComponent(item.id), 'button ghost small'));
+        if (allowTrash && item.id !== group.recommended_keep_id) {
+          const trashBtn = makeButton(t('移入回收站'), 'danger small', async () => {
+            await openConfirmModal(ctx, {
+              title: t('确认移入回收站'),
+              message: `${t('确定将')} “${item.title || item.filename || item.id}” ${t('移入回收站吗？')}`,
+              confirmLabel: t('移入回收站'),
+              danger: true,
+              onConfirm: async () => {
+                await api(`/api/images/${encodeURIComponent(item.id)}`, { method: 'DELETE', body: {} });
+                notify(t('已移入回收站'));
+                if (typeof onChanged === 'function') await onChanged();
+              },
+            });
+          });
+          actions.append(trashBtn);
+        }
+        tile.append(thumbLink, info, actions);
+        list.append(tile);
+      }
+      box.append(gHead, list);
+      nodes.push(box);
+    }
+    card.replaceChildren(...nodes);
+  } catch (error) {
+    if (!isActive() || !card.isConnected || error?.name === 'AbortError') return;
+    card.replaceChildren(
+      cardHead(ctx, t('视觉相似 / 近重复')),
+      el('p', 'muted', error?.message || t('暂无法加载视觉相似检测结果。'))
+    );
+  }
 }
 
 export async function renderAdminStorage(ctx, content, version) {
@@ -531,10 +619,23 @@ export async function renderAdminStorage(ctx, content, version) {
     }
     nodes.push(dedupeCard);
 
+    const nearDupCard = el('section', 'pg-settings-card pg-settings-card-wide');
+    nearDupCard.id = 'near-duplicates-card';
+    nearDupCard.append(
+      cardHead(ctx, t('视觉相似 / 近重复'), t('基于 64 位感知哈希（dHash）检测缩放、轻修或转码后的近似副本，不含完全相同的重复文件。')),
+      el('p', 'muted', t('正在检测视觉相似图片…'))
+    );
+    nodes.push(nearDupCard);
+
     // 5. Breakdown & Top Files
     nodes.push(...buildDistributionCards(ctx, analytics, { showOwner: true }));
 
     content.replaceChildren(...nodes);
+    mountNearDuplicatesCard(ctx, nearDupCard, '/api/manage/storage/near-duplicates?threshold=8', {
+      allowTrash: false,
+      showOwner: true,
+      isActive: active,
+    });
   }
 
   await load();

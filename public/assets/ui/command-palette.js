@@ -462,6 +462,26 @@ export function createCommandPalette({
         keywords: 'albums collection 相册',
       });
     }
+    if (state.user) {
+      navRoutes.push({
+        id: 'nav-favorites',
+        title: t('我的收藏'),
+        subtitle: '/mine?favorite=1',
+        path: '/mine?favorite=1',
+        icon: 'sparkles',
+        keywords: 'favorite star bookmark 收藏 星标 喜欢',
+      });
+    }
+    if (state.features.smart_albums !== false && state.features.search !== false) {
+      navRoutes.push({
+        id: 'nav-smart-albums',
+        title: t('智能相册'),
+        subtitle: '/smart-albums',
+        path: '/smart-albums',
+        icon: 'sparkles',
+        keywords: 'smart album dynamic filter 智能相册 动态相册',
+      });
+    }
     if (state.features.search !== false) {
       navRoutes.push({
         id: 'nav-search',

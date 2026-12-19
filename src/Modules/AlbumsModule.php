@@ -6,6 +6,7 @@ namespace Gallery\Modules;
 
 use Gallery\App;
 use Gallery\AlbumAccess;
+use Gallery\AuditLog;
 use Gallery\HttpError;
 use Gallery\ShareLinks;
 use PDO;
@@ -21,12 +22,18 @@ final class AlbumsModule
 
     public function handle(string $method, string $path): bool
     {
-        if (!preg_match('~^/api/albums(?:/([a-f0-9]{20})(/unlock)?)?/?$~D', $path, $match)) {
+        if (!preg_match('~^/api/albums(?:/([a-f0-9]{20})(/unlock|/order)?)?/?$~D', $path, $match)) {
             return false;
         }
         $this->app->requireFeature('albums');
         $id = $match[1] ?? null;
         if (isset($match[2])) {
+            if ($match[2] === '/order') {
+                if ($method !== 'PATCH') {
+                    throw new HttpError(405, '调整相册排序需要 PATCH 请求');
+                }
+                $this->reorder($id);
+            }
             if ($method !== 'POST') {
                 throw new HttpError(405, '解锁相册需要 POST 请求');
             }
@@ -173,10 +180,11 @@ final class AlbumsModule
                 }
             }
             $statement = $this->app->db->prepare(
-                'INSERT INTO albums (id, user_id, title, description, visibility, created_at, updated_at, parent_id, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                'INSERT INTO albums (id, user_id, title, description, visibility, default_sort, created_at, updated_at, parent_id, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
             );
             $statement->execute([
-                $id, $user['id'], $fields['title'], $fields['description'], $fields['visibility'], $now, $now,
+                $id, $user['id'], $fields['title'], $fields['description'], $fields['visibility'],
+                $fields['default_sort'] ?? 'recent', $now, $now,
                 $fields['parent_id'], $fields['password_hash'] ?? null,
             ]);
             $move = $this->app->db->prepare('UPDATE images SET album_id = ?, visibility = ?, updated_at = ? WHERE id = ? AND user_id = ?');
@@ -356,6 +364,13 @@ final class AlbumsModule
             }
             $fields['visibility'] = $visibility;
         }
+        if ($creating || array_key_exists('default_sort', $input)) {
+            $defaultSort = $input['default_sort'] ?? 'recent';
+            if (!is_string($defaultSort) || !in_array($defaultSort, ['recent', 'oldest', 'captured', 'title', 'manual'], true)) {
+                throw new HttpError(422, '默认排序方式无效');
+            }
+            $fields['default_sort'] = $defaultSort;
+        }
         if (array_key_exists('password', $input)) {
             $password = $input['password'];
             if ($password === null) {
@@ -369,6 +384,90 @@ final class AlbumsModule
             }
         }
         return $fields;
+    }
+
+    private function reorder(string $id): never
+    {
+        $this->app->authorizeMutation();
+        $input = $this->app->input();
+        if (array_diff(array_keys($input), ['image_ids', 'set_default_sort']) !== []) {
+            throw new HttpError(422, '排序参数包含不支持的字段');
+        }
+        $imageIds = $input['image_ids'] ?? null;
+        if (!is_array($imageIds) || !array_is_list($imageIds) || count($imageIds) < 1 || count($imageIds) > 500) {
+            throw new HttpError(422, '请提供 1–500 个有序图片标识');
+        }
+        foreach ($imageIds as $imgId) {
+            if (!is_string($imgId) || !preg_match('/^[a-f0-9]{20}$/D', $imgId)) {
+                throw new HttpError(422, '图片标识格式无效');
+            }
+        }
+        if (count(array_unique($imageIds)) !== count($imageIds)) {
+            throw new HttpError(422, '排序列表不能包含重复图片');
+        }
+        $setDefaultSort = $input['set_default_sort'] ?? false;
+        if (!is_bool($setDefaultSort)) {
+            throw new HttpError(422, 'set_default_sort 需为布尔值');
+        }
+
+        $now = $this->app->now();
+        $this->app->db->exec('BEGIN IMMEDIATE');
+        try {
+            $album = $this->owned($id);
+            $marks = implode(', ', array_fill(0, count($imageIds), '?'));
+            $check = $this->app->db->prepare(
+                "SELECT id FROM images WHERE id IN ($marks) AND album_id = ? AND user_id = ? AND deleted_at IS NULL"
+            );
+            $check->execute([...$imageIds, $album['id'], $album['user_id']]);
+            $foundIds = $check->fetchAll(PDO::FETCH_COLUMN);
+            $check->closeCursor();
+            if (count($foundIds) !== count($imageIds)) {
+                throw new HttpError(422, '排序列表包含不属于此相册或已删除的图片');
+            }
+
+            $restStmt = $this->app->db->prepare(
+                "SELECT id FROM images WHERE album_id = ? AND user_id = ? AND deleted_at IS NULL AND id NOT IN ($marks) "
+                . 'ORDER BY COALESCE(album_position, 2147483647) ASC, created_at DESC, id DESC'
+            );
+            $restStmt->execute([$album['id'], $album['user_id'], ...$imageIds]);
+            $remainingIds = $restStmt->fetchAll(PDO::FETCH_COLUMN);
+            $restStmt->closeCursor();
+
+            $updatePos = $this->app->db->prepare(
+                'UPDATE images SET album_position = ? WHERE id = ? AND album_id = ? AND user_id = ?'
+            );
+            $position = 1;
+            foreach ($imageIds as $imgId) {
+                $updatePos->execute([$position++, $imgId, $album['id'], $album['user_id']]);
+            }
+            foreach ($remainingIds as $imgId) {
+                $updatePos->execute([$position++, (string) $imgId, $album['id'], $album['user_id']]);
+            }
+
+            if ($setDefaultSort) {
+                $this->app->db->prepare("UPDATE albums SET default_sort = 'manual', updated_at = ? WHERE id = ? AND user_id = ?")
+                    ->execute([$now, $album['id'], $album['user_id']]);
+            } else {
+                $this->app->db->prepare('UPDATE albums SET updated_at = ? WHERE id = ? AND user_id = ?')
+                    ->execute([$now, $album['id'], $album['user_id']]);
+            }
+            AuditLog::record($this->app, 'album.reorder', 'album', $album['id'], [
+                'count' => count($imageIds),
+                'set_default_sort' => $setDefaultSort,
+            ]);
+            $this->app->db->exec('COMMIT');
+        } catch (\Throwable $error) {
+            if ($this->app->db->inTransaction()) {
+                $this->app->db->exec('ROLLBACK');
+            }
+            throw $error;
+        }
+
+        $this->app->json([
+            'ok' => true,
+            'ordered_count' => count($imageIds),
+            'album' => $this->view($this->find($id), false),
+        ]);
     }
 
     private function unlock(string $id): never
@@ -531,6 +630,7 @@ SQL);
             'parent' => count($breadcrumbs) > 1 ? $breadcrumbs[count($breadcrumbs) - 2] : null,
             'breadcrumbs' => $breadcrumbs, 'children' => $children,
             'password_protected' => !empty($album['password_hash']), 'locked' => false,
+            'default_sort' => (string) ($album['default_sort'] ?? 'recent'),
         ];
     }
 

@@ -23,6 +23,7 @@ function viewerIcon(name) {
     prev: ['m15 18-6-6 6-6'],
     next: ['m9 18 6-6-6-6'],
     sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z'],
+    star: ['m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2Z'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({
@@ -733,6 +734,55 @@ export function createLightboxViewer({
     inspectorBtn.setAttribute('aria-label', `${t(inspectorCollapsed ? '展开信息栏' : '收起信息栏')} (i)`);
     inspectorBtn.title = `${t(inspectorCollapsed ? '展开信息栏' : '收起信息栏')} (i)`;
     activeInspectorToggle = inspectorBtn;
+
+    if (image.owned && state.user && state.features.accounts !== false) {
+      const favBtn = makeButton('', `ghost small viewer-favorite-btn${image.is_favorite ? ' is-favorite' : ''}`, async () => {
+        if (favBtn.disabled) return;
+        favBtn.disabled = true;
+        const curFav = Boolean(state.currentImage?.is_favorite);
+        try {
+          const res = await api(`/api/images/${encodeURIComponent(image.id)}/favorite`, {
+            method: 'POST',
+            body: { favorite: !curFav },
+          });
+          const nextFav = Boolean(res?.favorite);
+          const updated = res?.image || { ...state.currentImage, is_favorite: nextFav };
+          state.currentImage = updated;
+          favBtn.classList.toggle('is-favorite', nextFav);
+          favBtn.setAttribute('aria-pressed', String(nextFav));
+          favBtn.title = `${t(nextFav ? '取消收藏' : '收藏')} (s)`;
+          favBtn.setAttribute('aria-label', `${t(nextFav ? '取消收藏' : '收藏')} (s)`);
+          state.galleryItems = state.galleryItems.map((item) => (item.id === updated.id ? { ...item, is_favorite: nextFav } : item));
+          if (state.listingViewer) {
+            state.listingViewer.dirty = true;
+            state.listingViewer.items = state.listingViewer.items.map((item) => (item.id === updated.id ? { ...item, is_favorite: nextFav } : item));
+          }
+          for (const card of $$(`.image-card[data-id="${updated.id}"]`)) {
+            if (card.galleryImage) card.galleryImage = { ...card.galleryImage, is_favorite: nextFav };
+            const cardFav = $('.card-fav-btn', card);
+            if (cardFav) {
+              cardFav.classList.toggle('is-favorite', nextFav);
+              cardFav.setAttribute('aria-pressed', String(nextFav));
+              cardFav.setAttribute('aria-label', t(nextFav ? '取消收藏' : '收藏'));
+            }
+          }
+          invalidateViewCache();
+          notify(t(nextFav ? '已加入收藏' : '已取消收藏'));
+        } catch (error) {
+          notify(error?.message || t('操作失败，请稍后重试。'), 'error');
+        } finally {
+          if (favBtn.isConnected) favBtn.disabled = false;
+        }
+      });
+      favBtn.id = 'viewer-favorite-btn';
+      favBtn.append(viewerIcon('star'));
+      const isFav = Boolean(image.is_favorite);
+      favBtn.setAttribute('aria-pressed', String(isFav));
+      favBtn.setAttribute('aria-label', `${t(isFav ? '取消收藏' : '收藏')} (s)`);
+      favBtn.title = `${t(isFav ? '取消收藏' : '收藏')} (s)`;
+      actions.append(favBtn);
+    }
+
     actions.append(inspectorBtn);
 
     const fullscreen = makeButton('', 'ghost small viewer-fullscreen', async () => {
@@ -1612,6 +1662,11 @@ export function createLightboxViewer({
       about.append(colorCard.node);
     }
 
+    const similarStrip = buildSimilarStrip(image, videoMedia, version);
+    if (similarStrip) {
+      about.append(similarStrip);
+    }
+
     const embed = el('section', 'viewer-tab-panel');
     embed.dataset.panel = 'embed';
     embed.hidden = true;
@@ -1863,13 +1918,17 @@ export function createLightboxViewer({
           const btn = el('button', 'inspector-swatch-btn');
           btn.type = 'button';
           btn.dataset.hex = hex;
-          btn.title = `${t('复制色值')} ${hex}`;
-          btn.setAttribute('aria-label', `${t('复制色值')} ${hex}`);
+          btn.title = `${t('按此颜色搜索')} ${hex}`;
+          btn.setAttribute('aria-label', `${t('按此颜色搜索')} ${hex}`);
           const chip = el('span', 'inspector-swatch-chip');
           chip.style.backgroundColor = hex;
           const codeSpan = el('span', 'inspector-swatch-hex pg-mono', hex);
           btn.append(chip, codeSpan);
-          btn.addEventListener('click', () => copyText(hex));
+          btn.addEventListener('click', () => {
+            const targetUrl = '/search/images?q=' + encodeURIComponent('color:' + hex.toLowerCase());
+            if (state.listingViewer) closeListingViewer({ skipHistory: true });
+            navigate(targetUrl);
+          });
           frag.append(btn);
         }
         swatchesWrap.replaceChildren(frag);
@@ -1889,6 +1948,53 @@ export function createLightboxViewer({
       node: card,
       destroy: () => photo.removeEventListener('load', onLoad),
     };
+  }
+
+  function buildSimilarStrip(image, videoMedia, version) {
+    if (videoMedia) return null;
+    const section = el('section', 'inspector-similar-strip');
+    section.id = 'viewer-similar-strip';
+    const heading = el('h3', 'inspector-section-title', t('相似图片'));
+    const body = el('div', 'inspector-similar-body');
+    body.append(el('span', 'muted form-hint', t('正在查找相似图片…')));
+    section.append(heading, body);
+
+    if (image.has_dhash === false) {
+      body.replaceChildren(el('span', 'muted form-hint', t('暂无相似图片')));
+      return section;
+    }
+
+    const req = api(`/api/images/${encodeURIComponent(image.id)}/similar?threshold=10&limit=12`, {
+      signal: state.routeController?.signal,
+    });
+    req.then((res) => {
+      if (!section.isConnected || version !== state.routeVersion) return;
+      const items = Array.isArray(res?.items) ? res.items : [];
+      if (!items.length) {
+        body.replaceChildren(el('span', 'muted form-hint', t('暂无视觉相似图片')));
+        return;
+      }
+      const grid = el('div', 'inspector-similar-grid');
+      for (const item of items) {
+        const link = routeLink('', imageViewerPath(item), 'inspector-similar-tile');
+        link.title = `${item.title || item.filename || item.id} · ${item.similarity ?? ''}%`;
+        const img = el('img');
+        img.src = item.thumb_url;
+        img.alt = item.title || item.filename || '';
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        if (item.sensitive_blurred) img.classList.add('sensitive-thumbnail');
+        const badge = el('span', 'inspector-similar-score pg-tabular', `${Math.round(Number(item.similarity || 0))}%`);
+        link.append(img, badge);
+        grid.append(link);
+      }
+      body.replaceChildren(grid);
+    }).catch((error) => {
+      if (!section.isConnected || error?.name === 'AbortError' || version !== state.routeVersion) return;
+      body.replaceChildren(el('span', 'muted form-hint', t('暂无视觉相似图片')));
+    });
+
+    return section;
   }
 
   function handleKeyDown(event) {
@@ -1926,6 +2032,15 @@ export function createLightboxViewer({
       event.preventDefault();
       triggerQuickCopy();
       return true;
+    }
+    if (lower === 's' && !event.shiftKey) {
+      const favBtn = $('#viewer-favorite-btn', activePageEl);
+      if (favBtn && !favBtn.disabled) {
+        event.preventDefault();
+        favBtn.click();
+        return true;
+      }
+      return false;
     }
     if (lower === 'f' && !event.shiftKey) {
       event.preventDefault();

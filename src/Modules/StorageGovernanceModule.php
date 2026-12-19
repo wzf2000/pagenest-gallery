@@ -24,6 +24,23 @@ final class StorageGovernanceModule
             }
             $this->app->json((new StorageGovernance($this->app))->personalBreakdown($user['id']));
         }
+        if ($path === '/api/account/storage/near-duplicates') {
+            $this->app->requireFeature('accounts');
+            $user = $this->app->requireUser();
+            if ($method !== 'GET') {
+                throw new HttpError(405, '视觉相似检测接口仅支持 GET 请求');
+            }
+            $thresholdRaw = $_GET['threshold'] ?? '8';
+            if (!is_string($thresholdRaw) || !preg_match('/^(?:0|[1-9][0-9]*)$/D', $thresholdRaw) || (int) $thresholdRaw > 24) {
+                throw new HttpError(422, '相似度阈值需为 0–24 的整数');
+            }
+            $threshold = (int) $thresholdRaw;
+            $groups = (new StorageGovernance($this->app))->nearDuplicateGroups($user['id'], $threshold, 50);
+            $this->app->json([
+                'threshold' => $threshold,
+                'groups' => $groups,
+            ]);
+        }
         if ($path === '/api/account/storage/dedupe') {
             $this->app->requireFeature('accounts');
             $user = $this->app->requireUser();

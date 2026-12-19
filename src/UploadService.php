@@ -374,6 +374,7 @@ final class UploadService
         $transcodedOriginal = null;
         $cleanOriginal = null;
         $image = null;
+        $visual = VisualIndex::emptyFields();
         try {
             $isHeic = MediaCapabilities::isHeicBytes(
                 $source,
@@ -454,6 +455,11 @@ final class UploadService
                 $image = self::orientImage($image, (int) ($capture['orientation'] ?? 1));
                 $width = imagesx($image);
                 $height = imagesy($image);
+                try {
+                    $visual = VisualIndex::extractFromGd($image);
+                } catch (Throwable) {
+                    $visual = VisualIndex::emptyFields();
+                }
             }
             if ($options['exif_mode'] === 'remove') {
                 if (!in_array($mime, ['image/jpeg','image/png','image/webp'], true)) {
@@ -539,6 +545,7 @@ final class UploadService
             'created_at' => $now,
             'updated_at' => $now,
         ];
+        $row += $visual;
         $row += $this->policy->fieldsForUpload();
         $row = $this->storage->store($row);
         $columns = array_keys($row);

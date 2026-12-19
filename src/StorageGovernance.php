@@ -336,6 +336,216 @@ final class StorageGovernance
         ];
     }
 
+    /**
+     * Find visually similar (near-duplicate) active images owned by the same user,
+     * excluding exact SHA-256 duplicate pairs. Uses 4x16-bit LSH buckets for sub-quadratic recall.
+     */
+    public function nearDuplicateGroups(?string $ownerId, int $threshold = 8, int $limit = 50): array
+    {
+        if ($threshold < 0 || $threshold > 24) {
+            throw new HttpError(422, '相似度阈值需为 0–24 的整数');
+        }
+        $limit = max(1, min(100, $limit));
+        $sql = 'SELECT i.id, i.user_id, u.username, i.title, i.filename, i.mime, i.size, i.width, i.height,'
+            . ' i.sha256, i.visibility, i.album_id, a.title AS album_title, i.created_at,'
+            . ' i.dhash, i.dhash_b0, i.dhash_b1, i.dhash_b2, i.dhash_b3'
+            . ' FROM images i'
+            . ' LEFT JOIN users u ON u.id = i.user_id'
+            . ' LEFT JOIN albums a ON a.id = i.album_id'
+            . " WHERE i.user_id IS NOT NULL AND i.deleted_at IS NULL AND i.mime LIKE 'image/%' AND i.dhash IS NOT NULL";
+        $params = [];
+        if ($ownerId !== null) {
+            $sql .= ' AND i.user_id = ?';
+            $params[] = $ownerId;
+        }
+        $sql .= ' ORDER BY i.created_at DESC, i.id DESC LIMIT 2000';
+        $stmt = $this->app->db->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $stmt->closeCursor();
+
+        if (count($rows) < 2) {
+            return [];
+        }
+
+        // Partition strictly per owner and group candidate pairs via the 4x16-bit LSH buckets.
+        $byOwner = [];
+        foreach ($rows as $row) {
+            $hash = strtolower((string) ($row['dhash'] ?? ''));
+            if (strlen($hash) !== 16 || !ctype_xdigit($hash)) {
+                continue;
+            }
+            $row['dhash'] = $hash;
+            $byOwner[(string) $row['user_id']][] = $row;
+        }
+
+        $out = [];
+        $base = $this->app->baseUrl();
+        foreach ($byOwner as $uid => $ownerRows) {
+            $n = count($ownerRows);
+            if ($n < 2) {
+                continue;
+            }
+            $buckets = [];
+            for ($i = 0; $i < $n; $i++) {
+                $r = $ownerRows[$i];
+                $b0 = (int) ($r['dhash_b0'] ?? hexdec(substr($r['dhash'], 0, 4)));
+                $b1 = (int) ($r['dhash_b1'] ?? hexdec(substr($r['dhash'], 4, 4)));
+                $b2 = (int) ($r['dhash_b2'] ?? hexdec(substr($r['dhash'], 8, 4)));
+                $b3 = (int) ($r['dhash_b3'] ?? hexdec(substr($r['dhash'], 12, 4)));
+                $buckets["0:$b0"][] = $i;
+                $buckets["1:$b1"][] = $i;
+                $buckets["2:$b2"][] = $i;
+                $buckets["3:$b3"][] = $i;
+            }
+
+            $parent = range(0, $n - 1);
+            $find = static function (int $x) use (&$parent): int {
+                while ($parent[$x] !== $x) {
+                    $parent[$x] = $parent[$parent[$x]];
+                    $x = $parent[$x];
+                }
+                return $x;
+            };
+            $union = static function (int $a, int $b) use (&$parent, $find): void {
+                $ra = $find($a);
+                $rb = $find($b);
+                if ($ra !== $rb) {
+                    $parent[$rb] = $ra;
+                }
+            };
+
+            $seenPairs = [];
+            $edgeDistances = [];
+            foreach ($buckets as $indices) {
+                $count = count($indices);
+                if ($count < 2 || $count > 200) {
+                    continue;
+                }
+                for ($x = 0; $x < $count; $x++) {
+                    $i = $indices[$x];
+                    for ($y = $x + 1; $y < $count; $y++) {
+                        $j = $indices[$y];
+                        $a = min($i, $j);
+                        $b = max($i, $j);
+                        $pairKey = "$a:$b";
+                        if (isset($seenPairs[$pairKey])) {
+                            continue;
+                        }
+                        $seenPairs[$pairKey] = true;
+                        if ($ownerRows[$a]['sha256'] === $ownerRows[$b]['sha256']) {
+                            continue;
+                        }
+                        $dist = VisualIndex::hammingDistance($ownerRows[$a]['dhash'], $ownerRows[$b]['dhash']);
+                        if ($dist !== null && $dist <= $threshold) {
+                            $union($a, $b);
+                            $edgeDistances[$pairKey] = $dist;
+                        }
+                    }
+                }
+            }
+
+            if ($edgeDistances === []) {
+                continue;
+            }
+            $components = [];
+            for ($i = 0; $i < $n; $i++) {
+                $root = $find($i);
+                $components[$root][] = $i;
+            }
+
+            foreach ($components as $memberIndices) {
+                if (count($memberIndices) < 2) {
+                    continue;
+                }
+                $uniqueSha = [];
+                foreach ($memberIndices as $idx) {
+                    $uniqueSha[$ownerRows[$idx]['sha256']] = true;
+                }
+                if (count($uniqueSha) < 2) {
+                    continue;
+                }
+                // Compute min/max distance within component.
+                $minDist = 64;
+                $maxDist = 0;
+                $perItemBest = [];
+                for ($x = 0; $x < count($memberIndices); $x++) {
+                    $i = $memberIndices[$x];
+                    for ($y = $x + 1; $y < count($memberIndices); $y++) {
+                        $j = $memberIndices[$y];
+                        $dist = VisualIndex::hammingDistance($ownerRows[$i]['dhash'], $ownerRows[$j]['dhash']);
+                        if ($dist === null) {
+                            continue;
+                        }
+                        if ($ownerRows[$i]['sha256'] !== $ownerRows[$j]['sha256']) {
+                            $minDist = min($minDist, $dist);
+                            $maxDist = max($maxDist, $dist);
+                        }
+                        $perItemBest[$i] = isset($perItemBest[$i]) ? min($perItemBest[$i], $dist) : $dist;
+                        $perItemBest[$j] = isset($perItemBest[$j]) ? min($perItemBest[$j], $dist) : $dist;
+                    }
+                }
+                usort($memberIndices, static function (int $a, int $b) use ($ownerRows): int {
+                    $cmp = ((int) $ownerRows[$b]['size']) <=> ((int) $ownerRows[$a]['size']);
+                    if ($cmp !== 0) {
+                        return $cmp;
+                    }
+                    $cmp = strcmp((string) $ownerRows[$a]['created_at'], (string) $ownerRows[$b]['created_at']);
+                    return $cmp !== 0 ? $cmp : strcmp((string) $ownerRows[$a]['id'], (string) $ownerRows[$b]['id']);
+                });
+
+                $items = [];
+                $totalBytes = 0;
+                foreach ($memberIndices as $idx) {
+                    $row = $ownerRows[$idx];
+                    $size = (int) $row['size'];
+                    $totalBytes += $size;
+                    $bestDist = $perItemBest[$idx] ?? $minDist;
+                    $encodedId = rawurlencode((string) $row['id']);
+                    $items[] = [
+                        'id' => (string) $row['id'],
+                        'title' => (string) $row['title'],
+                        'filename' => (string) $row['filename'],
+                        'mime' => (string) $row['mime'],
+                        'size' => $size,
+                        'width' => (int) $row['width'],
+                        'height' => (int) $row['height'],
+                        'sha256' => (string) $row['sha256'],
+                        'visibility' => (string) $row['visibility'],
+                        'album_id' => $row['album_id'],
+                        'album_title' => $row['album_title'],
+                        'created_at' => (string) $row['created_at'],
+                        'distance' => $bestDist,
+                        'similarity' => round((64 - $bestDist) / 64 * 100, 1),
+                        'thumb_url' => $base . '/media/' . $encodedId . '/thumb',
+                        'url_viewer' => $base . '/image/' . $encodedId,
+                    ];
+                }
+                $keepSize = $items[0]['size'] ?? 0;
+                $out[] = [
+                    'user_id' => $uid,
+                    'username' => (string) ($ownerRows[$memberIndices[0]]['username'] ?? ''),
+                    'count' => count($items),
+                    'min_distance' => $minDist,
+                    'max_distance' => $maxDist,
+                    'similarity' => round((64 - $minDist) / 64 * 100, 1),
+                    'total_bytes' => $totalBytes,
+                    'reclaimable_bytes' => max(0, $totalBytes - $keepSize),
+                    'recommended_keep_id' => $items[0]['id'],
+                    'items' => $items,
+                ];
+            }
+        }
+
+        usort($out, static function (array $a, array $b): int {
+            if ($a['min_distance'] !== $b['min_distance']) {
+                return $a['min_distance'] <=> $b['min_distance'];
+            }
+            return $b['reclaimable_bytes'] <=> $a['reclaimable_bytes'];
+        });
+        return array_slice($out, 0, $limit);
+    }
+
     private function duplicateGroupsForOwner(?string $ownerId, int $limit): array
     {
         $sql = 'SELECT i.user_id, u.username, i.sha256, COUNT(*) AS cnt, COALESCE(SUM(i.size), 0) AS total_bytes'

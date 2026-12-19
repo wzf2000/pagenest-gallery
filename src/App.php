@@ -31,6 +31,7 @@ use Gallery\Modules\TrashModule;
 use Gallery\Modules\TimelineModule;
 use Gallery\Modules\ExportModule;
 use Gallery\Modules\ShareLinksModule;
+use Gallery\Modules\SmartAlbumsModule;
 use Gallery\Modules\AiModule;
 use Gallery\Modules\WebhooksModule;
 use Gallery\Migration\LegacyRoutes;
@@ -129,9 +130,9 @@ final class App
         }
         if ((new AccessConsent($this))->gate($method, $path)) return;
         $this->contentReadCache = $method === 'GET'
-            && (bool) preg_match('#^/api/(?:images|albums|users|library|tags|categories|search|timeline)(?:/|$)#D', $path);
+            && (bool) preg_match('#^/api/(?:images|albums|smart-albums|users|library|tags|categories|search|timeline)(?:/|$)#D', $path);
         $this->albumRows = $this->managerReads = $this->imageOwnerRows = [];
-        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|timeline|shares|s/[A-Za-z0-9_-]{8,64}|upload|login|signup|api-v1|plugin|trash|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|storage|shares)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
+        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|timeline|shares|smart-albums|smart-album/[a-f0-9]{20}|s/[A-Za-z0-9_-]{8,64}|upload|login|signup|api-v1|plugin|trash|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|storage|shares)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
         $isPage = $isPage || ($legacyAlias !== null && $legacyAlias['kind'] !== 'media');
         $isShareVisitor = ($this->features['share_links'] ?? false) && (
             preg_match('#^/s/[A-Za-z0-9_-]{8,64}(?:/media/[a-f0-9]{20}/(?:original|thumb|medium))?$#D', $path) === 1
@@ -148,7 +149,7 @@ final class App
                 header('X-Robots-Tag: noindex, nofollow');
                 header('Referrer-Policy: no-referrer');
             }
-            if (!$sharedRead && ($path === '/api/library' || preg_match('#^/api/(?:images|albums|users|account|tags|categories|pages|uploads|search|trash|timeline|export|shares)(?:/|$)#D', $path))) {
+            if (!$sharedRead && ($path === '/api/library' || preg_match('#^/api/(?:images|albums|smart-albums|users|account|tags|categories|pages|uploads|search|trash|timeline|export|shares)(?:/|$)#D', $path))) {
                 throw new HttpError(401, '请先登录以访问本站内容');
             }
             if (!$sharedRead && $isPage && !in_array($path, ['/consent', '/login', '/signup', '/account/password-forgot', '/account/password-reset', '/account/email-confirm', '/account/email-pending', '/account/two-factor'], true)) {
@@ -226,7 +227,7 @@ final class App
             }
             $this->json(['public' => ['images' => $publicImages], 'mine' => $mine]);
         }
-        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, SharingModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
+        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
             $module = new $moduleClass($this);
             if ($module->handle($method, $path)) {
                 return;
@@ -623,10 +624,15 @@ final class App
         } elseif ($parentVisibility === 'unlisted' && $effective === 'public') {
             $effective = 'unlisted';
         }
-        return $view + (new ContentMetadata($this))->view($row) + (new MediaDetails($this))->view($row) + [
+        $owned = $this->user !== null && $row['user_id'] === $this->user['id'];
+        $result = $view + (new ContentMetadata($this))->view($row) + (new MediaDetails($this))->view($row) + [
             'captured_at' => ($row['exif_mode'] ?? 'preserve') === 'preserve' ? ($row['captured_at'] ?? null) : null,
             'ai_caption' => (string) ($row['ai_caption'] ?? ''),
             'ocr_text' => (string) ($row['ocr_text'] ?? ''),
+            'dominant_color' => is_string($row['dominant_color'] ?? null) && $row['dominant_color'] !== '' ? $row['dominant_color'] : null,
+            'color_hue' => isset($row['color_hue']) && $row['color_hue'] !== null ? (int) $row['color_hue'] : null,
+            'palette' => VisualIndex::decodePalette($row['palette_json'] ?? null),
+            'has_dhash' => is_string($row['dhash'] ?? null) && strlen($row['dhash']) === 16,
             'url' => $base . '/media/' . $id . '/original',
             'url_viewer' => $base . (new SiteRoutes($this))->viewer('image', $row['id'], $row['title']),
             'thumb_url' => $base . '/media/' . $id . '/thumb',
@@ -634,8 +640,12 @@ final class App
             'effective_visibility' => $effective,
             'album_visibility' => $parentVisibility,
             'album_title' => $album['title'] ?? null,
-            'owned' => $this->user !== null && $row['user_id'] === $this->user['id'],
+            'owned' => $owned,
             'owner' => $owner,
         ];
+        if ($owned) {
+            $result['is_favorite'] = (bool) ($row['is_favorite'] ?? false);
+        }
+        return $result;
     }
 }
