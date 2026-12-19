@@ -14,6 +14,7 @@ final class UploadService
     private ContentMetadata $metadata;
     private MediaPolicy $policy;
     private MediaDetails $details;
+    private ?array $dropContext = null;
     private const TYPES = [
         'image/jpeg' => 'jpg',
         'image/png' => 'png',
@@ -97,6 +98,20 @@ final class UploadService
     {
         $this->assertUploadAllowed();
         return $this->process($files, $input, null, $onStored);
+    }
+
+    /** Trusted collaborative drop-link upload: enforces owner quota & album binding without guest_uploads. */
+    public function uploadForDrop(array $files, array $input, array $dropContext, ?\Closure $onStored = null): array
+    {
+        $this->app->requireFeature('uploads');
+        $this->app->requireFeature('drop_links');
+        $this->app->requireFeature('albums');
+        $this->dropContext = $dropContext;
+        try {
+            return $this->process($files, $input, null, $onStored);
+        } finally {
+            $this->dropContext = null;
+        }
     }
 
     /** Trusted chunk/import handlers only: never pass a request-supplied path. */
@@ -195,14 +210,35 @@ final class UploadService
         if ($files === [] || count($files) > $this->app->config['max_batch']) {
             throw new HttpError(422, '本次上传的文件数量超出限制');
         }
-        $visibility = $this->visibility($input['visibility'] ?? 'public');
-        $albumId = $this->albumId($input['album_id'] ?? null);
-        $description = $this->text($input['description'] ?? '', 5_000, '描述');
-        $title = isset($input['title']) ? $this->text($input['title'], 200, '标题') : null;
-        $this->metadata->validateInput($input);
-        $options = $this->details->validateUpload($input);
-        if ($this->app->user === null && array_key_exists('deduplicate', $input) && $options['deduplicate']) {
-            throw new HttpError(422, '请登录后使用本人图库重复检测');
+        if ($this->dropContext !== null) {
+            $visibility = (string) ($this->dropContext['visibility'] ?? 'private');
+            if (!in_array($visibility, ['public', 'unlisted', 'private'], true)) {
+                $visibility = 'private';
+            }
+            $albumId = (string) ($this->dropContext['album_id'] ?? '');
+            $description = $this->text($input['description'] ?? '', 5_000, '描述');
+            $title = isset($input['title']) ? $this->text($input['title'], 200, '标题') : null;
+            $options = [
+                'sensitive' => false,
+                'expires_at' => null,
+                'exif_mode' => 'preserve',
+                'is_panorama' => false,
+                'deduplicate' => false,
+            ];
+            $input = [
+                'description' => $description,
+                'title' => $title ?? '',
+            ];
+        } else {
+            $visibility = $this->visibility($input['visibility'] ?? 'public');
+            $albumId = $this->albumId($input['album_id'] ?? null);
+            $description = $this->text($input['description'] ?? '', 5_000, '描述');
+            $title = isset($input['title']) ? $this->text($input['title'], 200, '标题') : null;
+            $this->metadata->validateInput($input);
+            $options = $this->details->validateUpload($input);
+            if ($this->app->user === null && array_key_exists('deduplicate', $input) && $options['deduplicate']) {
+                throw new HttpError(422, '请登录后使用本人图库重复检测');
+            }
         }
         $this->policy->beforeUpload(count($files));
         $written = [];
@@ -250,6 +286,12 @@ final class UploadService
         }
         $addedBytes = 0;
         $routes = new SiteRoutes($this->app);
+        $ownerId = $this->dropContext !== null
+            ? ((string) ($this->dropContext['owner_id'] ?? '') ?: null)
+            : ($this->app->user['id'] ?? null);
+        $ownerUsername = $this->dropContext !== null
+            ? (string) ($this->dropContext['owner_username'] ?? '')
+            : (string) ($this->app->user['username'] ?? '');
         foreach ($items as $item) {
             if (!empty($item['duplicate_reused'])) {
                 continue;
@@ -267,12 +309,12 @@ final class UploadService
                 'moderation_status' => $item['moderation_status'] ?? 'approved',
                 'album_id' => $item['album_id'],
                 'user_id' => $item['user_id'],
-                'username' => $this->app->user['username'] ?? '',
+                'username' => $ownerUsername,
                 'url_viewer' => $this->app->baseUrl() . $routes->viewer('image', (string) $item['id'], (string) $item['title']),
             ]);
         }
-        if ($this->app->user !== null && $addedBytes > 0) {
-            $usage = StorageQuota::userUsage($this->app, $this->app->user['id']);
+        if ($ownerId !== null && $addedBytes > 0) {
+            $usage = StorageQuota::userUsage($this->app, $ownerId);
             $limit = $usage['limit_bytes'];
             if ($limit !== null && $limit > 0 && ($usage['usage_percent'] ?? 0.0) >= 80.0) {
                 $prevUsed = max(0, (int) $usage['used_bytes'] - $addedBytes);
@@ -281,8 +323,8 @@ final class UploadService
                     || ($prevPct < 95.0 && $usage['usage_percent'] >= 95.0);
                 if ($crossed) {
                     Webhooks::dispatch($this->app, 'quota.warning', [
-                        'user_id' => $this->app->user['id'],
-                        'username' => $this->app->user['username'] ?? '',
+                        'user_id' => $ownerId,
+                        'username' => $ownerUsername,
                         'used_bytes' => $usage['used_bytes'],
                         'limit_bytes' => $limit,
                         'remaining_bytes' => $usage['remaining_bytes'],
@@ -425,7 +467,7 @@ final class UploadService
             } catch (\UnexpectedValueException) {
                 throw new HttpError(415, '图片的拍摄信息结构无效，请检查文件后重新上传');
             }
-            if (!$isVideo && $this->app->user !== null && $options['exif_mode'] === 'preserve'
+            if (!$isVideo && $this->dropContext === null && $this->app->user !== null && $options['exif_mode'] === 'preserve'
                 && ($this->details->preferences()['store_location'] ?? false) === true) {
                 $location = ImageMetadata::readLocation($source, $mime);
             }
@@ -454,7 +496,9 @@ final class UploadService
                 }
                 $extension = self::TYPES[$mime];
             }
-            $duplicate = $this->duplicate($sourceHash, $visibility, $albumId, $input, $options, $title, $description);
+            $duplicate = $this->dropContext === null
+                ? $this->duplicate($sourceHash, $visibility, $albumId, $input, $options, $title, $description)
+                : null;
             if ($duplicate !== null) return $duplicate + ['duplicate_reused' => true];
             if (!$isVideo) {
                 $image = self::orientImage($image, (int) ($capture['orientation'] ?? 1));
@@ -482,7 +526,10 @@ final class UploadService
                 $size = filesize($source);
                 if ($size === false || $size < 1 || $size > $this->app->config['max_upload_bytes']) throw new HttpError(413, '处理后的图片超过上传大小限制');
             }
-            StorageQuota::assertAvailable($this->app, $this->app->user['id'] ?? null, (int) $size);
+            $effectiveUserId = $this->dropContext !== null
+                ? (string) ($this->dropContext['owner_id'] ?? '')
+                : ($this->app->user['id'] ?? null);
+            StorageQuota::assertAvailable($this->app, $effectiveUserId === '' ? null : $effectiveUserId, (int) $size);
             $this->policy->applyWatermark($image);
             // Video previews may be decoded at a bounded lower resolution.
             // Keep source dimensions in metadata and use actual frame pixels
@@ -520,11 +567,14 @@ final class UploadService
         }
         $filename = $this->filename($rawName);
         $defaultTitle = pathinfo($filename, PATHINFO_FILENAME);
-        $token = $this->app->user === null ? bin2hex(random_bytes(24)) : null;
+        $effectiveUserId = $this->dropContext !== null
+            ? (string) ($this->dropContext['owner_id'] ?? '')
+            : ($this->app->user['id'] ?? null);
+        $token = ($this->dropContext === null && $this->app->user === null) ? bin2hex(random_bytes(24)) : null;
         $now = $this->app->now();
         $row = [
             'id' => $id,
-            'user_id' => $this->app->user['id'] ?? null,
+            'user_id' => $effectiveUserId === '' ? null : $effectiveUserId,
             'album_id' => $albumId,
             'title' => $title !== null && $title !== '' ? $title : ($defaultTitle !== '' ? $defaultTitle : '未命名图片'),
             'description' => $description,
@@ -553,7 +603,11 @@ final class UploadService
             'updated_at' => $now,
         ];
         $row += $visual;
-        $row += $this->policy->fieldsForUpload();
+        $policyFields = $this->policy->fieldsForUpload();
+        if ($this->dropContext !== null && !empty($this->dropContext['require_moderation'])) {
+            $policyFields['moderation_status'] = 'pending';
+        }
+        $row += $policyFields;
         $row = $this->storage->store($row);
         $columns = array_keys($row);
         $query = $this->app->db->prepare('INSERT INTO images (' . implode(', ', $columns) . ') VALUES (' . implode(', ', array_fill(0, count($columns), '?')) . ')');

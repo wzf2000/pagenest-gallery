@@ -9,6 +9,8 @@ use PDO;
 final class ShareLinks
 {
     private const MAX_LINKS_PER_USER = 500;
+    public const PROOF_COOKIE = 'pn_proof_client';
+    private const MAX_PROOF_PICKS = 500;
 
     public function __construct(private readonly App $app)
     {
@@ -70,7 +72,7 @@ final class ShareLinks
 
     public function create(array $user, array $input): array
     {
-        $allowed = ['target_type', 'target_id', 'label', 'expires_at', 'expires_in', 'password', 'allow_download'];
+        $allowed = ['target_type', 'target_id', 'label', 'expires_at', 'expires_in', 'password', 'allow_download', 'allow_proofing', 'proofing_max_picks'];
         if ($input === [] || array_diff(array_keys($input), $allowed) !== []) {
             throw new HttpError(422, '分享链接参数无效');
         }
@@ -89,7 +91,16 @@ final class ShareLinks
         $allowDownload = array_key_exists('allow_download', $input)
             ? MediaDetails::boolean($input['allow_download'], '允许下载')
             : true;
-        $expiresAt = $this->parseExpiry($input);
+        $allowProofing = array_key_exists('allow_proofing', $input)
+            ? MediaDetails::boolean($input['allow_proofing'], '允许客户选片')
+            : false;
+        if ($allowProofing) {
+            $this->app->requireFeature('client_proofing');
+        }
+        $proofingMaxPicks = array_key_exists('proofing_max_picks', $input)
+            ? $this->validateProofingMaxPicks($input['proofing_max_picks'])
+            : 0;
+        $expiresAt = self::parseExpiry($input);
 
         $passwordHash = null;
         if (array_key_exists('password', $input) && $input['password'] !== null && $input['password'] !== '') {
@@ -109,8 +120,8 @@ final class ShareLinks
             }
 
             $stmt = $this->app->db->prepare(
-                'INSERT INTO share_links (id, token, user_id, target_type, target_id, label, password_hash, allow_download, expires_at, revoked_at, view_count, last_viewed_at, created_at) '
-                . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?)'
+                'INSERT INTO share_links (id, token, user_id, target_type, target_id, label, password_hash, allow_download, allow_proofing, proofing_max_picks, expires_at, revoked_at, view_count, last_viewed_at, created_at) '
+                . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?)'
             );
             $stmt->execute([
                 $id,
@@ -121,6 +132,8 @@ final class ShareLinks
                 $label,
                 $passwordHash,
                 (int) $allowDownload,
+                (int) $allowProofing,
+                $proofingMaxPicks,
                 $expiresAt,
                 $now,
             ]);
@@ -128,6 +141,8 @@ final class ShareLinks
                 'share_id' => $id,
                 'label' => $label,
                 'allow_download' => $allowDownload,
+                'allow_proofing' => $allowProofing,
+                'proofing_max_picks' => $proofingMaxPicks,
                 'has_password' => $passwordHash !== null,
                 'expires_at' => $expiresAt,
             ], $user);
@@ -158,7 +173,7 @@ final class ShareLinks
 
     public function update(array $user, string $id, array $input): array
     {
-        $allowed = ['label', 'expires_at', 'expires_in', 'allow_download', 'password', 'clear_password', 'revoked'];
+        $allowed = ['label', 'expires_at', 'expires_in', 'allow_download', 'allow_proofing', 'proofing_max_picks', 'password', 'clear_password', 'revoked'];
         if ($input === [] || array_diff(array_keys($input), $allowed) !== []) {
             throw new HttpError(422, '分享链接更新字段无效');
         }
@@ -175,9 +190,21 @@ final class ShareLinks
             $sets[] = 'allow_download = ?';
             $params[] = (int) MediaDetails::boolean($input['allow_download'], '允许下载');
         }
+        if (array_key_exists('allow_proofing', $input)) {
+            $allowProofing = MediaDetails::boolean($input['allow_proofing'], '允许客户选片');
+            if ($allowProofing) {
+                $this->app->requireFeature('client_proofing');
+            }
+            $sets[] = 'allow_proofing = ?';
+            $params[] = (int) $allowProofing;
+        }
+        if (array_key_exists('proofing_max_picks', $input)) {
+            $sets[] = 'proofing_max_picks = ?';
+            $params[] = $this->validateProofingMaxPicks($input['proofing_max_picks']);
+        }
         if (array_key_exists('expires_at', $input) || array_key_exists('expires_in', $input)) {
             $sets[] = 'expires_at = ?';
-            $params[] = $this->parseExpiry($input);
+            $params[] = self::parseExpiry($input);
         }
 
         $clearPassword = ($input['clear_password'] ?? false) === true;
@@ -309,9 +336,45 @@ final class ShareLinks
                 'UPDATE share_links SET view_count = view_count + 1, last_viewed_at = ? WHERE id = ? AND revoked_at IS NULL'
             );
             $upd->execute([$now, $share['id']]);
+            $this->recordDailyStat((string) $share['id'], 'views');
             $share['view_count'] = (int) $share['view_count'] + 1;
             $share['last_viewed_at'] = $now;
         }
+
+        $proofingEnabled = ($this->app->features['client_proofing'] ?? false) && (bool) (int) ($share['allow_proofing'] ?? 0);
+        $proofingMaxPicks = (int) ($share['proofing_max_picks'] ?? 0);
+        $clientKey = $proofingEnabled ? $this->readProofClientKey() : null;
+        $clientPicks = [];
+        $clientLabel = '';
+        $pickedCount = 0;
+        if ($proofingEnabled && $clientKey !== null) {
+            $pickStmt = $this->app->db->prepare(
+                'SELECT p.image_id, p.picked, p.rating, p.comment, p.client_label '
+                . 'FROM share_proofing_picks p JOIN images i ON i.id = p.image_id '
+                . 'WHERE p.share_id = ? AND p.client_key = ? AND i.deleted_at IS NULL'
+            );
+            $pickStmt->execute([$share['id'], $clientKey]);
+            foreach ($pickStmt->fetchAll(PDO::FETCH_ASSOC) as $pRow) {
+                $isPicked = (bool) (int) $pRow['picked'];
+                if ($isPicked) {
+                    $pickedCount++;
+                }
+                if ($clientLabel === '' && $pRow['client_label'] !== '') {
+                    $clientLabel = (string) $pRow['client_label'];
+                }
+                $clientPicks[$pRow['image_id']] = [
+                    'picked' => $isPicked,
+                    'rating' => (int) $pRow['rating'],
+                    'comment' => (string) $pRow['comment'],
+                ];
+            }
+        }
+        $proofingMeta = [
+            'enabled' => $proofingEnabled,
+            'max_picks' => $proofingMaxPicks,
+            'picked_count' => $pickedCount,
+            'client_label' => $clientLabel,
+        ];
 
         $shareSummary = [
             'id' => $share['id'],
@@ -320,6 +383,8 @@ final class ShareLinks
             'label' => $share['label'],
             'has_password' => $hasPassword,
             'allow_download' => $allowDownload,
+            'allow_proofing' => $proofingEnabled,
+            'proofing_max_picks' => $proofingMaxPicks,
             'expires_at' => $share['expires_at'],
             'view_count' => (int) $share['view_count'],
             'last_viewed_at' => $share['last_viewed_at'],
@@ -328,9 +393,13 @@ final class ShareLinks
 
         if ($share['target_type'] === 'image') {
             $item = $this->visitorImageView($resolved['image'], $share['token'], $allowDownload);
+            if ($proofingEnabled) {
+                $item['proofing'] = $clientPicks[$item['id']] ?? ['picked' => false, 'rating' => 0, 'comment' => ''];
+            }
             return [
                 'locked' => false,
                 'share' => $shareSummary,
+                'proofing' => $proofingMeta,
                 'target' => $item,
                 'album' => null,
                 'items' => [$item],
@@ -359,7 +428,13 @@ final class ShareLinks
         $page = max(1, min($page, $pages));
         $slice = array_slice($visibleRows, ($page - 1) * $perPage, $perPage);
         $items = array_map(
-            fn (array $row): array => $this->visitorImageView($row, $share['token'], $allowDownload),
+            function (array $row) use ($share, $allowDownload, $proofingEnabled, $clientPicks): array {
+                $view = $this->visitorImageView($row, $share['token'], $allowDownload);
+                if ($proofingEnabled) {
+                    $view['proofing'] = $clientPicks[$row['id']] ?? ['picked' => false, 'rating' => 0, 'comment' => ''];
+                }
+                return $view;
+            },
             $slice
         );
 
@@ -401,6 +476,7 @@ final class ShareLinks
         return [
             'locked' => false,
             'share' => $shareSummary,
+            'proofing' => $proofingMeta,
             'target' => $albumView,
             'album' => $albumView,
             'items' => $items,
@@ -755,6 +831,9 @@ final class ShareLinks
         }
 
         $base = $this->app->baseUrl();
+        $shareIds = array_column($rows, 'id');
+        $proofingStats = $this->batchProofingStats($shareIds);
+        $dailyStats30 = $this->batchDailyStats($shareIds, 30);
         $out = [];
         foreach ($rows as $row) {
             $expired = $row['expires_at'] !== null && !self::isFutureTime((string) $row['expires_at']);
@@ -798,6 +877,7 @@ final class ShareLinks
             }
 
             $shareUrl = $base . '/s/' . rawurlencode($row['token']);
+            $pStat = $proofingStats[$row['id']] ?? ['picked_rows' => 0, 'picked_images' => 0, 'clients' => 0];
             $out[] = [
                 'id' => $row['id'],
                 'token' => $row['token'],
@@ -807,6 +887,12 @@ final class ShareLinks
                 'target_id' => $row['target_id'],
                 'label' => $row['label'],
                 'allow_download' => (bool) (int) $row['allow_download'],
+                'allow_proofing' => (bool) (int) ($row['allow_proofing'] ?? 0),
+                'proofing_max_picks' => (int) ($row['proofing_max_picks'] ?? 0),
+                'proofing_picks_count' => $pStat['picked_rows'],
+                'proofing_picked_images' => $pStat['picked_images'],
+                'proofing_clients_count' => $pStat['clients'],
+                'insights_30d' => $dailyStats30[$row['id']] ?? [],
                 'has_password' => !empty($row['password_hash']),
                 'expires_at' => $row['expires_at'],
                 'expired' => $expired,
@@ -851,7 +937,7 @@ final class ShareLinks
         return password_hash($value, defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_DEFAULT);
     }
 
-    private function parseExpiry(array $input): ?string
+    public static function parseExpiry(array $input): ?string
     {
         if (array_key_exists('expires_at', $input) && array_key_exists('expires_in', $input)) {
             throw new HttpError(422, '请只指定 expires_at 或 expires_in 中的一种有效期参数');
@@ -895,6 +981,783 @@ final class ShareLinks
         } catch (\Throwable) {
             throw new HttpError(422, '请设置未来十年以内的有效到期时间');
         }
+    }
+
+    public function submitProofing(string $token, array $input): array
+    {
+        $this->app->requireFeature('client_proofing');
+        $allowed = ['image_id', 'picked', 'rating', 'comment', 'client_label'];
+        if ($input === [] || array_diff(array_keys($input), $allowed) !== []) {
+            throw new HttpError(422, '选片请求参数无效');
+        }
+        $resolved = $this->resolveActive($token);
+        $share = $resolved['share'];
+        if (!$this->isUnlocked($share)) {
+            throw new HttpError(403, '请先输入密码解锁此分享链接');
+        }
+        if (!(bool) (int) ($share['allow_proofing'] ?? 0)) {
+            throw new HttpError(403, '该分享链接未开启客户选片功能');
+        }
+
+        $identity = $share['id'] . "\0" . $this->app->clientAddress();
+        AuthSession::rateLimit($this->app, 'share-proofing', $identity, 120, 60);
+
+        $imageId = $input['image_id'] ?? null;
+        if (!is_string($imageId) || !preg_match('/^[a-f0-9]{20}$/D', $imageId)) {
+            throw new HttpError(422, '图片标识无效');
+        }
+        // Validate that image belongs to this share, is active, approved, and not expired.
+        $this->resolveMediaTarget($token, $imageId, 'thumb', false);
+
+        $hasPicked = array_key_exists('picked', $input);
+        $pickedVal = $hasPicked ? MediaDetails::boolean($input['picked'], '选片状态') : null;
+
+        $hasRating = array_key_exists('rating', $input);
+        $ratingVal = null;
+        if ($hasRating) {
+            if (!is_int($input['rating']) || $input['rating'] < 0 || $input['rating'] > 5) {
+                throw new HttpError(422, '评分需为 0–5 的整数');
+            }
+            $ratingVal = $input['rating'];
+        }
+
+        $hasComment = array_key_exists('comment', $input);
+        $commentVal = null;
+        if ($hasComment) {
+            if ($input['comment'] === null) {
+                $commentVal = '';
+            } elseif (!is_string($input['comment']) || !mb_check_encoding($input['comment'], 'UTF-8')
+                || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $input['comment'])) {
+                throw new HttpError(422, '修图备注格式无效');
+            } else {
+                $commentVal = trim($input['comment']);
+                if (mb_strlen($commentVal, 'UTF-8') > 300) {
+                    throw new HttpError(422, '修图备注最多 300 个字符');
+                }
+            }
+        }
+
+        $hasLabel = array_key_exists('client_label', $input);
+        $labelVal = null;
+        if ($hasLabel) {
+            if ($input['client_label'] === null) {
+                $labelVal = '';
+            } elseif (!is_string($input['client_label']) || !mb_check_encoding($input['client_label'], 'UTF-8')
+                || preg_match('/[\x00-\x1F\x7F]/', $input['client_label'])) {
+                throw new HttpError(422, '客户称呼格式无效');
+            } else {
+                $labelVal = trim($input['client_label']);
+                if (mb_strlen($labelVal, 'UTF-8') > 60) {
+                    throw new HttpError(422, '客户称呼最多 60 个字符');
+                }
+            }
+        }
+
+        $existingKey = $this->readProofClientKey();
+        $isNewCookie = $existingKey === null;
+        $clientKey = $existingKey ?? bin2hex(random_bytes(12));
+        $maxPicks = (int) ($share['proofing_max_picks'] ?? 0);
+        $now = $this->app->now();
+
+        $this->app->db->exec('BEGIN IMMEDIATE');
+        try {
+            $curStmt = $this->app->db->prepare(
+                'SELECT * FROM share_proofing_picks WHERE share_id = ? AND image_id = ? AND client_key = ?'
+            );
+            $curStmt->execute([$share['id'], $imageId, $clientKey]);
+            $existing = $curStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+            $curStmt->closeCursor();
+
+            $fallbackLabel = '';
+            if ($labelVal === null) {
+                if ($existing !== null) {
+                    $fallbackLabel = (string) $existing['client_label'];
+                } else {
+                    $lblStmt = $this->app->db->prepare(
+                        "SELECT client_label FROM share_proofing_picks WHERE share_id = ? AND client_key = ? AND client_label <> '' ORDER BY updated_at DESC LIMIT 1"
+                    );
+                    $lblStmt->execute([$share['id'], $clientKey]);
+                    $found = $lblStmt->fetchColumn();
+                    $fallbackLabel = is_string($found) ? $found : '';
+                }
+            }
+
+            $wasPicked = $existing !== null && (bool) (int) $existing['picked'];
+            $nextPicked = $hasPicked ? (bool) $pickedVal : $wasPicked;
+            $nextRating = $hasRating ? (int) $ratingVal : ($existing !== null ? (int) $existing['rating'] : 0);
+            $nextComment = $hasComment ? (string) $commentVal : ($existing !== null ? (string) $existing['comment'] : '');
+            $nextLabel = $hasLabel ? (string) $labelVal : $fallbackLabel;
+
+            if ($maxPicks > 0 && $nextPicked && !$wasPicked) {
+                $cntStmt = $this->app->db->prepare(
+                    'SELECT COUNT(*) FROM share_proofing_picks p JOIN images i ON i.id = p.image_id '
+                    . 'WHERE p.share_id = ? AND p.client_key = ? AND p.picked = 1 AND i.deleted_at IS NULL'
+                );
+                $cntStmt->execute([$share['id'], $clientKey]);
+                if ((int) $cntStmt->fetchColumn() >= $maxPicks) {
+                    throw new HttpError(422, '已达到本次选片上限（最多可选 ' . $maxPicks . ' 张），请先取消其他已选图片');
+                }
+            }
+
+            if (!$nextPicked && $nextRating === 0 && $nextComment === '') {
+                if ($existing !== null) {
+                    $this->app->db->prepare('DELETE FROM share_proofing_picks WHERE id = ?')->execute([$existing['id']]);
+                }
+            } elseif ($existing === null) {
+                $this->app->db->prepare(
+                    'INSERT INTO share_proofing_picks (id, share_id, image_id, client_key, client_label, picked, rating, comment, created_at, updated_at) '
+                    . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                )->execute([
+                    $this->app->id(),
+                    $share['id'],
+                    $imageId,
+                    $clientKey,
+                    $nextLabel,
+                    (int) $nextPicked,
+                    $nextRating,
+                    $nextComment,
+                    $now,
+                    $now,
+                ]);
+            } else {
+                $this->app->db->prepare(
+                    'UPDATE share_proofing_picks SET client_label = ?, picked = ?, rating = ?, comment = ?, updated_at = ? WHERE id = ?'
+                )->execute([$nextLabel, (int) $nextPicked, $nextRating, $nextComment, $now, $existing['id']]);
+            }
+
+            if ($hasLabel && $nextLabel !== '') {
+                $this->app->db->prepare(
+                    'UPDATE share_proofing_picks SET client_label = ? WHERE share_id = ? AND client_key = ?'
+                )->execute([$nextLabel, $share['id'], $clientKey]);
+            }
+
+            $cntAfterStmt = $this->app->db->prepare(
+                'SELECT COUNT(*) FROM share_proofing_picks p JOIN images i ON i.id = p.image_id '
+                . 'WHERE p.share_id = ? AND p.client_key = ? AND p.picked = 1 AND i.deleted_at IS NULL'
+            );
+            $cntAfterStmt->execute([$share['id'], $clientKey]);
+            $pickedCount = (int) $cntAfterStmt->fetchColumn();
+
+            $this->app->db->exec('COMMIT');
+        } catch (\Throwable $error) {
+            if ($this->app->db->inTransaction()) {
+                $this->app->db->exec('ROLLBACK');
+            }
+            throw $error;
+        }
+
+        if ($isNewCookie) {
+            $this->writeProofClientCookie($clientKey);
+        }
+
+        Webhooks::dispatch($this->app, 'share.proofing_updated', [
+            'share_id' => $share['id'],
+            'target_type' => $share['target_type'],
+            'target_id' => $share['target_id'],
+            'image_id' => $imageId,
+            'picked' => $nextPicked,
+            'rating' => $nextRating,
+            'has_comment' => $nextComment !== '',
+            'client_label' => $nextLabel,
+            'client_ref' => substr(hash('sha256', $clientKey), 0, 8),
+            'picked_count' => $pickedCount,
+            'max_picks' => $maxPicks,
+            'updated_at' => $now,
+        ]);
+
+        return [
+            'ok' => true,
+            'image_id' => $imageId,
+            'pick' => [
+                'picked' => $nextPicked,
+                'rating' => $nextRating,
+                'comment' => $nextComment,
+                'client_label' => $nextLabel,
+            ],
+            'picked_count' => $pickedCount,
+            'max_picks' => $maxPicks,
+        ];
+    }
+
+    public function proofingSummary(array $user, string $id, array $params): array
+    {
+        $this->app->requireFeature('client_proofing');
+        $share = $this->findOwnedOrAdmin($user, $id);
+        $pickedOnly = ($params['picked'] ?? '') === '1';
+        $minRating = 0;
+        if (isset($params['min_rating']) && $params['min_rating'] !== '') {
+            if (!is_string($params['min_rating']) || !preg_match('/^[1-5]$/D', $params['min_rating'])) {
+                throw new HttpError(422, '最低星级需为 1–5 的整数');
+            }
+            $minRating = (int) $params['min_rating'];
+        }
+        $clientFilter = '';
+        if (isset($params['client_key']) && $params['client_key'] !== '') {
+            if (!is_string($params['client_key']) || !preg_match('/^[a-f0-9]{24}$/D', $params['client_key'])) {
+                throw new HttpError(422, '客户筛选标识无效');
+            }
+            $clientFilter = $params['client_key'];
+        }
+
+        $stmt = $this->app->db->prepare(
+            'SELECT p.*, i.title, i.filename, i.width, i.height, i.size, i.mime, i.extension, i.album_id '
+            . 'FROM share_proofing_picks p '
+            . 'JOIN images i ON i.id = p.image_id '
+            . 'WHERE p.share_id = ? AND i.deleted_at IS NULL AND i.user_id = ? '
+            . 'ORDER BY p.updated_at DESC, p.id DESC'
+        );
+        $stmt->execute([$share['id'], $share['user_id']]);
+        $allRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $stmt->closeCursor();
+
+        $clients = [];
+        $uniquePickedImages = [];
+        $totalPicks = 0;
+        $byImage = [];
+        $base = $this->app->baseUrl();
+
+        foreach ($allRows as $r) {
+            $ck = (string) $r['client_key'];
+            $isPicked = (bool) (int) $r['picked'];
+            $rating = (int) $r['rating'];
+            $comment = (string) $r['comment'];
+            if (!isset($clients[$ck])) {
+                $clients[$ck] = [
+                    'client_key' => $ck,
+                    'client_label' => '',
+                    'picked_count' => 0,
+                    'rated_count' => 0,
+                    'commented_count' => 0,
+                    'last_updated_at' => (string) $r['updated_at'],
+                ];
+            }
+            if ($clients[$ck]['client_label'] === '' && $r['client_label'] !== '') {
+                $clients[$ck]['client_label'] = (string) $r['client_label'];
+            }
+            if ($isPicked) {
+                $clients[$ck]['picked_count']++;
+                $totalPicks++;
+                $uniquePickedImages[$r['image_id']] = true;
+            }
+            if ($rating > 0) {
+                $clients[$ck]['rated_count']++;
+            }
+            if ($comment !== '') {
+                $clients[$ck]['commented_count']++;
+            }
+            if ((string) $r['updated_at'] > $clients[$ck]['last_updated_at']) {
+                $clients[$ck]['last_updated_at'] = (string) $r['updated_at'];
+            }
+
+            if ($clientFilter !== '' && $ck !== $clientFilter) {
+                continue;
+            }
+            if ($pickedOnly && !$isPicked) {
+                continue;
+            }
+            if ($minRating > 0 && $rating < $minRating) {
+                continue;
+            }
+
+            $iid = (string) $r['image_id'];
+            if (!isset($byImage[$iid])) {
+                $byImage[$iid] = [
+                    'image_id' => $iid,
+                    'title' => (string) $r['title'],
+                    'filename' => (string) $r['filename'],
+                    'width' => (int) $r['width'],
+                    'height' => (int) $r['height'],
+                    'size' => (int) $r['size'],
+                    'mime' => (string) $r['mime'],
+                    'extension' => (string) $r['extension'],
+                    'thumb_url' => $base . '/media/' . rawurlencode($iid) . '/thumb',
+                    'medium_url' => $base . '/media/' . rawurlencode($iid) . '/medium',
+                    'picks_count' => 0,
+                    'rating_sum' => 0,
+                    'rating_count' => 0,
+                    'max_rating' => 0,
+                    'latest_comment' => '',
+                    'latest_updated_at' => (string) $r['updated_at'],
+                    'entries' => [],
+                ];
+            }
+            if ($isPicked) {
+                $byImage[$iid]['picks_count']++;
+            }
+            if ($rating > 0) {
+                $byImage[$iid]['rating_sum'] += $rating;
+                $byImage[$iid]['rating_count']++;
+                if ($rating > $byImage[$iid]['max_rating']) {
+                    $byImage[$iid]['max_rating'] = $rating;
+                }
+            }
+            if ($byImage[$iid]['latest_comment'] === '' && $comment !== '') {
+                $byImage[$iid]['latest_comment'] = $comment;
+            }
+            $byImage[$iid]['entries'][] = [
+                'client_key' => $ck,
+                'client_label' => (string) $r['client_label'],
+                'picked' => $isPicked,
+                'rating' => $rating,
+                'comment' => $comment,
+                'updated_at' => (string) $r['updated_at'],
+            ];
+        }
+
+        $items = [];
+        $filenames = [];
+        foreach ($byImage as $entry) {
+            $entry['avg_rating'] = $entry['rating_count'] > 0
+                ? round($entry['rating_sum'] / $entry['rating_count'], 2)
+                : 0.0;
+            unset($entry['rating_sum'], $entry['rating_count']);
+            $items[] = $entry;
+            $filenames[] = $entry['filename'] !== '' ? $entry['filename'] : $entry['title'];
+        }
+        usort($items, static function (array $a, array $b): int {
+            if ($a['picks_count'] !== $b['picks_count']) {
+                return $b['picks_count'] <=> $a['picks_count'];
+            }
+            if ($a['avg_rating'] !== $b['avg_rating']) {
+                return $b['avg_rating'] <=> $a['avg_rating'];
+            }
+            return strcmp($b['latest_updated_at'], $a['latest_updated_at']);
+        });
+
+        return [
+            'share' => [
+                'id' => $share['id'],
+                'token' => $share['token'],
+                'target_type' => $share['target_type'],
+                'target_id' => $share['target_id'],
+                'label' => $share['label'],
+                'allow_proofing' => (bool) (int) ($share['allow_proofing'] ?? 0),
+                'proofing_max_picks' => (int) ($share['proofing_max_picks'] ?? 0),
+            ],
+            'summary' => [
+                'total_picks' => $totalPicks,
+                'unique_picked_images' => count($uniquePickedImages),
+                'unique_clients' => count($clients),
+            ],
+            'clients' => array_values($clients),
+            'items' => $items,
+            'filenames' => $filenames,
+        ];
+    }
+
+    public function saveProofingAlbum(array $user, string $id, array $input): array
+    {
+        $this->app->requireFeature('client_proofing');
+        $allowed = ['title', 'mode', 'picked_only', 'min_rating', 'client_key'];
+        if (array_diff(array_keys($input), $allowed) !== []) {
+            throw new HttpError(422, '保存选片参数无效');
+        }
+        $share = $this->findOwnedOrAdmin($user, $id);
+        $pickedRows = $this->selectProofingImageRows($share, $input);
+        if ($pickedRows === []) {
+            throw new HttpError(422, '当前筛选条件下没有可归档的已选图片');
+        }
+
+        $canSmartAlbum = ($this->app->features['smart_albums'] ?? false)
+            && ($this->app->features['tags'] ?? false)
+            && ($this->app->features['search'] ?? false);
+        $mode = $input['mode'] ?? ($canSmartAlbum ? 'smart_album' : 'move');
+        if (!is_string($mode) || !in_array($mode, ['smart_album', 'move'], true)) {
+            throw new HttpError(422, '归档模式必须为 smart_album 或 move');
+        }
+        if ($mode === 'smart_album' && !$canSmartAlbum) {
+            throw new HttpError(403, '智能相册或标签功能未开启，请选择 move 模式');
+        }
+        if ($mode === 'move') {
+            $this->app->requireFeature('albums');
+        }
+
+        $rawTitle = $input['title'] ?? '';
+        if (!is_string($rawTitle) || !mb_check_encoding($rawTitle, 'UTF-8') || preg_match('/\p{Cc}/u', $rawTitle)) {
+            throw new HttpError(422, '选片相册名称格式无效');
+        }
+        $title = trim($rawTitle);
+        if ($title === '') {
+            $baseLabel = (string) ($share['label'] ?: '选片');
+            $title = mb_substr($baseLabel, 0, 120, 'UTF-8') . ' · 精选 ' . gmdate('Y-m-d');
+        } elseif (mb_strlen($title, 'UTF-8') > 200) {
+            throw new HttpError(422, '选片相册名称最多 200 个字符');
+        }
+
+        $imageIds = array_column($pickedRows, 'id');
+        $ownerId = (string) $share['user_id'];
+        $now = $this->app->now();
+
+        if ($mode === 'smart_album') {
+            $tagName = 'proof-' . substr($share['id'], 0, 8) . '-' . substr(bin2hex(random_bytes(2)), 0, 4);
+            $tagKey = mb_strtolower($tagName, 'UTF-8');
+            $smartId = $this->app->id();
+            $queryText = 'tag:' . $tagName;
+
+            $this->app->db->beginTransaction();
+            try {
+                $tagId = $this->app->id();
+                $this->app->db->prepare('INSERT OR IGNORE INTO tags (id, name, name_key, description, created_at) VALUES (?, ?, ?, ?, ?)')
+                    ->execute([$tagId, $tagName, $tagKey, 'Client proofing selection', $now]);
+                $tStmt = $this->app->db->prepare('SELECT id FROM tags WHERE name_key = ?');
+                $tStmt->execute([$tagKey]);
+                $resolvedTagId = (string) $tStmt->fetchColumn();
+
+                $linkStmt = $this->app->db->prepare('INSERT OR IGNORE INTO image_tags (image_id, tag_id) VALUES (?, ?)');
+                foreach ($imageIds as $imgId) {
+                    $linkStmt->execute([$imgId, $resolvedTagId]);
+                }
+
+                $this->app->db->prepare(
+                    'INSERT INTO smart_albums (id, user_id, title, description, query_text, sort, visibility, created_at, updated_at) '
+                    . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                )->execute([
+                    $smartId,
+                    $ownerId,
+                    $title,
+                    '由分享链接选片结果自动归档（不改变原相册归属）',
+                    $queryText,
+                    'newest',
+                    'private',
+                    $now,
+                    $now,
+                ]);
+                SearchIndex::syncMany($this->app->db, $imageIds);
+                AuditLog::record($this->app, 'share.proofing_save_album', 'smart_album', $smartId, [
+                    'share_id' => $share['id'],
+                    'mode' => 'smart_album',
+                    'tag_name' => $tagName,
+                    'count' => count($imageIds),
+                ], $user);
+                $this->app->db->commit();
+            } catch (\Throwable $error) {
+                if ($this->app->db->inTransaction()) {
+                    $this->app->db->rollBack();
+                }
+                throw $error;
+            }
+
+            return [
+                'ok' => true,
+                'mode' => 'smart_album',
+                'smart_album' => [
+                    'id' => $smartId,
+                    'title' => $title,
+                    'url' => '/smart-album/' . rawurlencode($smartId),
+                    'query_text' => $queryText,
+                    'tag_name' => $tagName,
+                    'image_count' => count($imageIds),
+                ],
+                'image_ids' => $imageIds,
+            ];
+        }
+
+        // mode === 'move': create child sub-album (if target is album) and move picked images safely.
+        $parentId = null;
+        $targetVis = 'private';
+        if ($share['target_type'] === 'album') {
+            $pStmt = $this->app->db->prepare('SELECT * FROM albums WHERE id = ? AND user_id = ?');
+            $pStmt->execute([$share['target_id'], $ownerId]);
+            $parentAlbum = $pStmt->fetch(PDO::FETCH_ASSOC);
+            if ($parentAlbum) {
+                $parentId = (string) $parentAlbum['id'];
+                $targetVis = (string) $parentAlbum['visibility'];
+            }
+        }
+        $albumId = $this->app->id();
+        $rank = ['public' => 0, 'unlisted' => 1, 'private' => 2];
+        $this->app->db->beginTransaction();
+        try {
+            $this->app->db->prepare(
+                'INSERT INTO albums (id, user_id, title, description, visibility, default_sort, created_at, updated_at, parent_id, password_hash) '
+                . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)'
+            )->execute([$albumId, $ownerId, $title, '由分享链接选片结果创建的子相册', $targetVis, 'recent', $now, $now, $parentId]);
+
+            $move = $this->app->db->prepare('UPDATE images SET album_id = ?, visibility = ?, updated_at = ? WHERE id = ? AND user_id = ?');
+            foreach ($pickedRows as $img) {
+                $vis = (string) ($img['visibility'] ?? 'private');
+                if ($img['album_id'] !== null && $img['album_id'] !== '') {
+                    $aStmt = $this->app->db->prepare('SELECT * FROM albums WHERE id = ?');
+                    $aStmt->execute([$img['album_id']]);
+                    $oldAlb = $aStmt->fetch(PDO::FETCH_ASSOC);
+                    if ($oldAlb) {
+                        $inherited = (new AlbumAccess($this->app))->inheritedRestriction($oldAlb);
+                        if (($rank[$inherited] ?? 2) > ($rank[$vis] ?? 0)) {
+                            $vis = $inherited;
+                        }
+                    }
+                }
+                $move->execute([$albumId, $vis, $now, $img['id'], $ownerId]);
+            }
+            AuditLog::record($this->app, 'share.proofing_save_album', 'album', $albumId, [
+                'share_id' => $share['id'],
+                'mode' => 'move',
+                'parent_id' => $parentId,
+                'count' => count($imageIds),
+            ], $user);
+            $this->app->db->commit();
+        } catch (\Throwable $error) {
+            if ($this->app->db->inTransaction()) {
+                $this->app->db->rollBack();
+            }
+            throw $error;
+        }
+
+        return [
+            'ok' => true,
+            'mode' => 'move',
+            'album' => [
+                'id' => $albumId,
+                'title' => $title,
+                'url' => '/album/' . rawurlencode($albumId),
+                'parent_id' => $parentId,
+                'image_count' => count($imageIds),
+            ],
+            'image_ids' => $imageIds,
+        ];
+    }
+
+    public function resolveProofingZipTarget(array $user, string $id, array $input): array
+    {
+        $this->app->requireFeature('client_proofing');
+        $share = $this->findOwnedOrAdmin($user, $id);
+        $rows = $this->selectProofingImageRows($share, $input);
+        if ($rows === []) {
+            throw new HttpError(422, '当前筛选条件下没有可导出的已选图片');
+        }
+        $maxFiles = max(1, (int) ($this->app->config['zip_export_max_files'] ?? 100));
+        $maxBytes = max(1, (int) ($this->app->config['zip_export_max_bytes'] ?? (512 * 1024 * 1024)));
+        if (count($rows) > $maxFiles) {
+            throw new HttpError(422, '单次最多打包导出 ' . $maxFiles . ' 个文件');
+        }
+        $totalBytes = 0;
+        foreach ($rows as $r) {
+            $totalBytes += max(0, (int) ($r['size'] ?? 0));
+            if ($totalBytes > $maxBytes) {
+                throw new HttpError(413, '导出文件总大小超过限制');
+            }
+        }
+        $baseName = ((string) ($share['label'] ?: 'proofing-' . substr($share['id'], 0, 8))) . '-picks.zip';
+        return [
+            'share' => $share,
+            'rows' => $rows,
+            'download_name' => $baseName,
+        ];
+    }
+
+    public function recordDailyStat(string $shareId, string $metric): void
+    {
+        try {
+            $day = gmdate('Y-m-d');
+            $sql = $metric === 'views'
+                ? 'INSERT INTO share_daily_stats (share_id, day_utc, views, downloads) VALUES (?, ?, 1, 0) '
+                    . 'ON CONFLICT(share_id, day_utc) DO UPDATE SET views = views + 1'
+                : 'INSERT INTO share_daily_stats (share_id, day_utc, views, downloads) VALUES (?, ?, 0, 1) '
+                    . 'ON CONFLICT(share_id, day_utc) DO UPDATE SET downloads = downloads + 1';
+            $this->app->db->prepare($sql)->execute([$shareId, $day]);
+        } catch (\Throwable $error) {
+            error_log('Gallery: share daily stat update failed: ' . $error->getMessage());
+        }
+    }
+
+    public function insights(array $user, string $id, int $days = 30): array
+    {
+        $share = $this->findOwnedOrAdmin($user, $id);
+        $days = max(7, min(90, $days));
+        $series = $this->batchDailyStats([(string) $share['id']], $days)[$share['id']] ?? [];
+        $totalViews = 0;
+        $totalDownloads = 0;
+        foreach ($series as $point) {
+            $totalViews += $point['views'];
+            $totalDownloads += $point['downloads'];
+        }
+        return [
+            'share_id' => $share['id'],
+            'days' => $days,
+            'series' => $series,
+            'total_views_period' => $totalViews,
+            'total_downloads_period' => $totalDownloads,
+        ];
+    }
+
+    private function findOwnedOrAdmin(array $user, string $id): array
+    {
+        if (!preg_match('/^[a-f0-9]{20}$/D', $id)) {
+            throw new HttpError(404, '未找到该分享链接');
+        }
+        if (Roles::current($this->app) === 'admin') {
+            $stmt = $this->app->db->prepare('SELECT * FROM share_links WHERE id = ?');
+            $stmt->execute([$id]);
+        } else {
+            $stmt = $this->app->db->prepare('SELECT * FROM share_links WHERE id = ? AND user_id = ?');
+            $stmt->execute([$id, $user['id']]);
+        }
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        $stmt->closeCursor();
+        if (!$row) {
+            throw new HttpError(404, '未找到该分享链接');
+        }
+        return $row;
+    }
+
+    private function selectProofingImageRows(array $share, array $input): array
+    {
+        $pickedOnly = array_key_exists('picked_only', $input)
+            ? MediaDetails::boolean($input['picked_only'], '仅已选')
+            : true;
+        $minRating = 0;
+        if (array_key_exists('min_rating', $input) && $input['min_rating'] !== null && $input['min_rating'] !== 0) {
+            if (!is_int($input['min_rating']) || $input['min_rating'] < 0 || $input['min_rating'] > 5) {
+                throw new HttpError(422, '最低星级需为 0–5 的整数');
+            }
+            $minRating = $input['min_rating'];
+        }
+        $where = ['p.share_id = ?', 'i.deleted_at IS NULL', 'i.user_id = ?'];
+        $params = [$share['id'], $share['user_id']];
+        if ($pickedOnly) {
+            $where[] = 'p.picked = 1';
+        }
+        if ($minRating > 0) {
+            $where[] = 'p.rating >= ?';
+            $params[] = $minRating;
+        }
+        if (isset($input['client_key']) && $input['client_key'] !== '' && $input['client_key'] !== null) {
+            if (!is_string($input['client_key']) || !preg_match('/^[a-f0-9]{24}$/D', $input['client_key'])) {
+                throw new HttpError(422, '客户筛选标识无效');
+            }
+            $where[] = 'p.client_key = ?';
+            $params[] = $input['client_key'];
+        }
+        if ($share['target_type'] === 'image') {
+            $where[] = 'i.id = ?';
+            $params[] = $share['target_id'];
+        } else {
+            $where[] = 'i.album_id = ?';
+            $params[] = $share['target_id'];
+        }
+        $stmt = $this->app->db->prepare(
+            'SELECT DISTINCT i.* FROM share_proofing_picks p JOIN images i ON i.id = p.image_id WHERE '
+            . implode(' AND ', $where) . ' ORDER BY i.created_at DESC, i.id DESC LIMIT 500'
+        );
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $stmt->closeCursor();
+        return $rows;
+    }
+
+    private function validateProofingMaxPicks(mixed $value): int
+    {
+        if (!is_int($value) || $value < 0 || $value > self::MAX_PROOF_PICKS) {
+            throw new HttpError(422, '选片上限需为 0–500 的整数（0 表示不限）');
+        }
+        return $value;
+    }
+
+    private function readProofClientKey(): ?string
+    {
+        $raw = $_COOKIE[self::PROOF_COOKIE] ?? null;
+        if (!is_string($raw) || !preg_match('/^([a-f0-9]{24})\.([a-f0-9]{64})$/D', $raw, $m)) {
+            return null;
+        }
+        $secretKey = (string) ($this->app->config['secret_key'] ?? '');
+        if (strlen($secretKey) !== 32) {
+            return null;
+        }
+        $expected = hash_hmac('sha256', 'proof-client-v1:' . $m[1], $secretKey);
+        return hash_equals($expected, $m[2]) ? $m[1] : null;
+    }
+
+    private function writeProofClientCookie(string $clientKey): void
+    {
+        $secretKey = (string) ($this->app->config['secret_key'] ?? '');
+        if (strlen($secretKey) !== 32) {
+            throw new \RuntimeException('Proofing client signing requires the preserved application key.');
+        }
+        $sig = hash_hmac('sha256', 'proof-client-v1:' . $clientKey, $secretKey);
+        $value = $clientKey . '.' . $sig;
+        setcookie(self::PROOF_COOKIE, $value, [
+            'expires' => time() + 90 * 86400,
+            'path' => '/',
+            'secure' => str_starts_with($this->app->baseUrl(), 'https://'),
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+    }
+
+    /** @return array<string, array{picked_rows:int,picked_images:int,clients:int}> */
+    private function batchProofingStats(array $shareIds): array
+    {
+        if ($shareIds === []) {
+            return [];
+        }
+        $out = [];
+        try {
+            $marks = implode(',', array_fill(0, count($shareIds), '?'));
+            $stmt = $this->app->db->prepare(
+                "SELECT p.share_id, "
+                . "SUM(CASE WHEN p.picked = 1 THEN 1 ELSE 0 END) AS picked_rows, "
+                . "COUNT(DISTINCT CASE WHEN p.picked = 1 THEN p.image_id END) AS picked_images, "
+                . "COUNT(DISTINCT p.client_key) AS clients "
+                . "FROM share_proofing_picks p JOIN images i ON i.id = p.image_id "
+                . "WHERE p.share_id IN ($marks) AND i.deleted_at IS NULL GROUP BY p.share_id"
+            );
+            $stmt->execute(array_values($shareIds));
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $out[$r['share_id']] = [
+                    'picked_rows' => (int) $r['picked_rows'],
+                    'picked_images' => (int) $r['picked_images'],
+                    'clients' => (int) $r['clients'],
+                ];
+            }
+        } catch (\Throwable) {
+            return [];
+        }
+        return $out;
+    }
+
+    /** @return array<string, array<int, array{day:string,views:int,downloads:int}>> */
+    private function batchDailyStats(array $shareIds, int $days): array
+    {
+        if ($shareIds === []) {
+            return [];
+        }
+        $days = max(7, min(90, $days));
+        $dayKeys = [];
+        $today = new \DateTimeImmutable('today', new \DateTimeZone('UTC'));
+        for ($i = $days - 1; $i >= 0; $i--) {
+            $dayKeys[] = $today->modify("-{$i} days")->format('Y-m-d');
+        }
+        $startDay = $dayKeys[0];
+        $byShare = [];
+        try {
+            $marks = implode(',', array_fill(0, count($shareIds), '?'));
+            $stmt = $this->app->db->prepare(
+                "SELECT share_id, day_utc, views, downloads FROM share_daily_stats WHERE share_id IN ($marks) AND day_utc >= ?"
+            );
+            $stmt->execute([...array_values($shareIds), $startDay]);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $byShare[$r['share_id']][$r['day_utc']] = [
+                    'views' => (int) $r['views'],
+                    'downloads' => (int) $r['downloads'],
+                ];
+            }
+        } catch (\Throwable) {
+            $byShare = [];
+        }
+        $out = [];
+        foreach ($shareIds as $sid) {
+            $series = [];
+            foreach ($dayKeys as $day) {
+                $pt = $byShare[$sid][$day] ?? ['views' => 0, 'downloads' => 0];
+                $series[] = [
+                    'day' => $day,
+                    'views' => $pt['views'],
+                    'downloads' => $pt['downloads'],
+                ];
+            }
+            $out[$sid] = $series;
+        }
+        return $out;
     }
 
     public static function isFutureTime(string $iso): bool

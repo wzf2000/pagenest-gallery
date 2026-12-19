@@ -33,6 +33,7 @@ use Gallery\Modules\TrashModule;
 use Gallery\Modules\TimelineModule;
 use Gallery\Modules\ExportModule;
 use Gallery\Modules\ShareLinksModule;
+use Gallery\Modules\DropModule;
 use Gallery\Modules\EmbedModule;
 use Gallery\Modules\FeedModule;
 use Gallery\Modules\SmartAlbumsModule;
@@ -136,25 +137,31 @@ final class App
         $this->contentReadCache = $method === 'GET'
             && (bool) preg_match('#^/api/(?:images|albums|smart-albums|users|library|tags|categories|search|timeline|map)(?:/|$)#D', $path);
         $this->albumRows = $this->managerReads = $this->imageOwnerRows = [];
-        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|timeline|map|shares|smart-albums|smart-album/[a-f0-9]{20}|s/[A-Za-z0-9_-]{8,64}|upload|login|signup|api-v1|plugin|trash|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|preferences|storage|shares|stats)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
+        $isPage = (bool) preg_match('#^/(?:consent|explore(?:/recent|/albums|/tags|/categories)?|search/(?:images|albums|users)|timeline|map|shares|smart-albums|smart-album/[a-f0-9]{20}|s/[A-Za-z0-9_-]{8,64}|drop/[A-Za-z0-9_-]{8,64}|upload|login|signup|api-v1|plugin|trash|account/(?:password-forgot|password-reset|email-confirm|email-pending|two-factor)|settings/(?:api|modules|profile|password|connections|security|media|preferences|storage|shares|stats)|user/[A-Za-z0-9_-]{3,32}(?:/albums)?|mine|albums|modules|image/[a-f0-9]{20}|album/[a-f0-9]{20}|tag/[a-f0-9]{20}|category/[a-f0-9]{20}|manage(?:/[a-z-]+)?|page/[a-z0-9-]{1,80})?$#D', $path);
         $isPage = $isPage || ($legacyAlias !== null && $legacyAlias['kind'] !== 'media');
         $isShareVisitor = ($this->features['share_links'] ?? false) && (
             preg_match('#^/s/[A-Za-z0-9_-]{8,64}(?:/media/[a-f0-9]{20}/(?:original|thumb|medium))?$#D', $path) === 1
             || (($this->features['embed_widgets'] ?? false) && preg_match('#^/embed/s/[A-Za-z0-9_-]{8,64}$#D', $path) === 1)
             || preg_match('#^/api/(?:s|shares)/[A-Za-z0-9_-]{8,64}/unlock$#D', $path) === 1
+            || (($this->features['client_proofing'] ?? false) && preg_match('#^/api/s/[A-Za-z0-9_-]{8,64}/proofing$#D', $path) === 1)
+            || (($this->features['zip_export'] ?? false) && preg_match('#^/api/s/[A-Za-z0-9_-]{8,64}/zip$#D', $path) === 1)
             || preg_match('#^/api/s/[A-Za-z0-9_-]{8,64}$#D', $path) === 1
         );
-        if ($isShareVisitor) {
+        $isDropVisitor = ($this->features['drop_links'] ?? false) && (
+            preg_match('#^/drop/[A-Za-z0-9_-]{8,64}$#D', $path) === 1
+            || preg_match('#^/api/drop/[A-Za-z0-9_-]{8,64}(?:/(?:unlock|upload))?$#D', $path) === 1
+        );
+        if ($isShareVisitor || $isDropVisitor) {
             header('X-Robots-Tag: noindex, nofollow');
             header('Referrer-Policy: no-referrer');
         }
         if ($this->config['site']['private'] && $this->user === null) {
-            $sharedRead = $isShareVisitor || (new PrivateSiteShare($this))->permits($method, $path, $legacyAlias);
+            $sharedRead = $isShareVisitor || $isDropVisitor || (new PrivateSiteShare($this))->permits($method, $path, $legacyAlias);
             if ($sharedRead) {
                 header('X-Robots-Tag: noindex, nofollow');
                 header('Referrer-Policy: no-referrer');
             }
-            if (!$sharedRead && ($path === '/api/library' || preg_match('#^/api/(?:images|albums|smart-albums|users|account|tags|categories|pages|uploads|search|trash|timeline|export|shares|map)(?:/|$)#D', $path))) {
+            if (!$sharedRead && ($path === '/api/library' || preg_match('#^/api/(?:images|albums|smart-albums|users|account|tags|categories|pages|uploads|search|trash|timeline|export|shares|drops|drop|map)(?:/|$)#D', $path))) {
                 throw new HttpError(401, '请先登录以访问本站内容');
             }
             if (!$sharedRead && $isPage && !in_array($path, ['/consent', '/login', '/signup', '/account/password-forgot', '/account/password-reset', '/account/email-confirm', '/account/email-pending', '/account/two-factor'], true)) {
@@ -232,7 +239,7 @@ final class App
             }
             $this->json(['public' => ['images' => $publicImages], 'mine' => $mine]);
         }
-        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, MapModule::class, DiagnosticsModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, EmbedModule::class, FeedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
+        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, MapModule::class, DiagnosticsModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, DropModule::class, EmbedModule::class, FeedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
             $module = new $moduleClass($this);
             if ($module->handle($method, $path)) {
                 return;
@@ -498,6 +505,8 @@ final class App
             && str_starts_with($path, '/api/')
             && !str_starts_with($path, '/api/auth/')
             && !preg_match('#^/api/(?:s|shares)/[A-Za-z0-9_-]{8,64}/unlock$#D', $path)
+            && !preg_match('#^/api/drop/[A-Za-z0-9_-]{8,64}/(?:unlock|upload)$#D', $path)
+            && !preg_match('#^/api/s/[A-Za-z0-9_-]{8,64}/proofing$#D', $path)
             && !in_array($path, ['/api/consent', '/api/cookie-consent', '/api/language'], true)) {
             $this->requireApiScope('manage');
         }

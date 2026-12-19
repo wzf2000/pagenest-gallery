@@ -43,6 +43,62 @@ final class ShareLinksModule
             throw new HttpError(405, '分享管理接口不支持此请求方法');
         }
 
+        if (preg_match('#^/api/shares/([a-f0-9]{20})/proofing/save-album$#D', $path, $match)) {
+            $this->app->requireFeature('share_links');
+            $this->app->requireFeature('client_proofing');
+            $this->app->requireFeature('accounts');
+            if ($method !== 'POST') {
+                throw new HttpError(405, '归档选片结果需要 POST 请求');
+            }
+            $user = $this->app->requireUser();
+            $this->app->authorizeMutation();
+            $this->app->json((new ShareLinks($this->app))->saveProofingAlbum($user, $match[1], $this->app->input()), 201);
+        }
+
+        if (preg_match('#^/api/shares/([a-f0-9]{20})/proofing/zip$#D', $path, $match)) {
+            $this->app->requireFeature('share_links');
+            $this->app->requireFeature('client_proofing');
+            $this->app->requireFeature('zip_export');
+            $this->app->requireFeature('accounts');
+            if ($method !== 'POST') {
+                throw new HttpError(405, '导出选片 ZIP 需要 POST 请求');
+            }
+            $user = $this->app->requireUser();
+            $this->app->authorizeMutation();
+            $target = (new ShareLinks($this->app))->resolveProofingZipTarget($user, $match[1], $this->app->input());
+            $maxBytes = max(1, (int) ($this->app->config['zip_export_max_bytes'] ?? (512 * 1024 * 1024)));
+            ZipStreamer::stream(new StorageManager($this->app), $target['rows'], $target['download_name'], $maxBytes);
+        }
+
+        if (preg_match('#^/api/shares/([a-f0-9]{20})/proofing$#D', $path, $match)) {
+            $this->app->requireFeature('share_links');
+            $this->app->requireFeature('client_proofing');
+            $this->app->requireFeature('accounts');
+            if ($method !== 'GET') {
+                throw new HttpError(405, '选片汇总仅支持 GET 请求');
+            }
+            $user = $this->app->requireUser();
+            $this->app->json((new ShareLinks($this->app))->proofingSummary($user, $match[1], $_GET));
+        }
+
+        if (preg_match('#^/api/shares/([a-f0-9]{20})/insights$#D', $path, $match)) {
+            $this->app->requireFeature('share_links');
+            $this->app->requireFeature('accounts');
+            if ($method !== 'GET') {
+                throw new HttpError(405, '分享洞察仅支持 GET 请求');
+            }
+            $user = $this->app->requireUser();
+            $daysRaw = $_GET['days'] ?? '30';
+            if (!is_string($daysRaw) || !preg_match('/^[1-9][0-9]{0,2}$/D', $daysRaw)) {
+                throw new HttpError(422, '统计天数需为 7–90 的整数');
+            }
+            $days = (int) $daysRaw;
+            if ($days < 7 || $days > 90) {
+                throw new HttpError(422, '统计天数需为 7–90 的整数');
+            }
+            $this->app->json((new ShareLinks($this->app))->insights($user, $match[1], $days));
+        }
+
         if (preg_match('#^/api/shares/([a-f0-9]{20})$#D', $path, $match)) {
             $this->app->requireFeature('share_links');
             $this->app->requireFeature('accounts');
@@ -92,6 +148,23 @@ final class ShareLinksModule
             $this->app->json((new ShareLinks($this->app))->unlock($match[1], $password));
         }
 
+        // Visitor proofing API: POST /api/s/:token/proofing
+        if (preg_match('#^/api/s/([A-Za-z0-9_-]{8,64})/proofing$#D', $path, $match)) {
+            $this->app->requireFeature('share_links');
+            $this->app->requireFeature('client_proofing');
+            if ($method !== 'POST') {
+                throw new HttpError(405, '提交选片需要 POST 请求');
+            }
+            if ($this->app->apiAuthenticated) {
+                throw new HttpError(400, '客户选片需要浏览器会话');
+            }
+            $this->app->authorizeMutation(true);
+            header('X-Robots-Tag: noindex, nofollow');
+            header('Referrer-Policy: no-referrer');
+            header('Cache-Control: private, no-store');
+            $this->app->json((new ShareLinks($this->app))->submitProofing($match[1], $this->app->input()));
+        }
+
         // Visitor album ZIP download: POST /api/s/:token/zip
         if (preg_match('#^/api/s/([A-Za-z0-9_-]{8,64})/zip$#D', $path, $match)) {
             $this->app->requireFeature('share_links');
@@ -102,7 +175,9 @@ final class ShareLinksModule
             $this->app->authorizeMutation(true);
             header('X-Robots-Tag: noindex, nofollow');
             header('Referrer-Policy: no-referrer');
-            $target = (new ShareLinks($this->app))->resolveAlbumZipTarget($match[1]);
+            $service = new ShareLinks($this->app);
+            $target = $service->resolveAlbumZipTarget($match[1]);
+            $service->recordDailyStat((string) $target['share']['id'], 'downloads');
             $maxBytes = max(1, (int) ($this->app->config['zip_export_max_bytes'] ?? (512 * 1024 * 1024)));
             ZipStreamer::stream(new StorageManager($this->app), $target['rows'], $target['download_name'], $maxBytes);
         }
@@ -114,7 +189,14 @@ final class ShareLinksModule
                 throw new HttpError(405, '分享媒体仅支持 GET 和 HEAD');
             }
             $download = ($_GET['download'] ?? '') === '1';
-            $resolved = (new ShareLinks($this->app))->resolveMediaTarget($match[1], $match[2], $match[3], $download);
+            $service = new ShareLinks($this->app);
+            $resolved = $service->resolveMediaTarget($match[1], $match[2], $match[3], $download);
+            if ($method === 'GET' && $download && $resolved['allow_download'] && $match[3] === 'original') {
+                $rangeHeader = trim((string) ($_SERVER['HTTP_RANGE'] ?? ''));
+                if ($rangeHeader === '' || str_starts_with(strtolower($rangeHeader), 'bytes=0-')) {
+                    $service->recordDailyStat((string) $resolved['share']['id'], 'downloads');
+                }
+            }
             $this->streamShareMedia($resolved['image'], $match[3], $method, $resolved['allow_download'], $resolved['share']['id'], $download);
         }
 

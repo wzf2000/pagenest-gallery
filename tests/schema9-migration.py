@@ -135,7 +135,7 @@ $db->exec('COMMIT');
 
 def assert_schema9_objects(db_path: Path) -> None:
     with sqlite3.connect(db_path) as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 10
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 11
         assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
         assert db.execute('PRAGMA foreign_key_check').fetchall() == []
 
@@ -171,13 +171,13 @@ def verify_path(label: str, builder) -> None:
         var_dir.mkdir(mode=0o700)
         db_path = builder(var_dir)
         expected_start = 7 if label == 'v7' else 8
-        expected_files = 7 if label == 'v7' else 3
+        expected_files = 8 if label == 'v7' else 4
 
         # 1. --check reports pending migration without mutating DB.
         code, check_before = run_migrate(var_dir, '--check')
         assert code == 0 and check_before['ok'] is True, check_before
         assert check_before['current_version'] == expected_start
-        assert check_before['target_version'] == 10
+        assert check_before['target_version'] == 11
         assert check_before['needs_migration'] is True
         assert len(check_before['migration_files']) == expected_files, check_before
 
@@ -195,8 +195,8 @@ def verify_path(label: str, builder) -> None:
         code, mig = run_migrate(var_dir, '--execute')
         assert code == 0 and mig['ok'] is True, mig
         assert mig['previous_version'] == expected_start
-        assert mig['current_version'] == 10
-        assert mig['target_version'] == 10
+        assert mig['current_version'] == 11
+        assert mig['target_version'] == 11
         assert mig['migrated'] is True
         assert mig['integrity_check'] == 'ok'
         assert mig['foreign_key_errors'] == 0
@@ -206,7 +206,7 @@ def verify_path(label: str, builder) -> None:
 
         # 4. Idempotent re-run of migrate and Schema9::ensure().
         code, mig2 = run_migrate(var_dir, '--execute')
-        assert code == 0 and mig2['migrated'] is False and mig2['current_version'] == 10
+        assert code == 0 and mig2['migrated'] is False and mig2['current_version'] == 11
         php_idemp = subprocess.run([
             'php', '-r',
             'require $argv[1]."/src/bootstrap.php"; $db=Gallery\\Database::openRaw($argv[2]); Gallery\\Schema9::ensure($db);',

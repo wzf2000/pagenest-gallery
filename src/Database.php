@@ -7,7 +7,7 @@ use PDO;
 
 final class Database
 {
-    public const TARGET_VERSION = 10;
+    public const TARGET_VERSION = 11;
 
     public static function openRaw(string $directory): PDO
     {
@@ -207,6 +207,10 @@ SQL);
             if ($version < 10) {
                 Schema10::ensure($db);
                 $db->exec('PRAGMA user_version = 10');
+            }
+            if ($version < 11) {
+                Schema11::ensure($db);
+                $db->exec('PRAGMA user_version = 11');
             }
             // New/upgraded databases get read indexes once. Existing deployments
             // use the explicit optimizer, never DDL per HTTP read.

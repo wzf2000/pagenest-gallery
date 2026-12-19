@@ -41,4 +41,7 @@ return [
     'photo_map' => true,
     // v3.7.0 feature switches
     'rss_feeds' => true,
+    // v3.9.0 feature switches (Wave I)
+    'client_proofing' => true,
+    'drop_links' => true,
 ];
