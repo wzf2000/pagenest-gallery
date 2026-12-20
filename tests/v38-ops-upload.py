@@ -238,7 +238,7 @@ def main() -> None:
         caps = diag['capabilities']
         assert isinstance(caps['webp'], bool) and isinstance(caps['avif'], bool)
         assert isinstance(caps['heic_server_transcode'], bool) and isinstance(caps['video_available'], bool)
-        assert caps['schema_version'] == 11 and caps['fts5_ready'] is True and caps['sqlite_version']
+        assert caps['schema_version'] == 12 and caps['fts5_ready'] is True and caps['sqlite_version']
 
         st = diag['storage']
         assert st['db_bytes'] > 0 and st['sqlite_total_bytes'] >= st['db_bytes']

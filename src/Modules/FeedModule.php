@@ -6,6 +6,7 @@ namespace Gallery\Modules;
 use Gallery\AlbumAccess;
 use Gallery\App;
 use Gallery\HttpError;
+use Gallery\MediaDetails;
 use Gallery\MediaPolicy;
 use Gallery\SiteRoutes;
 use Gallery\Storage\StorageManager;
@@ -203,6 +204,10 @@ final class FeedModule
             }
 
             $lines[] = '    <summary>' . self::xmlText($summary) . '</summary>';
+            $licenseLabel = MediaDetails::licenseLabel((string) ($row['license'] ?? ''));
+            if ($licenseLabel !== '') {
+                $lines[] = '    <rights>' . self::xmlText($licenseLabel) . '</rights>';
+            }
             $lines[] = '  </entry>';
         }
 
@@ -247,7 +252,7 @@ final class FeedModule
         // Deliberately omit gps_lat, gps_lng, and exif_json from the SELECT list.
         $sql = 'SELECT i.id, i.user_id, i.album_id, i.title, i.description, i.filename, i.mime, '
             . 'i.extension, i.width, i.height, i.size, i.visibility, i.moderation_status, '
-            . 'i.sensitive, i.deleted_at, i.expires_at, i.medium_path, i.storage_profile, '
+            . 'i.sensitive, i.deleted_at, i.expires_at, i.medium_path, i.storage_profile, i.license, '
             . 'i.created_at, i.updated_at '
             . 'FROM images i WHERE ' . implode(' AND ', $clauses)
             . ' ORDER BY i.created_at DESC, i.id DESC LIMIT ' . self::CANDIDATE_LIMIT;

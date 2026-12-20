@@ -130,6 +130,7 @@ final class SmartAlbumsModule
             'owner_id' => (string) $row['user_id'],
             'force_discovery' => !$isOwner,
             'allow_favorite_filter' => $isOwner,
+            'allow_culling_filter' => $isOwner,
         ]);
 
         $coverUrl = null;
@@ -365,6 +366,7 @@ final class SmartAlbumsModule
                 'owner_id' => (string) $row['user_id'],
                 'force_discovery' => !$isOwner,
                 'allow_favorite_filter' => $isOwner,
+                'allow_culling_filter' => $isOwner,
             ]);
             $first = $result['items'][0] ?? null;
             return [

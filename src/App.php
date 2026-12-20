@@ -654,6 +654,7 @@ final class App
             'captured_at' => ($row['exif_mode'] ?? 'preserve') === 'preserve' ? ($row['captured_at'] ?? null) : null,
             'ai_caption' => (string) ($row['ai_caption'] ?? ''),
             'ocr_text' => (string) ($row['ocr_text'] ?? ''),
+            'license' => in_array((string) ($row['license'] ?? ''), MediaDetails::LICENSES, true) ? (string) ($row['license'] ?? '') : '',
             'dominant_color' => is_string($row['dominant_color'] ?? null) && $row['dominant_color'] !== '' ? $row['dominant_color'] : null,
             'color_hue' => isset($row['color_hue']) && $row['color_hue'] !== null ? (int) $row['color_hue'] : null,
             'palette' => VisualIndex::decodePalette($row['palette_json'] ?? null),
@@ -669,7 +670,10 @@ final class App
             'owner' => $owner,
         ];
         if ($owned) {
+            $cullFlag = (string) ($row['cull_flag'] ?? 'none');
             $result['is_favorite'] = (bool) ($row['is_favorite'] ?? false);
+            $result['rating'] = max(0, min(5, (int) ($row['rating'] ?? 0)));
+            $result['cull_flag'] = in_array($cullFlag, MediaDetails::CULL_FLAGS, true) ? $cullFlag : 'none';
             $result['has_location'] = isset($row['gps_lat'], $row['gps_lng'])
                 && $row['gps_lat'] !== null && $row['gps_lng'] !== null;
         }

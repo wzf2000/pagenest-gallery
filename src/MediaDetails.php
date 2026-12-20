@@ -7,6 +7,15 @@ namespace Gallery;
 final class MediaDetails
 {
     private static ?\WeakMap $preferences = null;
+    public const CULL_FLAGS = ['none', 'pick', 'reject'];
+    public const LICENSES = ['', 'all-rights-reserved', 'cc-by-4.0', 'cc-by-sa-4.0', 'cc-by-nc-4.0', 'cc0-1.0'];
+    public const LICENSE_LABELS = [
+        'all-rights-reserved' => 'All Rights Reserved',
+        'cc-by-4.0' => 'CC BY 4.0',
+        'cc-by-sa-4.0' => 'CC BY-SA 4.0',
+        'cc-by-nc-4.0' => 'CC BY-NC 4.0',
+        'cc0-1.0' => 'CC0 1.0',
+    ];
     private const EXIF_FIELDS = ['make','model','software','captured_at','exposure_time','f_number','iso','focal_length',
         'lens_model','exposure_bias','flash','white_balance','focal_length_35mm'];
 
@@ -57,6 +66,35 @@ final class MediaDetails
         if ($value === 1 || $value === '1' || $value === 'true') return true;
         if ($value === 0 || $value === '0' || $value === 'false') return false;
         throw new HttpError(422, $label . '需要为布尔选项');
+    }
+
+    public static function validateRating(mixed $value): int
+    {
+        if (!is_int($value) || $value < 0 || $value > 5) {
+            throw new HttpError(422, '评分必须为 0–5 的整数');
+        }
+        return $value;
+    }
+
+    public static function validateCullFlag(mixed $value): string
+    {
+        if (!is_string($value) || !in_array($value, self::CULL_FLAGS, true)) {
+            throw new HttpError(422, '选片标记必须为 none、pick 或 reject');
+        }
+        return $value;
+    }
+
+    public static function validateLicense(mixed $value): string
+    {
+        if (!is_string($value) || !in_array($value, self::LICENSES, true)) {
+            throw new HttpError(422, '版权许可选项无效');
+        }
+        return $value;
+    }
+
+    public static function licenseLabel(string $license): string
+    {
+        return self::LICENSE_LABELS[$license] ?? '';
     }
 
     private static function absoluteExpiry(mixed $value): ?string

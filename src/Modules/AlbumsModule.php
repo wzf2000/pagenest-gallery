@@ -180,11 +180,15 @@ final class AlbumsModule
                 }
             }
             $statement = $this->app->db->prepare(
-                'INSERT INTO albums (id, user_id, title, description, visibility, default_sort, created_at, updated_at, parent_id, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                'INSERT INTO albums (id, user_id, title, description, visibility, default_sort, is_featured, cover_focal_x, cover_focal_y, created_at, updated_at, parent_id, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
             );
             $statement->execute([
                 $id, $user['id'], $fields['title'], $fields['description'], $fields['visibility'],
-                $fields['default_sort'] ?? 'recent', $now, $now,
+                $fields['default_sort'] ?? 'recent',
+                $fields['is_featured'] ?? 0,
+                $fields['cover_focal_x'] ?? 50,
+                $fields['cover_focal_y'] ?? 50,
+                $now, $now,
                 $fields['parent_id'], $fields['password_hash'] ?? null,
             ]);
             $move = $this->app->db->prepare('UPDATE images SET album_id = ?, visibility = ?, updated_at = ? WHERE id = ? AND user_id = ?');
@@ -370,6 +374,20 @@ final class AlbumsModule
                 throw new HttpError(422, '默认排序方式无效');
             }
             $fields['default_sort'] = $defaultSort;
+        }
+        if ($creating || array_key_exists('is_featured', $input)) {
+            $fields['is_featured'] = (int) (array_key_exists('is_featured', $input)
+                ? \Gallery\MediaDetails::boolean($input['is_featured'], '精选展示')
+                : false);
+        }
+        foreach (['cover_focal_x' => '封面水平焦点', 'cover_focal_y' => '封面垂直焦点'] as $coordKey => $coordLabel) {
+            if ($creating || array_key_exists($coordKey, $input)) {
+                $coordVal = $input[$coordKey] ?? 50;
+                if (!is_int($coordVal) || $coordVal < 0 || $coordVal > 100) {
+                    throw new HttpError(422, $coordLabel . '需为 0–100 的整数');
+                }
+                $fields[$coordKey] = $coordVal;
+            }
         }
         if (array_key_exists('password', $input)) {
             $password = $input['password'];
@@ -631,6 +649,9 @@ SQL);
             'breadcrumbs' => $breadcrumbs, 'children' => $children,
             'password_protected' => !empty($album['password_hash']), 'locked' => false,
             'default_sort' => (string) ($album['default_sort'] ?? 'recent'),
+            'is_featured' => (bool) ($album['is_featured'] ?? false),
+            'cover_focal_x' => max(0, min(100, (int) ($album['cover_focal_x'] ?? 50))),
+            'cover_focal_y' => max(0, min(100, (int) ($album['cover_focal_y'] ?? 50))),
         ];
     }
 

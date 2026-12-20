@@ -24,7 +24,7 @@ const state = {
   chunkResume: null, user: null, csrf: '', features: {}, limits: {}, mediaCapabilities: { webp: true, avif: false, heic_server_transcode: false }, page: 1, query: '', providers: {}, twoFactorPending: false,
   album: null, uploadFiles: [], uploadResults: [], deleteTokens: new Map(), uploadCompressMap: new WeakMap(), uploadCompressRevision: 0,
   currentImage: null, routeVersion: 0, uploadBusy: false, imageReturnPath: '/',
-  galleryItems: [], selected: new Set(), selectionMode: false, sort: 'recent', sortExplicit: false, favorite: false,
+  galleryItems: [], selected: new Set(), selectionMode: false, sort: 'recent', sortExplicit: false, favorite: false, ratingMin: '', cullFlag: '',
   density: 'comfortable', previewUrls: new Map(), routeController: null, library: null,
   site: { name: 'PageNest Gallery', private: true, home_mode: 'landing' },
   uploadReturnPath: '/', listingView: 'justified', albumTarget: null,
@@ -237,6 +237,44 @@ function markdownCode(media) { return formatMediaCode(media, 'markdown', safeSha
 function stopVideos(root = $('#view')) { if (!root) return; for (const video of $$('video', root)) { video.pause(); video.removeAttribute('src'); video.load(); } }
 
 function effectivePrivacy(image) { return image.effective_visibility || image.visibility; }
+const LICENSE_OPTIONS = [
+  ['', '未设置'],
+  ['all-rights-reserved', 'All Rights Reserved'],
+  ['cc-by-4.0', 'CC BY 4.0'],
+  ['cc-by-sa-4.0', 'CC BY-SA 4.0'],
+  ['cc-by-nc-4.0', 'CC BY-NC 4.0'],
+  ['cc0-1.0', 'CC0 1.0'],
+];
+function licenseLabel(code) {
+  const hit = LICENSE_OPTIONS.find(([val]) => val === code);
+  return hit && hit[0] ? hit[1] : '';
+}
+function profileLayoutToView(layout) {
+  if (layout === 'grid') return 'square';
+  if (layout === 'editorial') return 'editorial';
+  return 'justified';
+}
+function focalPosition(item) {
+  const x = Number.isFinite(Number(item?.cover_focal_x)) ? Math.max(0, Math.min(100, Math.round(Number(item.cover_focal_x)))) : 50;
+  const y = Number.isFinite(Number(item?.cover_focal_y)) ? Math.max(0, Math.min(100, Math.round(Number(item.cover_focal_y)))) : 50;
+  return `${x}% ${y}%`;
+}
+function renderRenamePreviewTitle(pattern, seq, item) {
+  const rawDate = String((item?.exif_mode || 'preserve') === 'preserve' && item?.captured_at ? item.captured_at : (item?.created_at || ''));
+  const dateMatch = rawDate.match(/^(\d{4}-\d{2}-\d{2})/);
+  const date = dateMatch ? dateMatch[1] : '';
+  const origTitle = String(item?.title || '');
+  const camera = (item?.exif_mode || 'preserve') === 'preserve' && item?.exif && typeof item.exif.model === 'string'
+    ? item.exif.model.trim()
+    : '';
+  let rendered = String(pattern || '').replace(/\{n(?::0([1-6]))?\}/g, (_, width) => {
+    return width ? String(seq).padStart(Number(width), '0') : String(seq);
+  });
+  rendered = rendered.replace(/\{date\}/g, date).replace(/\{title\}/g, origTitle).replace(/\{camera\}/g, camera);
+  rendered = rendered.replace(/\s+/gu, ' ').trim();
+  if (!rendered) rendered = origTitle.trim() || String(item?.filename || item?.id || '');
+  return [...rendered].slice(0, 140).join('');
+}
 function isEditingTarget(target) {
   return target instanceof Element && (Boolean(target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) || (target instanceof HTMLElement && target.isContentEditable));
 }
@@ -735,17 +773,58 @@ async function openAlbumForm(album = null, options = {}) {
     <form id="album-form"><div class="field"><label for="album-title">相册名称</label><input id="album-title" name="title" required maxlength="200" placeholder="例如：旅行的片段"></div>
     <div class="field"><label for="album-description">相册描述</label><textarea id="album-description" name="description" rows="3" maxlength="5000" placeholder="这本相册记录了什么？"></textarea></div>
     <div class="field"><label for="album-visibility">可见范围</label><select id="album-visibility" name="visibility"><option value="public">公开 · 可在相册列表发现</option><option value="unlisted">仅链接可见 · 不出现在公开列表</option><option value="private">私密 · 仅自己可见</option></select></div>
+    <label class="settings-checkbox album-featured-field"><input id="album-is-featured" name="is_featured" type="checkbox">${t('在个人作品集主页精选展示')}</label>
     ${album ? '<div class="field"><label for="album-default-sort">默认排序</label><select id="album-default-sort" name="default_sort"><option value="recent">最新</option><option value="oldest">最早</option><option value="captured">拍摄时间</option><option value="title">名称</option><option value="manual">手动排序</option></select></div>' : ''}
     <div class="field"><label for="album-parent">上级相册</label><select id="album-parent" name="parent_id"><option value="">无 · 顶层相册</option></select><small class="muted">子相册同时遵守上级相册的访问限制。</small></div>
     <div class="field album-password-fields"><label for="album-password">${album ? '设置新相册密码' : '相册密码（可选）'}</label><input id="album-password" name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password"><small class="muted">至少 8 个字符。${album ? '留空保留现有设置。' : '留空不设置密码。'}</small></div>
     ${album?.password_protected ? '<label class="settings-checkbox"><input id="album-password-clear" type="checkbox">移除当前相册密码</label>' : ''}
-    ${album ? '<div class="field"><label for="album-cover">封面图片</label><select id="album-cover" name="cover_image_id" class="screen-reader-only" tabindex="-1"><option value="">自动选取可见图片</option></select><div id="album-cover-picker" class="album-cover-picker" role="group" aria-label="选择相册封面"></div><div class="album-cover-picker-more"><button type="button" class="button ghost small" id="album-cover-load-more" hidden>加载更多图片</button></div></div>' : ''}
+    ${album ? `<div class="field"><label for="album-cover">封面图片</label><select id="album-cover" name="cover_image_id" class="screen-reader-only" tabindex="-1"><option value="">自动选取可见图片</option></select><div id="album-cover-picker" class="album-cover-picker" role="group" aria-label="选择相册封面"></div><div class="album-cover-picker-more"><button type="button" class="button ghost small" id="album-cover-load-more" hidden>加载更多图片</button></div></div>
+    <div class="field album-focal-field" id="album-focal-wrap" hidden><label for="album-focal-preview">${t('封面焦点位置')}</label><div class="album-focal-preview" id="album-focal-preview" tabindex="0" role="slider" aria-label="${t('点击或使用方向键调整封面焦点')}" aria-valuetext="50% 50%"><img id="album-focal-img" alt=""><span class="album-focal-dot" id="album-focal-dot" aria-hidden="true"></span></div><div class="album-focal-meta"><span class="muted form-hint">${t('点击预览框或按方向键微调裁剪焦点。')}</span><span class="muted tabular-nums" id="album-focal-readout">50% × 50%</span></div><input type="hidden" id="album-focal-x" value="50"><input type="hidden" id="album-focal-y" value="50"></div>` : ''}
     <p class="muted form-hint">图片和子相册同时遵守自身、相册密码及上级相册的访问权限。</p>
     <div class="error-box" data-error hidden></div><div class="form-actions"><button type="submit" class="button primary">${album ? '保存修改' : '创建相册'}</button></div></form>`);
   $('h2', dialog).id = 'album-form-title'; const form = $('#album-form');
+  let focalX = album ? Math.max(0, Math.min(100, Math.round(Number(album.cover_focal_x ?? 50)))) : 50;
+  let focalY = album ? Math.max(0, Math.min(100, Math.round(Number(album.cover_focal_y ?? 50)))) : 50;
   if (album) {
     $('#album-title', form).value = album.title; $('#album-description', form).value = album.description || ''; $('#album-visibility', form).value = album.visibility;
+    const featuredEl = $('#album-is-featured', form); if (featuredEl) featuredEl.checked = Boolean(album.is_featured);
     const defaultSortEl = $('#album-default-sort', form); if (defaultSortEl) defaultSortEl.value = album.default_sort || 'recent';
+    const focalWrap = $('#album-focal-wrap', form);
+    const focalPreview = $('#album-focal-preview', form);
+    const focalImg = $('#album-focal-img', form);
+    const focalDot = $('#album-focal-dot', form);
+    const focalReadout = $('#album-focal-readout', form);
+    const focalXInput = $('#album-focal-x', form);
+    const focalYInput = $('#album-focal-y', form);
+    const syncFocalUI = (x, y) => {
+      focalX = Math.max(0, Math.min(100, Math.round(x)));
+      focalY = Math.max(0, Math.min(100, Math.round(y)));
+      if (focalXInput) focalXInput.value = String(focalX);
+      if (focalYInput) focalYInput.value = String(focalY);
+      if (focalImg) focalImg.style.objectPosition = `${focalX}% ${focalY}%`;
+      if (focalDot) { focalDot.style.left = `${focalX}%`; focalDot.style.top = `${focalY}%`; }
+      if (focalReadout) focalReadout.textContent = `${focalX}% × ${focalY}%`;
+      if (focalPreview) focalPreview.setAttribute('aria-valuetext', `${focalX}% ${focalY}%`);
+    };
+    syncFocalUI(focalX, focalY);
+    if (focalPreview && focalImg && album.cover_url) {
+      focalImg.src = album.cover_url;
+      focalWrap.hidden = false;
+    }
+    focalPreview?.addEventListener('click', (event) => {
+      const rect = focalPreview.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = ((event.clientX - rect.left) / rect.width) * 100;
+      const ny = ((event.clientY - rect.top) / rect.height) * 100;
+      syncFocalUI(nx, ny);
+    });
+    focalPreview?.addEventListener('keydown', (event) => {
+      const step = event.shiftKey ? 10 : 5;
+      if (event.key === 'ArrowLeft') { event.preventDefault(); syncFocalUI(focalX - step, focalY); }
+      else if (event.key === 'ArrowRight') { event.preventDefault(); syncFocalUI(focalX + step, focalY); }
+      else if (event.key === 'ArrowUp') { event.preventDefault(); syncFocalUI(focalX, focalY - step); }
+      else if (event.key === 'ArrowDown') { event.preventDefault(); syncFocalUI(focalX, focalY + step); }
+    });
     const remove = makeButton('删除相册', 'danger', async () => {
       if (!confirm('只有没有图片和子相册的空相册可以删除。确定删除此相册？')) return;
       try { await api(`/api/albums/${album.id}`, { method: 'DELETE', body: {} }); closeDialog(dialog); notify('相册已删除'); navigate('/albums'); }
@@ -757,6 +836,11 @@ async function openAlbumForm(album = null, options = {}) {
     event.preventDefault(); if (!ready || !form.reportValidity() || state.user?.id !== actor) return; setBusy(form, true); $('[data-error]', form).hidden = true;
     try {
       const payload = Object.fromEntries(new FormData(form)); payload.parent_id = payload.parent_id || null;
+      payload.is_featured = Boolean($('#album-is-featured', form)?.checked);
+      if (album) {
+        payload.cover_focal_x = focalX;
+        payload.cover_focal_y = focalY;
+      }
       if (album && payload.parent_id === (album.parent_id || null)) delete payload.parent_id;
       if ($('#album-password-clear', form)?.checked) payload.password = null; else if (!payload.password) delete payload.password;
       if (album) { payload.cover_image_id = payload.cover_image_id || null; if (payload.cover_image_id === (album.cover_image_id || null)) delete payload.cover_image_id; }
@@ -789,10 +873,24 @@ async function openAlbumForm(album = null, options = {}) {
       const syncCoverSelection = (nextId) => {
         selectedCoverId = nextId || '';
         select.value = selectedCoverId;
+        let nextThumbUrl = '';
         for (const tile of $$('.album-cover-tile', picker)) {
           const active = (tile.dataset.coverId || '') === selectedCoverId;
           tile.classList.toggle('is-selected', active);
           tile.setAttribute('aria-pressed', String(active));
+          if (active && tile.dataset.coverThumb) nextThumbUrl = tile.dataset.coverThumb;
+        }
+        const focalWrap = $('#album-focal-wrap', form);
+        const focalImg = $('#album-focal-img', form);
+        const resolvedUrl = nextThumbUrl || (selectedCoverId === '' ? (album.cover_url || '') : '');
+        if (focalWrap && focalImg) {
+          if (resolvedUrl) {
+            focalImg.src = resolvedUrl;
+            focalImg.style.objectPosition = `${focalX}% ${focalY}%`;
+            focalWrap.hidden = false;
+          } else {
+            focalWrap.hidden = true;
+          }
         }
       };
 
@@ -813,6 +911,7 @@ async function openAlbumForm(album = null, options = {}) {
         tile.setAttribute('aria-pressed', String(selectedCoverId === id));
         if (selectedCoverId === id) tile.classList.add('is-selected');
         if (image.thumb_url) {
+          tile.dataset.coverThumb = image.thumb_url;
           const thumb = el('img');
           thumb.src = image.thumb_url;
           thumb.alt = image.title || image.filename || '';
@@ -1177,6 +1276,10 @@ function routeParameters() {
   state.page = /^[1-9][0-9]{0,5}$/.test(query.get('page') || '') ? Number(query.get('page')) : 1;
   state.query = query.get('q') || '';
   state.favorite = query.get('favorite') === '1';
+  const rawRatingMin = query.get('rating_min') || '';
+  state.ratingMin = /^[1-5]$/.test(rawRatingMin) ? rawRatingMin : '';
+  const rawCullFlag = query.get('cull_flag') || '';
+  state.cullFlag = ['pick', 'reject', 'none'].includes(rawCullFlag) ? rawCullFlag : '';
   const rawSort = query.get('sort') || '';
   state.sortExplicit = ['recent', 'oldest', 'captured', 'name', 'title', 'largest', 'manual'].includes(rawSort);
   state.sort = state.sortExplicit ? rawSort : 'recent';
@@ -1417,6 +1520,21 @@ async function renderUserPage(username, albums, version) {
   const website = externalWebsite(user.website);
   if (website) { const link = el('a', 'profile-website', user.website); link.href = website; link.target = '_blank'; link.rel = 'nofollow noopener noreferrer'; credentials.append(link); }
   if (user.bio) credentials.append(el('p', 'profile-bio', user.bio));
+  if (Array.isArray(user.social_links) && user.social_links.length > 0) {
+    const socialNav = el('nav', 'profile-social-links');
+    socialNav.id = 'profile-social-links';
+    socialNav.setAttribute('aria-label', t('社交链接'));
+    for (const item of user.social_links) {
+      const safeHref = externalWebsite(item?.url);
+      if (!safeHref || !item?.label) continue;
+      const pill = el('a', 'profile-social-pill', item.label);
+      pill.href = safeHref;
+      pill.target = '_blank';
+      pill.rel = 'nofollow noopener noreferrer';
+      socialNav.append(pill);
+    }
+    if (socialNav.childElementCount > 0) credentials.append(socialNav);
+  }
   credentials.append(el('p', 'profile-joined muted', dateText(user.created_at) + ' 加入'));
   const aside = el('div', 'profile-tools'); const counts = el('nav', 'profile-counts'); counts.setAttribute('aria-label', '个人内容数量');
   for (const [value, label, path] of [[user.images, '图片', profilePath(user.username)], [user.albums, '相册', profilePath(user.username, true)]]) {
@@ -1449,6 +1567,36 @@ async function renderUserPage(username, albums, version) {
   if (actions.childElementCount > 0) aside.append(actions);
   const coverUrl = safeProfileMedia(user.cover_url); if (coverUrl) { const cover = el('div', 'profile-cover'); const image = el('img'); image.src = coverUrl; image.alt = ''; cover.append(image); view.append(cover); }
   header.append(avatar, credentials, aside); view.append(header);
+  if (!albums && state.features.albums && Array.isArray(user.featured_albums) && user.featured_albums.length > 0) {
+    const featured = el('section', 'content-width profile-featured-section');
+    featured.id = 'profile-featured-albums';
+    featured.append(el('h2', 'profile-featured-heading', t('精选作品集')));
+    const strip = el('div', 'profile-featured-grid');
+    for (const alb of user.featured_albums) {
+      const card = routeLink('', '/album/' + encodeURIComponent(alb.id), 'profile-featured-card');
+      const media = el('div', 'profile-featured-media');
+      if (alb.cover_url) {
+        const img = el('img');
+        img.src = alb.cover_url;
+        img.alt = alb.title || '';
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.style.objectPosition = focalPosition(alb);
+        if (alb.cover_sensitive_blurred) img.classList.add('sensitive-thumbnail');
+        media.append(img);
+      } else {
+        const emptyCover = el('div', 'album-cover-empty');
+        emptyCover.append(svgIcon('folder'));
+        media.append(emptyCover);
+      }
+      const meta = el('div', 'profile-featured-meta');
+      meta.append(el('strong', 'profile-featured-title', alb.title || ''), el('span', 'muted', `${alb.image_count} ${t('张图片')}`));
+      card.append(media, meta);
+      strip.append(card);
+    }
+    featured.append(strip);
+    view.append(featured);
+  }
   if (albums) await renderAlbumsPage(version, false, user);
   else await renderGallery(version, { append: true, profile: user });
 }
@@ -1503,6 +1651,8 @@ async function renderAccountSettings(mode, version) {
         <div class="field"><label for="profile-display-name">显示名称</label><input id="profile-display-name" name="display_name" maxlength="80" autocomplete="name" placeholder="留空则显示用户名"><span class="muted form-hint">显示在个人主页和图片作者处。</span></div>
         <div class="field"><label for="profile-website">个人网站</label><input id="profile-website" name="website" type="url" maxlength="2048" placeholder="https://example.com" autocomplete="url"></div>
         <div class="field"><label for="profile-bio">简介</label><textarea id="profile-bio" name="bio" rows="4" maxlength="1000" placeholder="简单介绍一下自己"></textarea></div>
+        <div class="field"><label for="profile-portfolio-layout">${t('作品集布局偏好')}</label><select id="profile-portfolio-layout" name="portfolio_layout"><option value="justified">${t('等高瀑布流 (Justified)')}</option><option value="grid">${t('规整网格 (Grid)')}</option><option value="editorial">${t('画册留白 (Editorial)')}</option></select><span class="muted form-hint">${t('访客访问你的个人主页时默认采用此排版风格。')}</span></div>
+        <div class="field"><label>${t('社交链接（最多 5 个）')}</label><div id="profile-social-links" class="profile-social-editor"></div><div><button type="button" class="button secondary small" id="profile-social-add">${t('添加社交链接')}</button></div><span class="muted form-hint">${t('仅支持完整的 HTTP 或 HTTPS 地址。')}</span></div>
         <div class="error-box" data-error role="alert" hidden></div>
         <button class="button primary" id="profile-save" type="submit">保存修改</button>
       </form>`;
@@ -1510,7 +1660,48 @@ async function renderAccountSettings(mode, version) {
     const form = $('#profile-form', card); $('#settings-username', form).textContent = '@' + profile.username; $('#settings-email', form).textContent = profile.email;
     $('.settings-avatar', form).replaceChildren(avatarNode(profile, 'settings-avatar-content'));
     for (const key of ['display_name', 'website', 'bio']) form.elements.namedItem(key).value = profile[key] || '';
-    const dirtyBar = attachDirtySaveBar(form, {
+    const layoutSelect = $('#profile-portfolio-layout', form);
+    layoutSelect.value = ['justified', 'grid', 'editorial'].includes(profile.portfolio_layout) ? profile.portfolio_layout : 'justified';
+    const socialEditor = $('#profile-social-links', form);
+    const socialAddBtn = $('#profile-social-add', form);
+    let dirtyBar = null;
+    const syncSocialAddState = () => {
+      if (socialAddBtn) socialAddBtn.disabled = $$('.profile-social-row', socialEditor).length >= 5;
+    };
+    const appendSocialRow = (entry = { label: '', url: '' }) => {
+      if ($$('.profile-social-row', socialEditor).length >= 5) return;
+      const row = el('div', 'profile-social-row');
+      const labelInput = el('input', 'profile-social-label');
+      labelInput.type = 'text';
+      labelInput.maxLength = 32;
+      labelInput.placeholder = t('平台名称，如 GitHub');
+      labelInput.setAttribute('aria-label', t('社交链接名称'));
+      labelInput.value = entry?.label || '';
+      const urlInput = el('input', 'profile-social-url');
+      urlInput.type = 'url';
+      urlInput.maxLength = 2048;
+      urlInput.placeholder = 'https://example.com';
+      urlInput.setAttribute('aria-label', t('社交链接地址'));
+      urlInput.value = entry?.url || '';
+      const removeBtn = makeButton(t('移除'), 'ghost small', () => {
+        row.remove();
+        syncSocialAddState();
+        dirtyBar?.refresh();
+      });
+      labelInput.addEventListener('input', () => dirtyBar?.refresh());
+      urlInput.addEventListener('input', () => dirtyBar?.refresh());
+      row.append(labelInput, urlInput, removeBtn);
+      socialEditor.append(row);
+      syncSocialAddState();
+    };
+    for (const item of (Array.isArray(profile.social_links) ? profile.social_links : []).slice(0, 5)) {
+      appendSocialRow(item);
+    }
+    socialAddBtn.addEventListener('click', () => {
+      appendSocialRow({ label: '', url: '' });
+      dirtyBar?.refresh();
+    });
+    dirtyBar = attachDirtySaveBar(form, {
       ctx: uiContext(),
       label: '保存修改',
       cleanText: '个人资料已保存',
@@ -1518,9 +1709,26 @@ async function renderAccountSettings(mode, version) {
     });
     form.addEventListener('submit', async (event) => {
       event.preventDefault(); if (!form.reportValidity() || state.user?.id !== actor) return;
+      const socialLinks = [];
+      for (const row of $$('.profile-social-row', socialEditor)) {
+        const labelVal = String($('.profile-social-label', row)?.value || '').trim();
+        const urlVal = String($('.profile-social-url', row)?.value || '').trim();
+        if (!labelVal && !urlVal) continue;
+        if (!labelVal || !urlVal) {
+          errorArea(form, new Error(t('请同时填写社交链接的名称和地址')));
+          return;
+        }
+        socialLinks.push({ label: labelVal, url: urlVal });
+      }
       setBusy(form, true); dirtyBar?.setBusy(true); $('[data-error]', form).hidden = true;
       try {
-        const payload = Object.fromEntries(new FormData(form));
+        const payload = {
+          display_name: form.elements.namedItem('display_name').value,
+          website: form.elements.namedItem('website').value,
+          bio: form.elements.namedItem('bio').value,
+          portfolio_layout: layoutSelect.value,
+          social_links: socialLinks,
+        };
         const result = await api('/api/account/profile', { method: 'PATCH', body: payload });
         if (state.user?.id !== actor) return; if (result.user) state.user = result.user; updateAccount();
         if (form.isConnected) {
@@ -2034,6 +2242,17 @@ function imageCard(image, index = 99, { selectable = true } = {}) {
     input.addEventListener('change', () => { if (input.checked) { state.selectionMode = true; state.selected.add(image.id); } else { state.selected.delete(image.id); } renderBulkToolbar(); }); label.append(input); card.append(label);
   }
   mountCardCopy(card, image);
+  if (image.owned) {
+    const rating = Math.max(0, Math.min(5, Math.trunc(Number(image.rating || 0))));
+    const flag = ['pick', 'reject'].includes(image.cull_flag) ? image.cull_flag : 'none';
+    if (rating > 0 || flag !== 'none') {
+      const cullBadges = el('div', 'card-cull-badges');
+      if (flag === 'pick') cullBadges.append(el('span', 'card-cull-badge is-pick', t('精选')));
+      else if (flag === 'reject') cullBadges.append(el('span', 'card-cull-badge is-reject', t('淘汰')));
+      if (rating > 0) cullBadges.append(el('span', 'card-cull-badge is-rating tabular-nums', `${rating}★`));
+      card.append(cullBadges);
+    }
+  }
   mountPreviewRecovery(photo, card); coverSensitive(card, image, 'sensitive-reveal-card');
   card.classList.toggle('selected', state.selected.has(image.id)); return card;
 }
@@ -2192,6 +2411,7 @@ async function renderGallery(version, { mine = false, album = null, search = fal
       coverImg.src = album.cover_url;
       coverImg.alt = album.title || '相册封面';
       coverImg.decoding = 'async';
+      coverImg.style.objectPosition = focalPosition(album);
       if (album.cover_width && album.cover_height) { coverImg.width = album.cover_width; coverImg.height = album.cover_height; }
       if (album.cover_sensitive_blurred) coverImg.classList.add('sensitive-thumbnail');
       coverFrame.append(coverImg);
@@ -2215,7 +2435,30 @@ async function renderGallery(version, { mine = false, album = null, search = fal
     listing.tools.append(rssLink);
   }
   view.append(listing.bar);
-  const content = el('div', 'content-width listing-content'); const grid = el('div', 'image-grid'); grid.id = 'listing-grid'; grid.dataset.view = state.listingView;
+  const isOwnerProfile = Boolean(profile && state.user && (profile.owned || profile.id === state.user.id || profile.username === state.user.username));
+  const canCullFilter = Boolean(mine || album?.owned || isOwnerProfile);
+  let cullBar = null;
+  if (canCullFilter) {
+    cullBar = el('div', 'content-width pg-cull-filter-bar');
+    cullBar.id = 'cull-filter-bar';
+    cullBar.setAttribute('role', 'group');
+    cullBar.setAttribute('aria-label', t('快速选片筛选'));
+    const filterItems = [
+      ['all', t('全部'), { cull_flag: null, rating_min: null, page: 1 }, !state.cullFlag && !state.ratingMin],
+      ['pick', t('精选 Pick'), { cull_flag: 'pick', rating_min: null, page: 1 }, state.cullFlag === 'pick' && !state.ratingMin],
+      ['rating3', t('3★+'), { cull_flag: null, rating_min: '3', page: 1 }, state.ratingMin === '3' && !state.cullFlag],
+      ['reject', t('已淘汰 Reject'), { cull_flag: 'reject', rating_min: null, page: 1 }, state.cullFlag === 'reject' && !state.ratingMin],
+    ];
+    for (const [key, label, changes, active] of filterItems) {
+      const btn = makeButton(label, `ghost small pg-cull-chip${active ? ' is-active active' : ''}`, () => navigate(listingURL(changes)));
+      btn.dataset.cullFilter = key;
+      btn.setAttribute('aria-pressed', String(active));
+      cullBar.append(btn);
+    }
+    view.append(cullBar);
+  }
+  const content = el('div', 'content-width listing-content'); const grid = el('div', 'image-grid'); grid.id = 'listing-grid';
+  grid.dataset.view = profile ? profileLayoutToView(profile.portfolio_layout) : state.listingView;
   const bulk = el('div', 'bulk-toolbar'); bulk.id = 'bulk-toolbar'; bulk.hidden = true;
   const reorderBar = el('div', 'album-reorder-bar'); reorderBar.id = 'album-reorder-bar'; reorderBar.hidden = true;
   content.append(bulk, reorderBar, grid); view.append(content);
@@ -2224,6 +2467,10 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   else if (profile) params.set('user', profile.username);
   else if (mine) params.set('scope', 'mine');
   if (album) params.set('album', album.id);
+  if (canCullFilter) {
+    if (state.ratingMin) params.set('rating_min', state.ratingMin);
+    if (state.cullFlag) params.set('cull_flag', state.cullFlag);
+  }
   if (state.query) params.set('q', state.query);
   if (taxonomy) params.set(taxonomy.kind, taxonomy.id);
   gallerySkeleton(grid);
@@ -2233,7 +2480,31 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   setGalleryContext(params, result); grid.replaceChildren(); grid.removeAttribute('aria-busy');
   listing.title.textContent = album && !album.owned ? `共 ${result.total} 张图片` : `${title} (${result.total})`;
   listing.title.title = `${title} (${result.total})`;
-  if (!result.items.length) { $('#album-zip-export')?.remove(); $('#album-slideshow-btn')?.remove(); const empty = emptyState(isFavorites ? t('还没有收藏的图片') : state.query ? '没有找到匹配的图片' : '这里还没有图片', isFavorites ? t('在灯箱或图片卡片上点击星标即可加入收藏。') : state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && !isFavorites && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
+  const hasCullFilter = canCullFilter && Boolean(state.ratingMin || state.cullFlag);
+  if (canCullFilter && ((state.cullFlag === 'reject' && result.items.length > 0) || result.items.some((item) => item.cull_flag === 'reject'))) {
+    const trashRejectedBtn = makeButton(t('将已淘汰移入回收站'), 'danger small pg-cull-trash-btn', async () => {
+      trashRejectedBtn.disabled = true;
+      try {
+        const qParams = new URLSearchParams({ page: '1', cull_flag: 'reject' });
+        if (album) qParams.set('album', album.id);
+        else qParams.set('scope', 'mine');
+        const rejectedRes = await api(`/api/images?${qParams}`);
+        const rejIds = (rejectedRes.items || []).filter((it) => it.owned && it.cull_flag === 'reject').map((it) => it.id).slice(0, 100);
+        if (!rejIds.length) {
+          notify(t('当前没有已淘汰的图片'));
+          return;
+        }
+        openBulkDialog('delete', { ids: rejIds });
+      } catch (error) {
+        notify(error?.message || t('无法读取已淘汰图片'), 'error');
+      } finally {
+        if (trashRejectedBtn.isConnected) trashRejectedBtn.disabled = false;
+      }
+    });
+    trashRejectedBtn.id = 'cull-trash-rejected-btn';
+    cullBar?.append(trashRejectedBtn);
+  }
+  if (!result.items.length) { $('#album-zip-export')?.remove(); $('#album-slideshow-btn')?.remove(); const empty = emptyState(isFavorites ? t('还没有收藏的图片') : hasCullFilter ? t('没有符合当前选片条件的图片') : state.query ? '没有找到匹配的图片' : '这里还没有图片', isFavorites ? t('在灯箱或图片卡片上点击星标即可加入收藏。') : hasCullFilter ? t('可以清除筛选条件，继续浏览全部图片。') : state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (hasCullFilter) empty.append(makeButton(t('清除选片筛选'), 'primary', () => navigate(listingURL({ cull_flag: null, rating_min: null, page: 1 })))); else if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && !isFavorites && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
   fillGrid(grid, result.items);
   if (isFavorites && result.items.length > 0) {
     const favSlideBtn = makeButton(t('幻灯片放映'), 'ghost small', async () => {
@@ -2510,14 +2781,34 @@ async function openBulkEditDialog(options = {}) {
     choices.push(['add_tags', t('追加标签')], ['remove_tags', t('移除标签')], ['replace_tags', t('替换标签')]);
   }
   if (state.features.categories) choices.push(['category', t('设置分类')]);
-  choices.push(['visibility', t('调整可见范围')], ['sensitive', t('敏感内容标记')], ['strip_exif', t('批量清除 EXIF / GPS')]);
+  choices.push(
+    ['rename', t('批量模板重命名')],
+    ['rating', t('批量评分')],
+    ['cull_flag', t('批量选片标记')],
+    ['license', t('设置版权许可')],
+    ['visibility', t('调整可见范围')],
+    ['sensitive', t('敏感内容标记')],
+    ['strip_exif', t('批量清除 EXIF / GPS')]
+  );
   if (state.features.ai_tagging) choices.push(['ai_analyze', t('批量入队 AI 分析')]);
 
+  const licenseOptionsHtml = LICENSE_OPTIONS.map(([val, label]) => `<option value="${val}">${t(label)}</option>`).join('');
   const optionsHtml = choices.map(([val, label]) => `<option value="${val}">${label}</option>`).join('');
   dialogFrame(dialog, `${t('批量编辑')} · ${ids.length} ${t('张')}`, `
     <form id="bulk-edit-form">
       <div class="field"><label for="bulk-edit-action">${t('操作类型')}</label><select id="bulk-edit-action">${optionsHtml}</select></div>
       <div class="field" id="bulk-edit-tags-wrap"><label for="bulk-edit-tags">${t('标签（逗号分隔）')}</label><input id="bulk-edit-tags" type="text" maxlength="1100" placeholder="${t('旅行, 风景')}" autocomplete="off"><small class="muted">${t('每张图片最多 20 个标签；替换标签留空可清空标签。')}</small></div>
+      <div class="field" id="bulk-edit-rename-wrap" hidden>
+        <label for="bulk-edit-rename-pattern">${t('重命名模板')}</label>
+        <input id="bulk-edit-rename-pattern" type="text" maxlength="120" value="{date}-{n:03}" placeholder="{date}-{n:03} {camera}" autocomplete="off">
+        <small class="muted">${t('支持占位符：{n}、{n:02}、{n:03}、{n:04}、{date}、{title}、{camera}。')}</small>
+        <label for="bulk-edit-rename-start">${t('起始序号')}</label>
+        <input id="bulk-edit-rename-start" type="number" min="0" max="99999" value="1">
+        <div class="bulk-rename-preview" id="bulk-edit-rename-preview" aria-live="polite"></div>
+      </div>
+      <div class="field" id="bulk-edit-rating-wrap" hidden><label for="bulk-edit-rating">${t('目标评分')}</label><select id="bulk-edit-rating"><option value="0">${t('清除评分 (0★)')}</option><option value="1">1★</option><option value="2">2★</option><option value="3">3★</option><option value="4">4★</option><option value="5">5★</option></select></div>
+      <div class="field" id="bulk-edit-cull-flag-wrap" hidden><label for="bulk-edit-cull-flag">${t('目标选片标记')}</label><select id="bulk-edit-cull-flag"><option value="pick">${t('精选 Pick')}</option><option value="reject">${t('淘汰 Reject')}</option><option value="none">${t('清除标记')}</option></select></div>
+      <div class="field" id="bulk-edit-license-wrap" hidden><label for="bulk-edit-license">${t('版权许可')}</label><select id="bulk-edit-license">${licenseOptionsHtml}</select></div>
       <div class="field" id="bulk-edit-category-wrap" hidden><label for="bulk-edit-category">${t('目标分类')}</label><select id="bulk-edit-category"><option value="">${t('未分类（清空）')}</option></select></div>
       <div class="field" id="bulk-edit-visibility-wrap" hidden><label for="bulk-edit-visibility">${t('可见范围')}</label><select id="bulk-edit-visibility"><option value="public">${t('公开')}</option><option value="unlisted">${t('仅链接可见')}</option><option value="private">${t('私密')}</option></select></div>
       <div class="field" id="bulk-edit-sensitive-wrap" hidden><label for="bulk-edit-sensitive">${t('敏感内容标记')}</label><select id="bulk-edit-sensitive"><option value="true">${t('标记为敏感内容')}</option><option value="false">${t('取消敏感标记')}</option></select></div>
@@ -2530,21 +2821,52 @@ async function openBulkEditDialog(options = {}) {
   const form = $('#bulk-edit-form', dialog);
   const actionSelect = $('#bulk-edit-action', form);
   const tagsWrap = $('#bulk-edit-tags-wrap', form);
+  const renameWrap = $('#bulk-edit-rename-wrap', form);
+  const renamePatternInput = $('#bulk-edit-rename-pattern', form);
+  const renameStartInput = $('#bulk-edit-rename-start', form);
+  const renamePreview = $('#bulk-edit-rename-preview', form);
+  const ratingWrap = $('#bulk-edit-rating-wrap', form);
+  const cullFlagWrap = $('#bulk-edit-cull-flag-wrap', form);
+  const licenseWrap = $('#bulk-edit-license-wrap', form);
   const catWrap = $('#bulk-edit-category-wrap', form);
   const visWrap = $('#bulk-edit-visibility-wrap', form);
   const sensWrap = $('#bulk-edit-sensitive-wrap', form);
   const stripHint = $('#bulk-edit-strip-exif-hint', form);
   const aiHint = $('#bulk-edit-ai-hint', form);
   const actor = state.user.id;
+  const itemById = new Map((state.galleryItems || []).map((item) => [item.id, item]));
+  const selectedPreviewItems = ids.slice(0, 3).map((id) => itemById.get(id)).filter(Boolean);
+
+  const syncRenamePreview = () => {
+    if (!renamePreview) return;
+    const pat = String(renamePatternInput?.value || '').trim();
+    const startRaw = Number.parseInt(String(renameStartInput?.value ?? '1'), 10);
+    const start = Number.isFinite(startRaw) ? Math.max(0, Math.min(99999, startRaw)) : 1;
+    renamePreview.replaceChildren();
+    if (!pat || !selectedPreviewItems.length) return;
+    const heading = el('span', 'muted bulk-rename-preview-label', t('前 3 条预览：'));
+    const list = el('ul', 'bulk-rename-preview-list');
+    selectedPreviewItems.forEach((item, idx) => {
+      list.append(el('li', 'tabular-nums', renderRenamePreviewTitle(pat, start + idx, item)));
+    });
+    renamePreview.append(heading, list);
+  };
+  renamePatternInput?.addEventListener('input', syncRenamePreview);
+  renameStartInput?.addEventListener('input', syncRenamePreview);
 
   const syncFields = () => {
     const act = actionSelect.value;
     tagsWrap.hidden = !['add_tags', 'remove_tags', 'replace_tags'].includes(act);
+    renameWrap.hidden = act !== 'rename';
+    ratingWrap.hidden = act !== 'rating';
+    cullFlagWrap.hidden = act !== 'cull_flag';
+    licenseWrap.hidden = act !== 'license';
     catWrap.hidden = act !== 'category';
     visWrap.hidden = act !== 'visibility';
     sensWrap.hidden = act !== 'sensitive';
     stripHint.hidden = act !== 'strip_exif';
     aiHint.hidden = act !== 'ai_analyze';
+    if (act === 'rename') syncRenamePreview();
   };
   actionSelect.addEventListener('change', syncFields);
   syncFields();
@@ -2572,6 +2894,25 @@ async function openBulkEditDialog(options = {}) {
         return;
       }
       payload.tags = raw;
+    } else if (action === 'rename') {
+      const pattern = String(renamePatternInput?.value || '').trim();
+      if (!pattern) {
+        errorArea(form, new Error(t('请填写重命名模板')));
+        return;
+      }
+      const startIndex = Number.parseInt(String(renameStartInput?.value ?? '1'), 10);
+      if (!Number.isFinite(startIndex) || startIndex < 0 || startIndex > 99999) {
+        errorArea(form, new Error(t('起始序号需为 0–99999 的整数')));
+        return;
+      }
+      payload.pattern = pattern;
+      payload.start_index = startIndex;
+    } else if (action === 'rating') {
+      payload.rating = Number.parseInt($('#bulk-edit-rating', form).value, 10) || 0;
+    } else if (action === 'cull_flag') {
+      payload.cull_flag = $('#bulk-edit-cull-flag', form).value;
+    } else if (action === 'license') {
+      payload.license = $('#bulk-edit-license', form).value;
     } else if (action === 'category') {
       payload.category_id = $('#bulk-edit-category', form).value || null;
     } else if (action === 'visibility') {
@@ -2590,6 +2931,8 @@ async function openBulkEditDialog(options = {}) {
         notify(`${t('已入队')} ${Number(res.queued || 0)} ${t('张待分析图片')}${res.skipped ? `（${t('跳过')} ${res.skipped}）` : ''}`);
       } else if (action === 'strip_exif') {
         notify(`${t('已清除')} ${Number(res.stripped || 0)} ${t('张图片的隐私元数据')}${res.skipped ? `（${t('跳过')} ${res.skipped}）` : ''}`);
+      } else if (action === 'rename') {
+        notify(`${t('已重命名')} ${Number(res.updated_count || res.count || 0)} ${t('张图片')}`);
       } else {
         notify(`${res.count} ${t('张图片已更新')}`);
       }
@@ -2646,6 +2989,10 @@ function openShortcutsDialog() {
         [['i'], t('展开或收起右侧信息栏')],
         [['c'], t('一键复制当前默认格式')],
         [['s'], t('收藏或取消收藏')],
+        [['1–5'], t('个人评分 1–5 星（再按清零）')],
+        [['y'], t('标记精选 (Pick)')],
+        [['x'], t('标记淘汰 (Reject)')],
+        [['u'], t('清除选片标记')],
         [['p'], t('启动幻灯片放映')],
         [['d'], t('下载原图 / 原视频')],
       ],
@@ -2739,7 +3086,7 @@ async function renderAlbumsPage(version, mine, profile = null) {
   if (!result.items.length) { const empty = emptyState('这里还没有相册', '用相册整理照片，方便按主题浏览与分享。', 'folder'); if (state.user && (!profile || profile.owned)) empty.append(makeButton('创建相册', 'primary', () => openAlbumForm())); else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
   fillGrid(grid, result.items, (album, index) => {
     const card = el('article', 'image-card album-card'); card.galleryCover = album; const link = routeLink('', '/album/' + album.id, 'image-card-link album-card-cover');
-    if (album.cover_url) { const image = el('img'); image.alt = album.title; if (album.cover_sensitive_blurred) image.classList.add('sensitive-thumbnail'); image.width = 640; image.height = 480; image.loading = index < columnCount() ? 'eager' : 'lazy'; image.decoding = 'async'; link.append(image); } else { const empty = el('div', 'album-cover-empty'); empty.append(svgIcon('folder')); link.append(empty); }
+    if (album.cover_url) { const image = el('img'); image.alt = album.title; image.style.objectPosition = focalPosition(album); if (album.cover_sensitive_blurred) image.classList.add('sensitive-thumbnail'); image.width = 640; image.height = 480; image.loading = index < columnCount() ? 'eager' : 'lazy'; image.decoding = 'async'; link.append(image); } else { const empty = el('div', 'album-cover-empty'); empty.append(svgIcon('folder')); link.append(empty); }
     const count = el('span', 'album-cover-count'); count.append(svgIcon('image'), document.createTextNode(String(album.image_count))); link.append(count);
     const details = el('div', 'album-card-details'); const title = routeLink(album.title, '/album/' + album.id, 'album-card-title'); title.title = album.title;
     details.append(title, el('span', 'image-card-meta', `${album.image_count} 张图片 · ${albumPrivacyLabel(album)}`)); const frame = el('div', 'album-cover-frame'); frame.append(link); card.append(frame, details); const photo = $('img', link); if (photo) mountPreviewRecovery(photo, frame); return card;
@@ -3197,12 +3544,14 @@ function uploadMediaValues(form) {
 function mountEditMediaControls(form, image) {
   const box = el('fieldset', 'media-options-fields'); box.append(el('legend', '', '内容展示与到期'));
   selectField(box, 'image-edit-expires', '调整到期时间', [['keep', image.expires_at ? '保持当前：' + new Date(image.expires_at).toLocaleString('zh-CN') : '保持当前设置'], ...expiryChoices], 'keep');
+  selectField(box, 'image-edit-license', t('版权许可'), LICENSE_OPTIONS.map(([val, label]) => [val, t(label)]), image.license || '');
   checkField(box, 'image-edit-sensitive', '显示敏感内容提示', image.sensitive); checkField(box, 'image-edit-panorama', '360全景图片', image.is_panorama);
   $('#image-edit-metadata', form).before(box);
 }
 function editMediaValues(form) {
   const fields = { sensitive: Boolean($('#image-edit-sensitive', form)?.checked), is_panorama: Boolean($('#image-edit-panorama', form)?.checked) };
   const expiry = $('#image-edit-expires', form)?.value; if (expiry && expiry !== 'keep') fields.expires_in = expiry;
+  const licenseEl = $('#image-edit-license', form); if (licenseEl) fields.license = licenseEl.value;
   return fields;
 }
 function coverSensitive(container, image, className = '') {
@@ -3228,6 +3577,13 @@ function buildExifSearchQuery(key, value) {
 }
 function appendMediaInformation(about, image, options = {}) {
   if (image.sensitive) about.append(el('p', 'notice', '此图片带有敏感内容标记。'));
+  const licText = licenseLabel(image.license);
+  if (licText) {
+    const licNote = el('p', 'viewer-license-note');
+    licNote.id = 'viewer-license-badge';
+    licNote.append(el('span', 'badge', `${t('版权许可')} · ${licText}`));
+    about.append(licNote);
+  }
   if (image.expires_at) about.append(el('p', 'muted', '到期时间：' + new Date(image.expires_at).toLocaleString('zh-CN')));
   if (image.is_panorama) about.append(el('p', 'muted', '360全景图片 · 可拖动查看，方向键转动，滚轮缩放。'));
   if (image.has_location === true) {

@@ -1325,6 +1325,17 @@ function buildStatCard(ctx, value, label) {
   return card;
 }
 
+function shareLicenseLabel(code) {
+  const map = {
+    'all-rights-reserved': 'All Rights Reserved',
+    'cc-by-4.0': 'CC BY 4.0',
+    'cc-by-sa-4.0': 'CC BY-SA 4.0',
+    'cc-by-nc-4.0': 'CC BY-NC 4.0',
+    'cc0-1.0': 'CC0 1.0',
+  };
+  return map[code] || '';
+}
+
 function openShareLightbox(ctx, items, startIndex, allowDownload, proofingConfig = null) {
   const { el, t, bytes } = ctx;
   if (!items.length) return;
@@ -1498,6 +1509,8 @@ function openShareLightbox(ctx, items, startIndex, allowDownload, proofingConfig
     if (item.size) parts.push(bytes(item.size));
     if (item.extension) parts.push(String(item.extension).toUpperCase());
     if (item.captured_at) parts.push(`${t('拍摄')} ${formatDateTime(item.captured_at, ctx)}`);
+    const shareLic = shareLicenseLabel(item.license);
+    if (shareLic) parts.push(shareLic);
     meta.textContent = parts.join(' · ');
 
     const proofNodes = [];
@@ -2109,6 +2122,8 @@ export async function renderShareVisitorView(ctx, view, token, version) {
       if (item.size) metaStrip.append(createBadge(ctx, bytes(item.size), 'neutral'));
       if (item.extension) metaStrip.append(createBadge(ctx, String(item.extension).toUpperCase(), 'neutral'));
       if (item.captured_at) metaStrip.append(createBadge(ctx, `${t('拍摄')} ${formatDateTime(item.captured_at, ctx)}`, 'neutral'));
+      const singleLic = shareLicenseLabel(item.license);
+      if (singleLic) metaStrip.append(createBadge(ctx, singleLic, 'neutral'));
 
       container.append(stage, metaStrip);
       root.replaceChildren(container);

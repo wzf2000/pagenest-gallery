@@ -15,6 +15,7 @@ use Gallery\Schema8;
 use Gallery\Schema9;
 use Gallery\Schema10;
 use Gallery\Schema11;
+use Gallery\Schema12;
 
 umask(0077);
 
@@ -137,7 +138,7 @@ try {
                 'current_version' => 0,
                 'target_version' => Database::TARGET_VERSION,
                 'needs_migration' => true,
-                'migration_files' => array_map('basename', array_merge(Schema8::files(), Schema9::files(), Schema10::files(), Schema11::files())),
+                'migration_files' => array_map('basename', array_merge(Schema8::files(), Schema9::files(), Schema10::files(), Schema11::files(), Schema12::files())),
             ], JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . "\n";
             exit(0);
         }
@@ -162,6 +163,9 @@ try {
         }
         if ($version < 11) {
             $pendingFiles = array_merge($pendingFiles, Schema11::files());
+        }
+        if ($version < 12) {
+            $pendingFiles = array_merge($pendingFiles, Schema12::files());
         }
         echo json_encode([
             'ok' => $ok,

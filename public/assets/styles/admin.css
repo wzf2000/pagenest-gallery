@@ -2330,3 +2330,105 @@ canvas.brand-watermark-preview {
     width: 100%;
   }
 }
+
+/* Wave L: Creator Portfolio Social Links, Featured Albums & Profile Editor */
+.profile-social-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 8px 4px;
+}
+.profile-social-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid var(--pg-line-strong);
+  border-radius: 999px;
+  background: var(--pg-surface);
+  color: var(--pg-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: border-color var(--pg-duration) var(--pg-ease), color var(--pg-duration) var(--pg-ease), background-color var(--pg-duration) var(--pg-ease);
+}
+.profile-social-pill:hover {
+  border-color: var(--pg-accent);
+  color: var(--pg-accent);
+  background: var(--pg-accent-tint);
+  text-decoration: none;
+}
+
+.profile-featured-section {
+  margin-block: 6px 18px;
+}
+.profile-featured-heading {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 10px;
+  color: var(--pg-ink);
+}
+.profile-featured-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 14px;
+}
+.profile-featured-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-surface);
+  overflow: hidden;
+  text-decoration: none;
+  color: inherit;
+  transition: border-color var(--pg-duration) var(--pg-ease), transform var(--pg-duration) var(--pg-ease);
+}
+.profile-featured-card:hover {
+  border-color: var(--pg-accent);
+  transform: translateY(-1px);
+  text-decoration: none;
+}
+.profile-featured-media {
+  aspect-ratio: 16 / 10;
+  background: var(--pg-surface-soft);
+  overflow: hidden;
+}
+.profile-featured-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.profile-featured-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+}
+.profile-featured-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--pg-ink);
+  overflow-wrap: anywhere;
+}
+
+.profile-social-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.profile-social-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 160px) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+@media (max-width: 639px) {
+  .profile-social-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .profile-social-row .profile-social-url {
+    grid-column: 1 / -1;
+  }
+}

@@ -151,9 +151,9 @@ def main() -> None:
         data, _ = req(guest, 'GET', '/api/search?type=images&q=' + urllib.parse.quote('lens:"\' OR 1=1 --"'))
         assert data['items'] == [], data
 
-        # Confirm schema remains strictly 11
+        # Confirm schema remains strictly 12
         with sqlite3.connect(var_path / 'gallery.sqlite') as db:
-            assert db.execute('PRAGMA user_version').fetchone()[0] == 11
+            assert db.execute('PRAGMA user_version').fetchone()[0] == 12
 
         # 2. Dead-letter queue retries
         hook_data, _ = req(admin, 'POST', '/api/manage/webhooks', {
@@ -264,7 +264,7 @@ def main() -> None:
                 capture_output=True, text=True, check=True,
             )
             dry_json = json.loads(dry.stdout)
-            assert dry_json['ok'] is True and dry_json['dry_run'] is True and dry_json['schema_version'] == 11, dry_json
+            assert dry_json['ok'] is True and dry_json['dry_run'] is True and dry_json['schema_version'] == 12, dry_json
             assert list(Path(backup_dir).glob('*')) == []
 
             # Run execute 3 times with --keep=2 -> exactly 2 snapshots & 2 .sha256 files remain
@@ -275,7 +275,7 @@ def main() -> None:
                     capture_output=True, text=True, check=True,
                 )
                 out = json.loads(proc.stdout)
-                assert out['ok'] is True and out['dry_run'] is False and out['quick_check'] == 'ok' and out['schema_version'] == 11, out
+                assert out['ok'] is True and out['dry_run'] is False and out['quick_check'] == 'ok' and out['schema_version'] == 12, out
                 bp = Path(out['backup_file'])
                 sp = Path(out['checksum_file'])
                 assert bp.is_file() and sp.is_file()
@@ -298,7 +298,7 @@ def main() -> None:
             tmp_db.flush()
             with sqlite3.connect(tmp_db.name) as check_db:
                 assert check_db.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
-                assert check_db.execute('PRAGMA user_version').fetchone()[0] == 11
+                assert check_db.execute('PRAGMA user_version').fetchone()[0] == 12
         tmp_dir = var_path / 'tmp'
         leftovers = list(tmp_dir.glob('*')) if tmp_dir.is_dir() else []
         assert leftovers == [], f'Leftover temp backup files: {leftovers}'

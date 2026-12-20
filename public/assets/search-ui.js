@@ -210,8 +210,8 @@ export async function renderSearch(ctx, root, version = ctx.state?.routeVersion)
     content.append(colorBar);
   }
   const help = el('details'); const summary = el('summary', 'muted', '高级搜索说明');
-  help.append(summary, el('p', 'muted form-hint', '多个条件取交集，带空格的值请加双引号。例如：title:"海边 日落" color:blue favorite:1 camera:Sony mime:image/webp panorama:1 album:旅行。'));
-  help.append(el('p', 'muted form-hint', '支持 title、description、user、tag、category、album、color、favorite、camera、mime、panorama、after、before、min_size、max_size、min_width、max_width、min_height、max_height、visibility。颜色支持常见颜色名或 #RRGGBB；favorite:1 仅匹配个人收藏。'));
+  help.append(summary, el('p', 'muted form-hint', '多个条件取交集，带空格的值请加双引号。例如：title:"海边 日落" color:blue rating:>=4 flag:pick favorite:1 camera:Sony lens:35mm mime:image/webp panorama:1 album:旅行。'));
+  help.append(el('p', 'muted form-hint', '支持 title、description、user、tag、category、album、color、favorite、rating、flag、camera、lens、mime、panorama、after、before、min_size、max_size、min_width、max_width、min_height、max_height、visibility。颜色支持常见颜色名或 #RRGGBB；favorite、rating、flag 仅匹配个人图片。'));
   content.append(help);
   const results = el('div'); results.setAttribute('aria-live', 'polite'); results.append(el('div', 'loading', '正在搜索…')); content.append(results);
   root.replaceChildren(bar, content);

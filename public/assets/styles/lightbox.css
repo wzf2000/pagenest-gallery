@@ -1102,3 +1102,87 @@ h1.viewer-heading {
   outline-offset: 2px;
   border-radius: 3px;
 }
+
+/* Wave L: Owner Culling Controls & License Badge in Lightbox */
+.viewer-cull-panel {
+  margin-block: 10px 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-surface-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.viewer-cull-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.viewer-cull-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.viewer-cull-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.viewer-cull-star {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 3px;
+  font-size: 17px;
+  line-height: 1;
+  color: var(--pg-line-strong);
+  cursor: pointer;
+  border-radius: 4px;
+}
+.viewer-cull-star.is-active {
+  color: #D99B26;
+}
+:root[data-theme="dark"] .viewer-cull-star.is-active {
+  color: #F4C44E;
+}
+.viewer-cull-star:hover {
+  color: #D99B26;
+  background: var(--pg-surface-raised);
+}
+.viewer-cull-flags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.viewer-cull-flag-btn {
+  border: 1px solid var(--pg-line);
+  background: var(--pg-surface);
+  color: var(--pg-ink-secondary);
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.viewer-cull-flag-btn.is-pick.is-active {
+  border-color: var(--pg-success);
+  background: var(--pg-success-soft);
+  color: var(--pg-success);
+  font-weight: 600;
+}
+.viewer-cull-flag-btn.is-reject.is-active {
+  border-color: var(--pg-danger);
+  background: var(--pg-danger-soft);
+  color: var(--pg-danger);
+  font-weight: 600;
+}
+.viewer-cull-flag-btn.is-none.is-active {
+  border-color: var(--pg-control-border);
+  background: var(--pg-surface-raised);
+  color: var(--pg-ink);
+  font-weight: 600;
+}
+.viewer-license-note {
+  margin: 6px 0 10px;
+}

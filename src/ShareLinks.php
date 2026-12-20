@@ -739,6 +739,7 @@ final class ShareLinks
             'size' => (int) $row['size'],
             'sensitive' => (bool) ($row['sensitive'] ?? false),
             'is_panorama' => (bool) ($row['is_panorama'] ?? false),
+            'license' => in_array((string) ($row['license'] ?? ''), MediaDetails::LICENSES, true) ? (string) ($row['license'] ?? '') : '',
             'captured_at' => $exifMode === 'preserve' ? ($row['captured_at'] ?? null) : null,
             'created_at' => $row['created_at'],
             'thumb_url' => $base . '/thumb',
