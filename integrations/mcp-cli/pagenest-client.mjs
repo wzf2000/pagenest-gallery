@@ -1,7 +1,23 @@
 // Zero-dependency Node.js 22 HTTP client & config loader for PageNest Gallery CLI & MCP server.
-import { readFile, stat } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { watch as fsWatch } from 'node:fs';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+
+const SYNC_EXTENSIONS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.avif',
+  '.heic',
+  '.mp4',
+  '.webm',
+  '.mov',
+]);
+const DEFAULT_SYNC_STATE_FILE = '.pagenest-sync.json';
 
 const MIME_BY_EXT = {
   '.jpg': 'image/jpeg',
@@ -574,4 +590,360 @@ export async function triggerAiAnalyze(config, id, options = {}) {
     }
     throw error;
   }
+}
+
+export async function preflightHashes(config, hashes) {
+  requireToken(config);
+  if (!Array.isArray(hashes)) {
+    throw new PageNestError('hashes must be an array of { sha256, size } objects.', { code: 'INVALID_ARGS' });
+  }
+  const normalized = [];
+  const seen = new Set();
+  for (const entry of hashes) {
+    const sha256 = typeof entry?.sha256 === 'string' ? entry.sha256.toLowerCase() : '';
+    const size = Number(entry?.size);
+    if (!/^[a-f0-9]{64}$/.test(sha256)) {
+      throw new PageNestError(`Invalid SHA-256 hash: ${entry?.sha256}`, { code: 'INVALID_ARGS' });
+    }
+    if (!Number.isInteger(size) || size < 1 || size > 256 * 1024 * 1024) {
+      throw new PageNestError(`Invalid file size for preflight: ${entry?.size}`, { code: 'INVALID_ARGS' });
+    }
+    if (seen.has(sha256)) continue;
+    seen.add(sha256);
+    normalized.push({ sha256, size });
+  }
+
+  const matches = {};
+  const batchSize = 50;
+  for (let i = 0; i < normalized.length; i += batchSize) {
+    const batch = normalized.slice(i, i + batchSize);
+    const result = await requestJson(config, '/api/uploads/preflight', {
+      method: 'POST',
+      body: { hashes: batch },
+      authRequired: true,
+    });
+    if (result?.matches && typeof result.matches === 'object') {
+      for (const [hash, item] of Object.entries(result.matches)) {
+        matches[hash] = item;
+      }
+    }
+  }
+  return matches;
+}
+
+async function readSyncState(statePath) {
+  try {
+    const raw = await readFile(statePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.files && typeof parsed.files === 'object' && !Array.isArray(parsed.files)) {
+      return { version: 1, files: parsed.files };
+    }
+  } catch {}
+  return { version: 1, files: {} };
+}
+
+async function atomicWriteJson(filePath, data) {
+  const dir = dirname(filePath);
+  await mkdir(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+  try {
+    await writeFile(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    await rename(tmpPath, filePath);
+  } catch (error) {
+    await unlink(tmpPath).catch(() => {});
+    throw error;
+  }
+}
+
+async function scanSyncFiles(rootDir, { recursive = false, statePath = '' } = {}) {
+  const files = [];
+  const absState = statePath ? resolve(statePath) : '';
+
+  async function walk(currentDir) {
+    const entries = await readdir(currentDir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name === DEFAULT_SYNC_STATE_FILE) continue;
+      const absPath = join(currentDir, entry.name);
+      if (absState && absPath === absState) continue;
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (recursive) await walk(absPath);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const ext = extname(entry.name).toLowerCase();
+      if (!SYNC_EXTENSIONS.has(ext)) continue;
+      const st = await stat(absPath).catch(() => null);
+      if (!st || !st.isFile() || st.size <= 0) continue;
+      const relPath = relative(rootDir, absPath).split(sep).join('/');
+      const relDirRaw = relative(rootDir, currentDir).split(sep).join('/');
+      const relDir = relDirRaw === '.' ? '' : relDirRaw;
+      const buf = await readFile(absPath);
+      const sha256 = createHash('sha256').update(buf).digest('hex');
+      files.push({
+        absPath,
+        relPath,
+        relDir,
+        size: st.size,
+        mtimeMs: Math.round(st.mtimeMs),
+        sha256,
+      });
+    }
+  }
+
+  await walk(rootDir);
+  return files;
+}
+
+export async function syncDirectory(config, dirPath, options = {}) {
+  requireToken(config);
+  if (typeof dirPath !== 'string' || !dirPath.trim()) {
+    throw new PageNestError('A directory path is required for sync.', { code: 'INVALID_ARGS' });
+  }
+  const absDir = resolve(dirPath.trim());
+  const dirStat = await stat(absDir).catch(() => null);
+  if (!dirStat || !dirStat.isDirectory()) {
+    throw new PageNestError(`Directory not found: ${dirPath}`, { code: 'INVALID_ARGS' });
+  }
+  const visibility = options.visibility || 'public';
+  if (!['public', 'unlisted', 'private'].includes(visibility)) {
+    throw new PageNestError('Visibility must be public, unlisted, or private.', { code: 'INVALID_ARGS' });
+  }
+  const baseAlbumId = options.albumId ? assertHexId(options.albumId, 'album_id') : null;
+  const recursive = Boolean(options.recursive);
+  const dryRun = Boolean(options.dryRun);
+  const statePath = options.statePath ? resolve(String(options.statePath)) : join(absDir, DEFAULT_SYNC_STATE_FILE);
+
+  const syncState = await readSyncState(statePath);
+  const scanned = await scanSyncFiles(absDir, { recursive, statePath });
+
+  let skippedCache = 0;
+  let skippedPreflight = 0;
+  let stateDirty = false;
+  const uncached = [];
+
+  for (const file of scanned) {
+    const cached = syncState.files[file.relPath];
+    if (cached && cached.size === file.size && cached.sha256 === file.sha256 && typeof cached.image_id === 'string' && cached.image_id) {
+      skippedCache += 1;
+    } else {
+      uncached.push(file);
+    }
+  }
+
+  const preflightCandidates = uncached
+    .filter((f) => f.size <= 256 * 1024 * 1024)
+    .map((f) => ({ sha256: f.sha256, size: f.size }));
+  const matches = preflightCandidates.length > 0
+    ? await preflightHashes(config, preflightCandidates)
+    : {};
+
+  const toUpload = [];
+  for (const file of uncached) {
+    const match = matches[file.sha256];
+    if (match && typeof match.id === 'string' && match.id) {
+      skippedPreflight += 1;
+      syncState.files[file.relPath] = {
+        sha256: file.sha256,
+        size: file.size,
+        mtimeMs: file.mtimeMs,
+        image_id: match.id,
+        album_id: match.album_id ?? baseAlbumId,
+        synced_at: new Date().toISOString(),
+      };
+      stateDirty = true;
+    } else {
+      toUpload.push(file);
+    }
+  }
+
+  const albumIdByRelDir = new Map();
+  albumIdByRelDir.set('', baseAlbumId);
+  const albumsToCreate = [];
+  const albumsCreated = [];
+
+  if (recursive) {
+    const neededDirs = [...new Set(toUpload.map((f) => f.relDir).filter(Boolean))]
+      .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
+    if (neededDirs.length > 0) {
+      const existing = await listAlbums(config, { scope: 'mine' });
+      const childLookup = new Map();
+      for (const alb of existing.items || []) {
+        const key = `${alb.parent_id || ''}\0${alb.title}`;
+        if (!childLookup.has(key)) childLookup.set(key, alb.id);
+      }
+      const plannedLookup = new Map();
+
+      for (const relDir of neededDirs) {
+        const segments = relDir.split('/').filter(Boolean);
+        let parentKey = baseAlbumId || '';
+        let builtPath = '';
+        for (const segment of segments) {
+          builtPath = builtPath ? `${builtPath}/${segment}` : segment;
+          if (albumIdByRelDir.has(builtPath)) {
+            parentKey = albumIdByRelDir.get(builtPath) || '';
+            continue;
+          }
+          const lookupKey = `${parentKey}\0${segment}`;
+          if (childLookup.has(lookupKey)) {
+            const id = childLookup.get(lookupKey);
+            albumIdByRelDir.set(builtPath, id);
+            parentKey = id;
+          } else if (dryRun) {
+            if (!plannedLookup.has(lookupKey)) {
+              const placeholder = `planned:${builtPath}`;
+              plannedLookup.set(lookupKey, placeholder);
+              albumsToCreate.push(builtPath);
+            }
+            const id = plannedLookup.get(lookupKey);
+            albumIdByRelDir.set(builtPath, id);
+            parentKey = id;
+          } else {
+            const created = await createAlbum(config, {
+              title: segment,
+              parentId: parentKey || undefined,
+              visibility,
+            });
+            childLookup.set(lookupKey, created.id);
+            albumIdByRelDir.set(builtPath, created.id);
+            albumsCreated.push({ path: builtPath, id: created.id, title: created.title, parent_id: created.parent_id });
+            parentKey = created.id;
+          }
+        }
+      }
+    }
+  }
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dry_run: true,
+      directory: absDir,
+      state_file: statePath,
+      total_files: scanned.length,
+      uploaded: 0,
+      would_upload: toUpload.length,
+      skipped_cache: skippedCache,
+      skipped_preflight: skippedPreflight,
+      albums_to_create: albumsToCreate,
+      albums_created: [],
+      items: [],
+      errors: [],
+    };
+  }
+
+  const uploadedItems = [];
+  const errors = [];
+  const grouped = new Map();
+  for (const file of toUpload) {
+    const targetAlbumId = albumIdByRelDir.get(file.relDir) ?? baseAlbumId;
+    const key = targetAlbumId || '';
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(file);
+  }
+
+  for (const [albumKey, files] of grouped.entries()) {
+    const albumId = albumKey || undefined;
+    try {
+      const resultItems = await uploadFiles(config, files.map((f) => f.absPath), { albumId, visibility });
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        const remote = resultItems[i];
+        if (!remote?.id) continue;
+        syncState.files[file.relPath] = {
+          sha256: file.sha256,
+          size: file.size,
+          mtimeMs: file.mtimeMs,
+          image_id: remote.id,
+          album_id: remote.album_id ?? (albumId || null),
+          synced_at: new Date().toISOString(),
+        };
+        stateDirty = true;
+        uploadedItems.push({ ...remote, local_path: file.relPath });
+      }
+    } catch (error) {
+      errors.push({
+        album_id: albumId || null,
+        files: files.map((f) => f.relPath),
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  if (stateDirty) {
+    await atomicWriteJson(statePath, syncState);
+  }
+
+  return {
+    ok: errors.length === 0,
+    dry_run: false,
+    directory: absDir,
+    state_file: statePath,
+    total_files: scanned.length,
+    uploaded: uploadedItems.length,
+    would_upload: 0,
+    skipped_cache: skippedCache,
+    skipped_preflight: skippedPreflight,
+    albums_to_create: [],
+    albums_created: albumsCreated,
+    items: uploadedItems,
+    errors,
+  };
+}
+
+export async function watchDirectory(config, dirPath, options = {}, onResult = () => {}) {
+  const absDir = resolve(String(dirPath || '').trim());
+  const statePath = options.statePath ? resolve(String(options.statePath)) : join(absDir, DEFAULT_SYNC_STATE_FILE);
+  const recursive = Boolean(options.recursive);
+  const debounceMs = Number.isInteger(options.debounceMs) && options.debounceMs >= 50 ? options.debounceMs : 400;
+
+  let running = false;
+  let dirty = false;
+  let timer = null;
+  let closed = false;
+
+  const runSync = async () => {
+    if (closed) return;
+    if (running) {
+      dirty = true;
+      return;
+    }
+    running = true;
+    try {
+      const result = await syncDirectory(config, absDir, options);
+      onResult(result);
+    } catch (error) {
+      onResult({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      running = false;
+      if (dirty && !closed) {
+        dirty = false;
+        void runSync();
+      }
+    }
+  };
+
+  await runSync();
+
+  const watcher = fsWatch(absDir, { recursive }, (_eventType, filename) => {
+    if (closed || !filename) return;
+    const base = basename(String(filename));
+    if (base.startsWith('.') || base === DEFAULT_SYNC_STATE_FILE || base.includes('.tmp-')) return;
+    const full = resolve(absDir, String(filename));
+    if (full === statePath) return;
+    const ext = extname(base).toLowerCase();
+    if (ext && !SYNC_EXTENSIONS.has(ext)) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => { void runSync(); }, debounceMs);
+  });
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    watcher.close();
+  };
+
+  return { watcher, close };
 }

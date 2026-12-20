@@ -8,8 +8,10 @@ use Gallery\AuditLog;
 use Gallery\AuthSession;
 use Gallery\HttpError;
 use Gallery\AccountRecovery;
+use Gallery\InviteCodes;
 use Gallery\ShareLinks;
 use Gallery\UserSessions;
+use Gallery\Webhooks;
 use PDOException;
 
 final class AuthModule
@@ -117,8 +119,23 @@ final class AuthModule
     private function register(): never
     {
         if ($this->app->user !== null) throw new HttpError(409, '请先退出当前账号，再注册新账号');
+        $regMode = InviteCodes::registrationMode($this->app);
+        if ($regMode === 'closed') {
+            throw new HttpError(403, '站点当前已暂停新用户注册');
+        }
+        $requiresInvite = $regMode === 'invite_only';
+        if ($requiresInvite && !($this->app->features['invite_codes'] ?? false)) {
+            throw new HttpError(403, '站点当前仅限邀请注册，但邀请码功能已关闭');
+        }
         $this->consumeRateLimit('register-ip', $this->clientAddress(), 10, 3600);
         $input = $this->app->input();
+        $inviteRaw = $requiresInvite ? ($input['invite_code'] ?? null) : null;
+        if ($requiresInvite) {
+            $this->consumeRateLimit('invite-redeem-ip', $this->clientAddress(), 20, 900);
+            if (!is_string($inviteRaw) || trim($inviteRaw) === '') {
+                throw new HttpError(422, '当前为仅限邀请注册模式，请填写有效的邀请码');
+            }
+        }
         $username = $this->stringField($input, 'username');
         $email = strtolower($this->stringField($input, 'email'));
         $password = $this->stringField($input, 'password', false);
@@ -139,18 +156,46 @@ final class AuthModule
         $recovery = new AccountRecovery($this->app);
         $confirm = AccountRecovery::confirmationRequired($this->app);
         if ($confirm) $recovery->requireConfigured();
+        $redeemedInvite = null;
         $this->app->db->exec('BEGIN IMMEDIATE');
         try {
             $query = $this->app->db->prepare('SELECT 1 FROM username_aliases WHERE username=?'); $query->execute([$username]);
             if ($query->fetchColumn()) throw new HttpError(409, '用户名或邮箱已被使用');
-            $query = $this->app->db->prepare('INSERT INTO users (id, username, email, password_hash, created_at, email_verified) VALUES (?, ?, ?, ?, ?, ?)');
-            $query->execute([$user['id'], $username, $email, $passwordHash, $user['created_at'], $confirm ? 0 : 1]);
+            $quotaBytes = null;
+            if ($requiresInvite) {
+                $redeemedInvite = InviteCodes::redeemWithinTransaction($this->app, $inviteRaw, $user['id'], $username);
+                $quotaBytes = $redeemedInvite['default_quota_bytes'];
+            }
+            $query = $this->app->db->prepare('INSERT INTO users (id, username, email, password_hash, created_at, email_verified, quota_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)');
+            $query->execute([$user['id'], $username, $email, $passwordHash, $user['created_at'], $confirm ? 0 : 1, $quotaBytes]);
+            if ($redeemedInvite !== null) {
+                AuditLog::record($this->app, 'invite.redeem', 'invite_code', $redeemedInvite['id'], [
+                    'code_prefix' => $redeemedInvite['code_prefix'],
+                    'label' => $redeemedInvite['label'],
+                    'new_user_id' => $user['id'],
+                    'new_username' => $username,
+                    'default_quota_bytes' => $quotaBytes,
+                ], ['id' => $user['id'], 'username' => $username, 'role' => 'user']);
+            }
             $this->app->db->exec('COMMIT');
         } catch (PDOException $error) {
             $this->app->db->exec('ROLLBACK');
             if (($error->errorInfo[1] ?? null) === 19) throw new HttpError(409, '用户名或邮箱已被使用');
             throw $error;
         } catch (\Throwable $error) { $this->app->db->exec('ROLLBACK'); throw $error; }
+        if ($redeemedInvite !== null) {
+            Webhooks::dispatch($this->app, 'invite.redeemed', [
+                'invite_id' => $redeemedInvite['id'],
+                'code_prefix' => $redeemedInvite['code_prefix'],
+                'label' => $redeemedInvite['label'],
+                'uses_count' => $redeemedInvite['uses_count'],
+                'max_uses' => $redeemedInvite['max_uses'],
+                'default_quota_bytes' => $redeemedInvite['default_quota_bytes'],
+                'user_id' => $user['id'],
+                'username' => $username,
+                'redeemed_at' => $user['created_at'],
+            ]);
+        }
         if ($confirm) {
             $recovery->queueRegistration($user + ['email'=>$email,'session_version'=>0]);
             $this->app->json(['verification_required'=>true,'user'=>null,'csrf'=>$_SESSION['csrf'],'next'=>'/account/email-pending'],201);

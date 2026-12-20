@@ -51,6 +51,7 @@ PHP_TESTS=(
   tests/pro-captcha9.php
   tests/ux12-media-cache.php
   tests/ux12-preview-widths.php
+  tests/webauthn.php
 )
 for t in "${PHP_TESTS[@]}"; do
   echo "  -> $t"
@@ -75,6 +76,7 @@ PY_TESTS=(
   tests/schema9-migration.py
   tests/schema10-migration.py
   tests/schema11-migration.py
+  tests/schema12-migration.py
   tests/v3-trash-quota-audit.py
   tests/v3-fts5-timeline-zip.py
   tests/v3-shares-tokens-webhooks.py
@@ -89,6 +91,9 @@ PY_TESTS=(
   tests/v38-ops-upload.py
   tests/v39-proofing-drops.py
   tests/v40-sessions-watermarks.py
+  tests/v41-ux-ops-sync.py
+  tests/v42-culling-portfolio.py
+  tests/v43-governance-passkeys.py
 )
 if [[ "$MODE" == "--full" ]]; then
   PY_TESTS+=(

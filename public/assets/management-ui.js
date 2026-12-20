@@ -555,8 +555,22 @@ export async function mountManagement(ctx, view, route = location.pathname) {
       retention = u.field('回收站自动清理周期（天，1–3650）', 'trash_retention_days', values.trash_retention_days ?? 30, { type: 'number' });
       retention.input.min = '1'; retention.input.max = '3650'; retention.input.step = '1'; form.append(retention.wrap);
     }
+    let regModeSelect = null;
+    if (features.accounts) {
+      const regWrap = u.el('div', 'field');
+      const regLbl = u.el('label', '', '注册开放策略');
+      regLbl.htmlFor = 'manage-registration-mode';
+      regModeSelect = u.select([
+        ['open', '开放注册（任何人可注册）'],
+        ['invite_only', '仅限邀请码注册'],
+        ['closed', '暂停新用户注册'],
+      ], values.registration_mode || 'open', 'registration_mode');
+      regModeSelect.id = 'manage-registration-mode';
+      regWrap.append(regLbl, regModeSelect);
+      form.append(regWrap);
+    }
     if (features.watermarks) form.append(u.el('p', 'muted form-hint', '水印图片、位置和透明度由服务器配置；启用前需要配置有效的水印图片。'));
-    if (!toggles.length && !limit && !retention) policyCard.append(u.el('p', 'muted', '当前可选上传策略模块均已关闭。'));
+    if (!toggles.length && !limit && !retention && !regModeSelect) policyCard.append(u.el('p', 'muted', '当前可选上传策略模块均已关闭。'));
     else {
       let policyDirtyBar = null;
       const saveBtn = u.save(); form.append(saveBtn);
@@ -565,9 +579,17 @@ export async function mountManagement(ctx, view, route = location.pathname) {
         const body = Object.fromEntries(toggles.filter(([, input]) => !input.disabled).map(([key, input]) => [key, input.checked]));
         if (limit) body.uploads_per_minute = Number(limit.input.value);
         if (retention) body.trash_retention_days = Number(retention.input.value);
+        if (regModeSelect) body.registration_mode = regModeSelect.value;
         if (!Object.keys(body).length) return;
-        await request('/api/manage/settings', { method: 'PATCH', body });
-        if (active()) { policyDirtyBar?.markClean(true); ctx.notify('上传策略已保存'); }
+        const saved = await request('/api/manage/settings', { method: 'PATCH', body });
+        if (active()) {
+          if (regModeSelect && saved.settings?.registration_mode) {
+            ctx.state.site = { ...ctx.state.site, registration_mode: saved.settings.registration_mode };
+            ctx.state.providers = { ...ctx.state.providers, registration_mode: saved.settings.registration_mode };
+          }
+          policyDirtyBar?.markClean(true);
+          ctx.notify('上传策略已保存');
+        }
       }, () => { policyDirtyBar?.refresh(); });
       policyCard.append(form);
     }

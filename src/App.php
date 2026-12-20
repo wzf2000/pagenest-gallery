@@ -12,6 +12,8 @@ use Gallery\Modules\TwoFactorModule;
 use Gallery\Modules\MetadataModule;
 use Gallery\Modules\ManagementModule;
 use Gallery\Modules\DiagnosticsModule;
+use Gallery\Modules\InvitesModule;
+use Gallery\Modules\PasskeyModule;
 use Gallery\Modules\SessionsModule;
 use Gallery\Modules\MapModule;
 use Gallery\Modules\SharingModule;
@@ -240,7 +242,7 @@ final class App
             }
             $this->json(['public' => ['images' => $publicImages], 'mine' => $mine]);
         }
-        foreach ([OAuthModule::class, TwoFactorModule::class, AuthModule::class, SessionsModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, MapModule::class, DiagnosticsModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, DropModule::class, EmbedModule::class, FeedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
+        foreach ([OAuthModule::class, PasskeyModule::class, TwoFactorModule::class, AuthModule::class, SessionsModule::class, ProfileModule::class, MetadataModule::class, BrandAssetsModule::class, ConsentModule::class, ContentPagesModule::class, NetworkPolicyModule::class, AbuseModule::class, PresentationRoutesModule::class, SitePresentationModule::class, WebhooksModule::class, AiModule::class, MapModule::class, DiagnosticsModule::class, InvitesModule::class, ManagementModule::class, StorageGovernanceModule::class, TrashModule::class, TimelineModule::class, ExportModule::class, ShareLinksModule::class, DropModule::class, EmbedModule::class, FeedModule::class, SharingModule::class, SmartAlbumsModule::class, AlbumsModule::class, RemoteUploadModule::class, ChunkUploadModule::class, MediaPreferencesModule::class, SearchModule::class, LegacyUploadModule::class, UploadPluginModule::class, RetainedMediaModule::class, MediaModule::class] as $moduleClass) {
             $module = new $moduleClass($this);
             if ($module->handle($method, $path)) {
                 return;
@@ -602,7 +604,7 @@ final class App
                 if (is_string($decoded)) $site[$name] = $decoded;
             }
         }
-        return $site + (new BrandAssets($this))->publicUrls() + ['consent' => (new AccessConsent($this))->publicState(), 'abuse' => (new AbuseProtection($this))->publicState(), 'presentation' => (new SiteRoutes($this))->publicState(), 'display' => (new SitePresentation($this))->publicState()];
+        return $site + (new BrandAssets($this))->publicUrls() + ['registration_mode' => InviteCodes::registrationMode($this), 'consent' => (new AccessConsent($this))->publicState(), 'abuse' => (new AbuseProtection($this))->publicState(), 'presentation' => (new SiteRoutes($this))->publicState(), 'display' => (new SitePresentation($this))->publicState()];
     }
 
     public function imageView(array $row): array
@@ -654,6 +656,7 @@ final class App
             'captured_at' => ($row['exif_mode'] ?? 'preserve') === 'preserve' ? ($row['captured_at'] ?? null) : null,
             'ai_caption' => (string) ($row['ai_caption'] ?? ''),
             'ocr_text' => (string) ($row['ocr_text'] ?? ''),
+            'license' => in_array((string) ($row['license'] ?? ''), MediaDetails::LICENSES, true) ? (string) ($row['license'] ?? '') : '',
             'dominant_color' => is_string($row['dominant_color'] ?? null) && $row['dominant_color'] !== '' ? $row['dominant_color'] : null,
             'color_hue' => isset($row['color_hue']) && $row['color_hue'] !== null ? (int) $row['color_hue'] : null,
             'palette' => VisualIndex::decodePalette($row['palette_json'] ?? null),
@@ -669,7 +672,10 @@ final class App
             'owner' => $owner,
         ];
         if ($owned) {
+            $cullFlag = (string) ($row['cull_flag'] ?? 'none');
             $result['is_favorite'] = (bool) ($row['is_favorite'] ?? false);
+            $result['rating'] = max(0, min(5, (int) ($row['rating'] ?? 0)));
+            $result['cull_flag'] = in_array($cullFlag, MediaDetails::CULL_FLAGS, true) ? $cullFlag : 'none';
             $result['has_location'] = isset($row['gps_lat'], $row['gps_lng'])
                 && $row['gps_lat'] !== null && $row['gps_lng'] !== null;
         }

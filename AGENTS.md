@@ -2,7 +2,7 @@
 
 ## Overview
 
-This repository is the single source of truth for **PageNest Gallery**, a standalone PHP 8.2 + SQLite (`schema 11`) + native ESM image/media gallery.
+This repository is the single source of truth for **PageNest Gallery**, a standalone PHP 8.2 + SQLite (`schema 12`) + native ESM image/media gallery.
 
 If a local gitignored `ops/AGENTS.local.md` file exists in your workspace, read it before performing any remote staging or production deployment actions—it contains host-specific operational details that intentionally stay out of Git.
 
@@ -27,17 +27,28 @@ If a local gitignored `ops/AGENTS.local.md` file exists in your workspace, read 
    - Active Browser Sessions & Non-Destructive Per-Share Watermarks (Wave J, `schema 11`):
      - `user_sessions` stores HMAC-SHA256 hashes of PHP session IDs only (never plaintext IDs), throttles `last_seen_at` updates to once per 5 minutes, revokes immediately on logout / single revoke / `revoke-others` / `session_version` bump, and purges expired or >30-day revoked rows via `bin/media-expiry.php`.
      - Per-share `watermark_mode` (`none|corner|tiled`) and `watermark_text` (`<= 48` chars) render dynamically via pure PHP GD strictly on `/s/:token/media/:id/medium` (JPEG/PNG/WebP; videos and GIFs pass through) with bounded cache under `var_dir/cache/wm/` (14-day expiry via `bin/media-expiry.php`). Stored original and derivative bytes/SHA-256 are never mutated, and watermarked responses never redirect to S3/OSS presigned URLs.
+   - Zero-Flash LQIP, Dead-Letter Retry, Audit Export & Sync CLI (Wave K, `schema 11` zero DDL):
+     - Dominant-color/palette CSS placeholders validate strict `#rrggbb` hex values; animated GIF tiles show static posters with hover/tap playback toggle (`prefers-reduced-motion` aware); `lens:` search operator queries `exif_json.lens_model` only when `exif_mode='preserve'`.
+     - Admin browser-only retry endpoints (`POST /api/manage/webhooks/deliveries/:id/retry`, `POST /api/manage/diagnostics/retry-queue`), streaming audit export (`GET /api/manage/audit/export?format=csv|json`, max 10,000 rows, CSV formula neutralization), online hot backups (`bin/backup.php` and rate-limited `POST /api/manage/diagnostics/backup` rejecting `--out` inside `public/`), and `POST /api/uploads/preflight` enforcing `upload` API key scope.
+   - Owner Culling, Creator Portfolio & Batch Rename (Wave L, `schema 12`):
+     - Owner-only `images.rating` (`0–5`) and `images.cull_flag` (`none|pick|reject`) plus `rating:`/`flag:` operators remain strictly private and never appear in public listings, RSS feeds, embeds, or shares.
+     - `albums.is_featured`, `albums.cover_focal_x/y` (`0–100`), `users.portfolio_layout`, validated HTTPS `users.social_links_json` (max 5), and allowlisted `images.license` (emitted as Atom `<rights>`).
+   - Access Governance, Passkeys, Generic OIDC & Burn-After-Read Shares (Wave M, `schema 12`, zero DDL):
+     - `auth.registration_mode` (`open|invite_only|closed`, default `'open'`) and SHA-256 hashed `invite_codes` (`invite_codes => true`) are enforced across both `AuthModule::register()` (atomic `BEGIN IMMEDIATE` redemption) and `OAuthModule::register()` (already-linked OAuth users continue logging in). Plaintext invite codes are shown once on creation and never stored.
+     - Pure PHP 8.2 zero-dep `src/WebAuthn.php` (`passkeys => true`) enforces strictly bounded RFC 8949 minimal CBOR (<= 64 KiB, depth <= 8, elements <= 64), COSE -> ASN.1 DER/PEM for ES256 (`-7`) & RS256 (`-257`), exact origin/`rpIdHash`/UP/AT checks, single-use session challenges, and clone `signCount` rollback rejection (max 10 credentials/user).
+     - Optional generic OIDC SSO (`oidc_login => false` by default, PKCE S256) reuses `oauth_accounts` (`provider='oidc'`), enforcing HTTPS outside explicit loopback testing (`allow_http_loopback`).
+     - Share `max_views` (`1` = burn-after-read) and `max_downloads` caps decrement atomically; view caps are enforced strictly on `GET /api/s/:token` (`page=1`) so media previews remain intact on the first open while subsequent opens return `410`; security webhook events: `auth.passkey_added`, `invite.redeemed`, `share.limit_reached`.
 3. **Static Assets & Symlink Security**:
    - `src/AssetDelivery.php` deliberately rejects symlinks inside `public/assets/`. Do **not** weaken this check.
    - Build immutable hashed releases via `php bin/build-assets.php` during deployment/CI (never inside web requests). Preserve previous asset release directories on servers so cached HTML pages continue to resolve older ES module graphs.
 4. **Database Schema Discipline & CLI Workers**:
-   - Current schema version is `schema 11`. Never run DDL on normal HTTP requests; keep schema migrations explicit, transactional, and reversible via verified backups (`bin/migrate.php` supports `schema 7/8/9/10 → 11`: `--backup-only` → `--execute` → `bin/rebuild-search-index.php` → `bin/backfill-visual-index.php`).
-   - Heavy background and operational work runs strictly in bounded CLI workers, never blocking HTTP requests: `bin/media-expiry.php` (trash expiry/cleanup + expired session & watermark cache purge), `bin/rebuild-search-index.php` (FTS5 rebuild & `captured_at` backfill), `bin/rebuild-derivatives.php` (WebP derivative conversion), `bin/backfill-visual-index.php` (GD dHash & 5-color palette backfill), `bin/storage-migrate.php` (resumable cross-profile storage migration), `bin/export-archive.php` & `bin/import-archive.php` (portable zero-lock-in Takeout export/import), `bin/webhook-deliver.php` (async webhook delivery), and `bin/ai-worker.php` (optional AI Vision/OCR analysis).
+   - Current schema version is `schema 12`. Never run DDL on normal HTTP requests; keep schema migrations explicit, transactional, and reversible via verified backups (`bin/migrate.php` supports `schema 7/8/9/10/11 → 12`: `--backup-only` → `--execute` → `bin/rebuild-search-index.php` → `bin/backfill-visual-index.php`).
+   - Heavy background and operational work runs strictly in bounded CLI workers, never blocking HTTP requests: `bin/backup.php` (online hot SQLite `VACUUM INTO` backup + SHA-256 + retention pruning), `bin/media-expiry.php` (trash expiry/cleanup + expired session & watermark cache purge), `bin/rebuild-search-index.php` (FTS5 rebuild & `captured_at` backfill), `bin/rebuild-derivatives.php` (WebP derivative conversion), `bin/backfill-visual-index.php` (GD dHash & 5-color palette backfill), `bin/storage-migrate.php` (resumable cross-profile storage migration), `bin/export-archive.php` & `bin/import-archive.php` (portable zero-lock-in Takeout export/import), `bin/webhook-deliver.php` (async webhook delivery), and `bin/ai-worker.php` (optional AI Vision/OCR analysis).
    - Never restore an older database snapshot over newer production writes without reconciling new uploads first.
 5. **Feature Flags & Security Defaults**:
    - Feature switches in `config/features.php` / `APP_FEATURES` must gate both backend endpoints and frontend UI.
    - Disabling accounts must not break guest CSRF; disabling albums must not bypass existing album ACLs.
-   - Optional integrations (CAPTCHA, analytics, access consent, automatic expiry, AI Vision/OCR `ai_tagging => false`, server HEIC transcoding `heic_server_transcode => false`) remain off by default unless explicitly configured.
+   - Optional integrations (CAPTCHA, analytics, access consent, automatic expiry, generic OIDC SSO `oidc_login => false`, AI Vision/OCR `ai_tagging => false`, server HEIC transcoding `heic_server_transcode => false`) remain off by default unless explicitly configured.
 
 ## Development, Testing & Release Workflow
 

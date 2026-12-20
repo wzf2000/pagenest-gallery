@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix="gallery-indexes12-")as temp:
  with sqlite3.connect(database)as db:
   assert before==list(db.execute("SELECT name,sql FROM sqlite_master WHERE type='table' ORDER BY name"))
   assert table_counts=={name:db.execute('SELECT COUNT(*) FROM "'+name+'"').fetchone()[0]for name,_ in before}
-  assert db.execute('PRAGMA user_version').fetchone()[0]==11
+  assert db.execute('PRAGMA user_version').fetchone()[0]==12
   assert db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
 report={'ok':True,'groups':3,'dry_run_no_writes':True,'execute_idempotent':True,'schema_and_application_rows_unchanged':True,'synthetic_only':True,'production_access':False,'cloud_requests':0}
 out=Path('/tmp/evidence/validation/ux12/listing-indexes-report.json');out.parent.mkdir(parents=True,exist_ok=True);out.write_text(json.dumps(report,indent=2)+'\n');os.chmod(out,0o600)

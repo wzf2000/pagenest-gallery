@@ -148,6 +148,15 @@ final class MediaModule
         if ($favorite !== '' && $scope !== 'mine') {
             throw new HttpError(422, '收藏筛选仅适用于个人图库范围');
         }
+        $ratingMinRaw = $_GET['rating_min'] ?? '';
+        if (!is_string($ratingMinRaw) || ($ratingMinRaw !== '' && !preg_match('/^[1-5]$/D', $ratingMinRaw))) {
+            throw new HttpError(422, '最低评分筛选参数无效（需为 1–5）');
+        }
+        $ratingMin = $ratingMinRaw === '' ? null : (int) $ratingMinRaw;
+        $cullFlag = $_GET['cull_flag'] ?? '';
+        if (!is_string($cullFlag) || ($cullFlag !== '' && !in_array($cullFlag, MediaDetails::CULL_FLAGS, true))) {
+            throw new HttpError(422, '选片标记筛选参数无效');
+        }
         $orders = [
             'recent' => 'i.created_at DESC, i.id DESC',
             'oldest' => 'i.created_at ASC, i.id ASC',
@@ -227,6 +236,26 @@ final class MediaModule
         if ($favorite !== '') {
             $clauses[] = 'i.is_favorite = ?';
             $parameters[] = (int) $favorite;
+        }
+        if ($ratingMin !== null || $cullFlag !== '') {
+            $isOwnerListing = $userId !== null && (
+                $scope === 'mine'
+                || ($profileId !== null && $profileId === $userId)
+                || ($albumRow !== null && hash_equals((string) ($albumRow['user_id'] ?? ''), (string) $userId))
+            );
+            if (!$isOwnerListing) {
+                throw new HttpError(422, '选片筛选仅适用于本人图库或本人相册');
+            }
+            $clauses[] = 'i.user_id = ?';
+            $parameters[] = $userId;
+            if ($ratingMin !== null) {
+                $clauses[] = 'i.rating >= ?';
+                $parameters[] = $ratingMin;
+            }
+            if ($cullFlag !== '') {
+                $clauses[] = 'i.cull_flag = ?';
+                $parameters[] = $cullFlag;
+            }
         }
         if ($album !== '') {
             if (!preg_match('/^[a-f0-9]{20}$/D', $album)) {
@@ -323,7 +352,7 @@ final class MediaModule
         $input = $this->app->input();
         $action = $input['action'] ?? null;
         $ids = $input['ids'] ?? null;
-        $allowedActions = ['delete', 'move', 'visibility', 'add_tags', 'remove_tags', 'replace_tags', 'category', 'sensitive', 'ai_analyze', 'strip_exif'];
+        $allowedActions = ['delete', 'move', 'visibility', 'add_tags', 'remove_tags', 'replace_tags', 'category', 'sensitive', 'rating', 'cull_flag', 'license', 'rename', 'ai_analyze', 'strip_exif'];
         if (!is_string($action) || !in_array($action, $allowedActions, true)) {
             throw new HttpError(422, '批量操作类型无效');
         }
@@ -381,6 +410,47 @@ final class MediaModule
             }
             $bulkSensitive = MediaDetails::boolean($input['sensitive'], '敏感内容');
         }
+        $bulkRating = null;
+        if ($action === 'rating') {
+            if (!array_key_exists('rating', $input)) {
+                throw new HttpError(422, '请提供评分（0–5 的整数）');
+            }
+            $bulkRating = MediaDetails::validateRating($input['rating']);
+        }
+        $bulkCullFlag = null;
+        if ($action === 'cull_flag') {
+            if (!array_key_exists('cull_flag', $input)) {
+                throw new HttpError(422, '请提供选片标记（none、pick 或 reject）');
+            }
+            $bulkCullFlag = MediaDetails::validateCullFlag($input['cull_flag']);
+        }
+        $bulkLicense = null;
+        if ($action === 'license') {
+            if (!array_key_exists('license', $input)) {
+                throw new HttpError(422, '请提供版权许可选项');
+            }
+            $bulkLicense = MediaDetails::validateLicense($input['license']);
+        }
+        $renamePattern = null;
+        $renameStart = 1;
+        if ($action === 'rename') {
+            $rawPattern = $input['pattern'] ?? null;
+            if (!is_string($rawPattern) || !mb_check_encoding($rawPattern, 'UTF-8') || preg_match('/\p{Cc}/u', $rawPattern)) {
+                throw new HttpError(422, '重命名模板无效');
+            }
+            $renamePattern = trim($rawPattern);
+            $patLen = mb_strlen($renamePattern, 'UTF-8');
+            if ($patLen < 1 || $patLen > 120) {
+                throw new HttpError(422, '重命名模板长度需为 1–120 个字符');
+            }
+            if (array_key_exists('start_index', $input)) {
+                $rawStart = $input['start_index'];
+                if (!is_int($rawStart) || $rawStart < 0 || $rawStart > 99999) {
+                    throw new HttpError(422, '起始序号需为 0–99999 的整数');
+                }
+                $renameStart = $rawStart;
+            }
+        }
         $aiTasksJson = null;
         if ($action === 'ai_analyze') {
             $this->app->requireFeature('ai_tagging');
@@ -400,6 +470,7 @@ final class MediaModule
         $queued = 0;
         $skippedAi = 0;
         $trashed = false;
+        $renamePreview = [];
         try {
             $query = $this->app->db->prepare('SELECT * FROM images WHERE id IN (' . $placeholders . ') AND user_id = ? AND deleted_at IS NULL');
             $query->execute([...$ids, $user['id']]);
@@ -528,6 +599,74 @@ final class MediaModule
                 $freshStmt->execute($ids);
                 $items = $freshStmt->fetchAll(PDO::FETCH_ASSOC);
                 $freshStmt->closeCursor();
+            } elseif ($action === 'rating') {
+                $this->app->db->prepare("UPDATE images SET rating = ?, updated_at = ? WHERE id IN ($placeholders) AND user_id = ? AND deleted_at IS NULL")
+                    ->execute([$bulkRating, $now, ...$ids, $user['id']]);
+                AuditLog::record($this->app, 'image.bulk_rating', 'image', count($ids) === 1 ? $ids[0] : '', [
+                    'ids' => $ids,
+                    'count' => count($ids),
+                    'rating' => $bulkRating,
+                ]);
+                $freshStmt = $this->app->db->prepare("SELECT * FROM images WHERE id IN ($placeholders)");
+                $freshStmt->execute($ids);
+                $items = $freshStmt->fetchAll(PDO::FETCH_ASSOC);
+                $freshStmt->closeCursor();
+            } elseif ($action === 'cull_flag') {
+                $this->app->db->prepare("UPDATE images SET cull_flag = ?, updated_at = ? WHERE id IN ($placeholders) AND user_id = ? AND deleted_at IS NULL")
+                    ->execute([$bulkCullFlag, $now, ...$ids, $user['id']]);
+                AuditLog::record($this->app, 'image.bulk_cull_flag', 'image', count($ids) === 1 ? $ids[0] : '', [
+                    'ids' => $ids,
+                    'count' => count($ids),
+                    'cull_flag' => $bulkCullFlag,
+                ]);
+                $freshStmt = $this->app->db->prepare("SELECT * FROM images WHERE id IN ($placeholders)");
+                $freshStmt->execute($ids);
+                $items = $freshStmt->fetchAll(PDO::FETCH_ASSOC);
+                $freshStmt->closeCursor();
+            } elseif ($action === 'license') {
+                $this->app->db->prepare("UPDATE images SET license = ?, updated_at = ? WHERE id IN ($placeholders) AND user_id = ? AND deleted_at IS NULL")
+                    ->execute([$bulkLicense, $now, ...$ids, $user['id']]);
+                AuditLog::record($this->app, 'image.bulk_license', 'image', count($ids) === 1 ? $ids[0] : '', [
+                    'ids' => $ids,
+                    'count' => count($ids),
+                    'license' => $bulkLicense,
+                ]);
+                $freshStmt = $this->app->db->prepare("SELECT * FROM images WHERE id IN ($placeholders)");
+                $freshStmt->execute($ids);
+                $items = $freshStmt->fetchAll(PDO::FETCH_ASSOC);
+                $freshStmt->closeCursor();
+            } elseif ($action === 'rename') {
+                $updateTitle = $this->app->db->prepare('UPDATE images SET title = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL');
+                foreach ($ids as $offset => $id) {
+                    $row = $rows[$id];
+                    $seq = $renameStart + $offset;
+                    $rendered = $this->renderRenamePattern((string) $renamePattern, $seq, $row);
+                    $updateTitle->execute([$rendered, $now, $id, $user['id']]);
+                    $renamePreview[] = [
+                        'id' => $id,
+                        'old_title' => (string) ($row['title'] ?? ''),
+                        'new_title' => $rendered,
+                    ];
+                }
+                SearchIndex::syncMany($this->app->db, $ids);
+                AuditLog::record($this->app, 'image.bulk_rename', 'image', count($ids) === 1 ? $ids[0] : '', [
+                    'ids' => $ids,
+                    'count' => count($ids),
+                    'pattern' => $renamePattern,
+                    'start_index' => $renameStart,
+                ]);
+                $freshById = [];
+                $freshStmt = $this->app->db->prepare("SELECT * FROM images WHERE id IN ($placeholders)");
+                $freshStmt->execute($ids);
+                foreach ($freshStmt->fetchAll(PDO::FETCH_ASSOC) as $freshRow) {
+                    $freshById[(string) $freshRow['id']] = $freshRow;
+                }
+                $freshStmt->closeCursor();
+                foreach ($ids as $id) {
+                    if (isset($freshById[$id])) {
+                        $items[] = $freshById[$id];
+                    }
+                }
             } elseif ($action === 'ai_analyze') {
                 $checkActive = $this->app->db->prepare("SELECT 1 FROM ai_jobs WHERE image_id = ? AND state IN ('pending', 'processing') LIMIT 1");
                 $insertJob = $this->app->db->prepare(
@@ -593,7 +732,47 @@ final class MediaModule
             $response['queued'] = $queued;
             $response['skipped'] = $skippedAi;
         }
+        if ($action === 'rename') {
+            $response['updated_count'] = count($renamePreview);
+            $response['preview'] = $renamePreview;
+        }
         $this->app->json($response);
+    }
+
+    private function renderRenamePattern(string $pattern, int $seq, array $row): string
+    {
+        $rawDate = (string) (($row['exif_mode'] ?? 'preserve') === 'preserve' && !empty($row['captured_at'])
+            ? $row['captured_at']
+            : ($row['created_at'] ?? ''));
+        $date = preg_match('/^(\d{4}-\d{2}-\d{2})/', $rawDate, $dm) === 1 ? $dm[1] : '';
+        $origTitle = (string) ($row['title'] ?? '');
+        $camera = '';
+        if (($row['exif_mode'] ?? 'preserve') === 'preserve' && is_string($row['exif_json'] ?? null)) {
+            try {
+                $exif = json_decode($row['exif_json'], true, 8, JSON_THROW_ON_ERROR);
+                if (is_array($exif) && is_string($exif['model'] ?? null)) {
+                    $camera = trim($exif['model']);
+                }
+            } catch (\JsonException) {
+            }
+        }
+        $rendered = preg_replace_callback('/\{n(?::0([1-6]))?\}/', static function (array $m) use ($seq): string {
+            if (!isset($m[1]) || $m[1] === '') {
+                return (string) $seq;
+            }
+            return str_pad((string) $seq, (int) $m[1], '0', STR_PAD_LEFT);
+        }, $pattern) ?? $pattern;
+        $rendered = strtr($rendered, [
+            '{date}' => $date,
+            '{title}' => $origTitle,
+            '{camera}' => $camera,
+        ]);
+        $rendered = preg_replace('/\p{Cc}/u', '', $rendered) ?? $rendered;
+        $rendered = trim(preg_replace('/\s+/u', ' ', $rendered) ?? '');
+        if ($rendered === '') {
+            $rendered = trim($origTitle) !== '' ? trim($origTitle) : (string) ($row['filename'] ?? $row['id']);
+        }
+        return mb_substr($rendered, 0, 140, 'UTF-8');
     }
 
     private function edit(array $row): never
@@ -618,6 +797,15 @@ final class MediaModule
         }
         if (array_key_exists('visibility', $input)) {
             $updates['visibility'] = $this->uploads->visibility($input['visibility']);
+        }
+        if (array_key_exists('rating', $input)) {
+            $updates['rating'] = MediaDetails::validateRating($input['rating']);
+        }
+        if (array_key_exists('cull_flag', $input)) {
+            $updates['cull_flag'] = MediaDetails::validateCullFlag($input['cull_flag']);
+        }
+        if (array_key_exists('license', $input)) {
+            $updates['license'] = MediaDetails::validateLicense($input['license']);
         }
         if (array_key_exists('album_id', $input)) {
             $this->app->requireFeature('albums');

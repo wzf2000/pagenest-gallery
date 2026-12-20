@@ -864,6 +864,68 @@ async function runLiveServerTests() {
     assert.deepEqual(clSession.responses[1].result, {});
     assert.equal(clSession.responses[2].result.tools.length, 9);
     pass('Zero-dep MCP Server Content-Length framing E2E (9 tools)');
+
+    // 8. Incremental Folder Sync CLI (pagenest sync) E2E
+    const syncRoot = join(scratch, 'sync-library');
+    const nestedDir = join(syncRoot, 'trips', 'kyoto');
+    await mkdir(nestedDir, { recursive: true });
+    const makeUniquePng = (rgb) => execFileSync(phpBin, [
+      '-r',
+      `$im=imagecreatetruecolor(64,48);imagefill($im,0,0,imagecolorallocate($im,${rgb[0]},${rgb[1]},${rgb[2]}));imagepng($im);imagedestroy($im);`,
+    ]);
+    await writeFile(join(syncRoot, 'root-cover.png'), makeUniquePng([47, 111, 78]));
+    await writeFile(join(nestedDir, 'temple.png'), makeUniquePng([180, 92, 54]));
+    await writeFile(join(nestedDir, '.hidden.png'), makeUniquePng([10, 10, 10]));
+    await writeFile(join(syncRoot, 'ignore.txt'), 'not media');
+
+    const baseSyncArgs = [
+      join(root, 'integrations/mcp-cli/pagenest-cli.mjs'),
+      'sync',
+      syncRoot,
+      '--url', base,
+      '--token', token,
+      '--recursive',
+      '--visibility', 'private',
+      '--json',
+    ];
+
+    const dryRunRes = await execFileAsync(process.execPath, [...baseSyncArgs, '--dry-run'], { cwd: root });
+    const dryRunJson = JSON.parse(dryRunRes.stdout);
+    assert.equal(dryRunJson.ok, true);
+    assert.equal(dryRunJson.dry_run, true);
+    assert.equal(dryRunJson.total_files, 2);
+    assert.equal(dryRunJson.would_upload, 2);
+    assert.equal(dryRunJson.uploaded, 0);
+    assert.deepEqual(dryRunJson.albums_to_create, ['trips', 'trips/kyoto']);
+    await assert.rejects(readFile(join(syncRoot, '.pagenest-sync.json'), 'utf8'));
+
+    const firstSyncRes = await execFileAsync(process.execPath, baseSyncArgs, { cwd: root });
+    const firstSync = JSON.parse(firstSyncRes.stdout);
+    assert.equal(firstSync.ok, true);
+    assert.equal(firstSync.uploaded, 2);
+    assert.equal(firstSync.skipped_cache, 0);
+    assert.equal(firstSync.skipped_preflight, 0);
+    assert.equal(firstSync.albums_created.length, 2);
+    const stateContent = JSON.parse(await readFile(join(syncRoot, '.pagenest-sync.json'), 'utf8'));
+    assert.equal(Object.keys(stateContent.files).length, 2);
+
+    const secondSyncRes = await execFileAsync(process.execPath, baseSyncArgs, { cwd: root });
+    const secondSync = JSON.parse(secondSyncRes.stdout);
+    assert.equal(secondSync.ok, true);
+    assert.equal(secondSync.uploaded, 0);
+    assert.equal(secondSync.skipped_cache, 2);
+    assert.equal(secondSync.skipped_preflight, 0);
+
+    await rm(join(syncRoot, '.pagenest-sync.json'), { force: true });
+    const preflightSyncRes = await execFileAsync(process.execPath, baseSyncArgs, { cwd: root });
+    const preflightSync = JSON.parse(preflightSyncRes.stdout);
+    assert.equal(preflightSync.ok, true);
+    assert.equal(preflightSync.uploaded, 0);
+    assert.equal(preflightSync.skipped_cache, 0);
+    assert.equal(preflightSync.skipped_preflight, 2);
+    const rebuiltState = JSON.parse(await readFile(join(syncRoot, '.pagenest-sync.json'), 'utf8'));
+    assert.equal(Object.keys(rebuiltState.files).length, 2);
+    pass('Zero-dep CLI incremental sync E2E (--dry-run, --recursive albums, cache skip, server preflight 0-byte skip)');
   } catch (error) {
     if (serverLog) console.error('PHP_SERVER_LOG:\n', serverLog.slice(-2000));
     throw error;

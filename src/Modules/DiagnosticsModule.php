@@ -19,6 +19,7 @@ final class DiagnosticsModule
 {
     private const REQUIRED_EXTENSIONS = ['pdo_sqlite', 'gd', 'curl', 'openssl', 'fileinfo', 'intl', 'exif'];
     private const OPTIONAL_EXTENSIONS = ['zip', 'imagick'];
+    private const RETRYABLE_QUEUES = ['webhook_deliveries', 'ai_jobs', 'storage_cleanup'];
 
     public function __construct(private readonly App $app)
     {
@@ -26,7 +27,12 @@ final class DiagnosticsModule
 
     public function handle(string $method, string $path): bool
     {
-        if ($path !== '/api/manage/diagnostics' && $path !== '/api/manage/diagnostics/check') {
+        if (!in_array($path, [
+            '/api/manage/diagnostics',
+            '/api/manage/diagnostics/check',
+            '/api/manage/diagnostics/retry-queue',
+            '/api/manage/diagnostics/backup',
+        ], true)) {
             return false;
         }
         Roles::requireAdmin($this->app);
@@ -39,11 +45,28 @@ final class DiagnosticsModule
             $this->app->json($this->snapshot());
         }
 
+        if ($path === '/api/manage/diagnostics/check') {
+            if ($method !== 'POST') {
+                throw new HttpError(405, '完整性自检需要 POST 请求');
+            }
+            $this->app->authorizeMutation();
+            $this->app->json($this->runIntegrityCheck());
+        }
+
+        if ($path === '/api/manage/diagnostics/retry-queue') {
+            if ($method !== 'POST') {
+                throw new HttpError(405, '队列重试需要 POST 请求');
+            }
+            $this->app->authorizeMutation();
+            $this->app->json($this->retryQueue($this->app->input()));
+        }
+
         if ($method !== 'POST') {
-            throw new HttpError(405, '完整性自检需要 POST 请求');
+            throw new HttpError(405, '下载热备需要 POST 请求');
         }
         $this->app->authorizeMutation();
-        $this->app->json($this->runIntegrityCheck());
+        AuthSession::rateLimit($this->app, 'diagnostics-backup', (string) ($this->app->user['id'] ?? 'admin'), 5, 3600);
+        $this->streamHotBackup();
     }
 
     /** @return array<string, mixed> */
@@ -265,5 +288,137 @@ final class DiagnosticsModule
             'duration_ms' => $durationMs,
             'checked_at' => $this->app->now(),
         ];
+    }
+
+    /** @return array{ok: true, queue: string, requeued_count: int} */
+    private function retryQueue(array $input): array
+    {
+        $queue = $input['queue'] ?? '';
+        if (!is_string($queue) || !in_array($queue, self::RETRYABLE_QUEUES, true)) {
+            throw new HttpError(422, '队列名称无效，仅支持 webhook_deliveries、ai_jobs 或 storage_cleanup');
+        }
+
+        $db = $this->app->db;
+        if (!$this->tableExists($db, $queue)) {
+            AuditLog::record($this->app, 'diagnostics.retry_queue', 'queue', $queue, ['requeued_count' => 0]);
+            return ['ok' => true, 'queue' => $queue, 'requeued_count' => 0];
+        }
+
+        $now = $this->app->now();
+        $db->beginTransaction();
+        try {
+            if ($queue === 'webhook_deliveries') {
+                $stmt = $db->prepare(
+                    "UPDATE webhook_deliveries SET state = 'pending', attempts = 0, next_attempt_at = ?, last_error = '', sent_at = NULL WHERE state = 'failed'"
+                );
+                $stmt->execute([$now]);
+            } elseif ($queue === 'ai_jobs') {
+                $stmt = $db->prepare(
+                    "UPDATE ai_jobs SET state = 'pending', attempts = 0, next_attempt_at = ?, last_error = '', finished_at = NULL WHERE state = 'failed'"
+                );
+                $stmt->execute([$now]);
+            } else {
+                // Match queueStats(): storage_cleanup rows are failed when attempts > 0 AND last_error <> ''.
+                $stmt = $db->prepare(
+                    "UPDATE storage_cleanup SET attempts = 0, last_error = '' WHERE attempts > 0 AND last_error <> ''"
+                );
+                $stmt->execute();
+            }
+            $requeued = $stmt->rowCount();
+            AuditLog::record($this->app, 'diagnostics.retry_queue', 'queue', $queue, [
+                'requeued_count' => $requeued,
+            ]);
+            $db->commit();
+        } catch (\Throwable $error) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $error;
+        }
+
+        return [
+            'ok' => true,
+            'queue' => $queue,
+            'requeued_count' => $requeued,
+        ];
+    }
+
+    private function streamHotBackup(): never
+    {
+        $varDir = rtrim((string) ($this->app->config['var_dir'] ?? ''), '/');
+        if ($varDir === '' || !is_dir($varDir) || is_link($varDir)) {
+            throw new \RuntimeException('Runtime directory is unavailable for backup.');
+        }
+        $tmpDir = $varDir . '/tmp';
+        if (is_link($tmpDir)) {
+            throw new \RuntimeException('Refusing symlinked temporary backup directory.');
+        }
+        if (!is_dir($tmpDir) && !mkdir($tmpDir, 0700, true) && !is_dir($tmpDir)) {
+            throw new \RuntimeException('Unable to prepare temporary backup directory.');
+        }
+        @chmod($tmpDir, 0700);
+
+        $tmpPath = $tmpDir . '/pagenest-hotbackup-' . bin2hex(random_bytes(8)) . '.sqlite';
+        $quoted = "'" . str_replace("'", "''", $tmpPath) . "'";
+        $downloadName = 'pagenest-backup-' . gmdate('Ymd-His') . '.sqlite';
+
+        try {
+            $this->app->db->exec('VACUUM INTO ' . $quoted);
+            if (!is_file($tmpPath) || is_link($tmpPath)) {
+                throw new \RuntimeException('Backup snapshot was not created.');
+            }
+            @chmod($tmpPath, 0600);
+
+            $check = new PDO('sqlite:file:' . $tmpPath . '?mode=ro', null, null, [
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            ]);
+            $quickRows = $check->query('PRAGMA quick_check')->fetchAll(PDO::FETCH_COLUMN);
+            $quickOk = count($quickRows) === 1 && strtolower(trim((string) $quickRows[0])) === 'ok';
+            $schemaVersion = (int) $check->query('PRAGMA user_version')->fetchColumn();
+            $check = null;
+            if (!$quickOk) {
+                throw new \RuntimeException('Backup snapshot failed integrity quick_check.');
+            }
+
+            clearstatcache(true, $tmpPath);
+            $size = filesize($tmpPath);
+            if ($size === false || $size < 1) {
+                throw new \RuntimeException('Backup snapshot size could not be determined.');
+            }
+
+            AuditLog::record($this->app, 'diagnostics.backup', 'system', 'database', [
+                'size_bytes' => $size,
+                'schema_version' => $schemaVersion,
+            ]);
+
+            header('Content-Type: application/vnd.sqlite3');
+            header('Content-Disposition: attachment; filename="' . $downloadName . '"');
+            header('Content-Length: ' . $size);
+            header('X-Content-Type-Options: nosniff');
+            header('Cache-Control: no-store');
+
+            $handle = fopen($tmpPath, 'rb');
+            if ($handle === false) {
+                throw new \RuntimeException('Unable to open temporary backup snapshot.');
+            }
+            try {
+                while (!feof($handle)) {
+                    $chunk = fread($handle, 65536);
+                    if ($chunk === false) {
+                        break;
+                    }
+                    echo $chunk;
+                }
+            } finally {
+                fclose($handle);
+            }
+        } finally {
+            foreach ([$tmpPath, $tmpPath . '-wal', $tmpPath . '-shm'] as $artifact) {
+                if (is_file($artifact) || is_link($artifact)) {
+                    @unlink($artifact);
+                }
+            }
+        }
+        exit;
     }
 }

@@ -32,6 +32,8 @@ export async function renderDiagnosticsAdmin(ctx, content, version) {
 
   let lastCheck = null;
   let checking = false;
+  let backingUp = false;
+  const RETRYABLE_QUEUES = new Set(['storage_cleanup', 'webhook_deliveries', 'ai_jobs']);
 
   async function load() {
     if (!active()) return;
@@ -159,7 +161,57 @@ export async function renderDiagnosticsAdmin(ctx, content, version) {
     );
     checkBtn.id = 'diagnostics-run-check-btn';
     checkBtn.disabled = checking;
-    actions.append(refreshBtn, checkBtn);
+
+    const backupBtn = makeButton(
+      backingUp ? t('正在生成热备…') : t('下载数据库热备（SQLite）'),
+      'secondary small',
+      async () => {
+        if (backingUp || !active()) return;
+        backingUp = true;
+        backupBtn.disabled = true;
+        backupBtn.textContent = t('正在生成热备…');
+        try {
+          const response = await fetch('/api/manage/diagnostics/backup', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'X-CSRF-Token': state.csrf || '',
+              Accept: 'application/vnd.sqlite3, application/json',
+            },
+          });
+          if (!response.ok) {
+            const errJson = await response.json().catch(() => null);
+            throw new Error(errJson?.error?.message || `${t('下载热备失败')} (${response.status})`);
+          }
+          const disposition = response.headers.get('Content-Disposition') || '';
+          const match = disposition.match(/filename="([^"]+)"/i);
+          const filename = match ? match[1] : 'pagenest-backup.sqlite';
+          const blob = await response.blob();
+          const objectUrl = URL.createObjectURL(blob);
+          const anchor = el('a');
+          anchor.href = objectUrl;
+          anchor.download = filename;
+          anchor.hidden = true;
+          document.body.append(anchor);
+          anchor.click();
+          anchor.remove();
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+          if (active()) notify(t('数据库热备已开始下载'));
+        } catch (error) {
+          if (active()) notify(error?.message || t('下载热备失败'), 'error');
+        } finally {
+          backingUp = false;
+          if (active()) {
+            backupBtn.disabled = false;
+            backupBtn.textContent = t('下载数据库热备（SQLite）');
+          }
+        }
+      },
+    );
+    backupBtn.id = 'diagnostics-backup-btn';
+    backupBtn.disabled = backingUp;
+
+    actions.append(refreshBtn, backupBtn, checkBtn);
     headRow.append(actions);
 
     const checkResultBox = el('div', 'pg-diag-check-result');
@@ -287,7 +339,7 @@ export async function renderDiagnosticsAdmin(ctx, content, version) {
     table.id = 'diagnostics-queues-table';
     const thead = el('thead');
     const headTr = el('tr');
-    for (const label of [t('队列'), t('待处理'), t('处理中'), t('异常 / 失败'), t('最老待处理时间')]) {
+    for (const label of [t('队列'), t('待处理'), t('处理中'), t('异常 / 失败'), t('最老待处理时间'), t('操作')]) {
       headTr.append(el('th', '', label));
     }
     thead.append(headTr);
@@ -319,7 +371,33 @@ export async function renderDiagnosticsAdmin(ctx, content, version) {
 
       const oldestTd = el('td', 'pg-tabular muted', formatTimestamp(q.oldest_created_at, t));
 
-      tr.append(nameTd, pendingTd, procTd, failTd, oldestTd);
+      const actionTd = el('td', 'pg-diag-action-cell');
+      if (RETRYABLE_QUEUES.has(key) && q.available && failVal > 0) {
+        const retryBtn = makeButton(t('重试失败任务'), 'secondary small', async () => {
+          if (retryBtn.disabled || !active()) return;
+          retryBtn.disabled = true;
+          try {
+            const res = await api('/api/manage/diagnostics/retry-queue', {
+              method: 'POST',
+              body: { queue: key },
+              signal: state.routeController?.signal,
+            });
+            if (!active()) return;
+            notify(`${t('已重置失败任务')}：${Number(res?.requeued_count || 0)}`);
+            await load();
+          } catch (error) {
+            if (!active() || error?.name === 'AbortError') return;
+            notify(error?.message || t('重试失败任务出错'), 'error');
+            retryBtn.disabled = false;
+          }
+        });
+        retryBtn.dataset.retryQueue = key;
+        actionTd.append(retryBtn);
+      } else {
+        actionTd.append(el('span', 'muted', '—'));
+      }
+
+      tr.append(nameTd, pendingTd, procTd, failTd, oldestTd, actionTd);
       tbody.append(tr);
     }
     table.append(thead, tbody);

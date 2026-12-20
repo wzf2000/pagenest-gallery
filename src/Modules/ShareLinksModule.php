@@ -178,6 +178,7 @@ final class ShareLinksModule
             header('Referrer-Policy: no-referrer');
             $service = new ShareLinks($this->app);
             $target = $service->resolveAlbumZipTarget($match[1]);
+            $service->consumeDownload($target['share']);
             $service->recordDailyStat((string) $target['share']['id'], 'downloads');
             $maxBytes = max(1, (int) ($this->app->config['zip_export_max_bytes'] ?? (512 * 1024 * 1024)));
             ZipStreamer::stream(new StorageManager($this->app), $target['rows'], $target['download_name'], $maxBytes);
@@ -192,9 +193,15 @@ final class ShareLinksModule
             $download = ($_GET['download'] ?? '') === '1';
             $service = new ShareLinks($this->app);
             $resolved = $service->resolveMediaTarget($match[1], $match[2], $match[3], $download);
-            if ($method === 'GET' && $download && $resolved['allow_download'] && $match[3] === 'original') {
-                $rangeHeader = trim((string) ($_SERVER['HTTP_RANGE'] ?? ''));
-                if ($rangeHeader === '' || str_starts_with(strtolower($rangeHeader), 'bytes=0-')) {
+            $isVideo = str_starts_with((string) ($resolved['image']['mime'] ?? ''), 'video/');
+            $rangeHeader = trim((string) ($_SERVER['HTTP_RANGE'] ?? ''));
+            $isDownloadStart = $method === 'GET'
+                && $match[3] === 'original'
+                && ($download || !$isVideo)
+                && ($rangeHeader === '' || str_starts_with(strtolower($rangeHeader), 'bytes=0-'));
+            if ($isDownloadStart) {
+                $service->consumeDownload($resolved['share']);
+                if ($download && $resolved['allow_download']) {
                     $service->recordDailyStat((string) $resolved['share']['id'], 'downloads');
                 }
             }

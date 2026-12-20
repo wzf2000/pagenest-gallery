@@ -24,7 +24,7 @@ const state = {
   chunkResume: null, user: null, csrf: '', features: {}, limits: {}, mediaCapabilities: { webp: true, avif: false, heic_server_transcode: false }, page: 1, query: '', providers: {}, twoFactorPending: false,
   album: null, uploadFiles: [], uploadResults: [], deleteTokens: new Map(), uploadCompressMap: new WeakMap(), uploadCompressRevision: 0,
   currentImage: null, routeVersion: 0, uploadBusy: false, imageReturnPath: '/',
-  galleryItems: [], selected: new Set(), selectionMode: false, sort: 'recent', sortExplicit: false, favorite: false,
+  galleryItems: [], selected: new Set(), selectionMode: false, sort: 'recent', sortExplicit: false, favorite: false, ratingMin: '', cullFlag: '',
   density: 'comfortable', previewUrls: new Map(), routeController: null, library: null,
   site: { name: 'PageNest Gallery', private: true, home_mode: 'landing' },
   uploadReturnPath: '/', listingView: 'justified', albumTarget: null,
@@ -237,6 +237,44 @@ function markdownCode(media) { return formatMediaCode(media, 'markdown', safeSha
 function stopVideos(root = $('#view')) { if (!root) return; for (const video of $$('video', root)) { video.pause(); video.removeAttribute('src'); video.load(); } }
 
 function effectivePrivacy(image) { return image.effective_visibility || image.visibility; }
+const LICENSE_OPTIONS = [
+  ['', '未设置'],
+  ['all-rights-reserved', 'All Rights Reserved'],
+  ['cc-by-4.0', 'CC BY 4.0'],
+  ['cc-by-sa-4.0', 'CC BY-SA 4.0'],
+  ['cc-by-nc-4.0', 'CC BY-NC 4.0'],
+  ['cc0-1.0', 'CC0 1.0'],
+];
+function licenseLabel(code) {
+  const hit = LICENSE_OPTIONS.find(([val]) => val === code);
+  return hit && hit[0] ? hit[1] : '';
+}
+function profileLayoutToView(layout) {
+  if (layout === 'grid') return 'square';
+  if (layout === 'editorial') return 'editorial';
+  return 'justified';
+}
+function focalPosition(item) {
+  const x = Number.isFinite(Number(item?.cover_focal_x)) ? Math.max(0, Math.min(100, Math.round(Number(item.cover_focal_x)))) : 50;
+  const y = Number.isFinite(Number(item?.cover_focal_y)) ? Math.max(0, Math.min(100, Math.round(Number(item.cover_focal_y)))) : 50;
+  return `${x}% ${y}%`;
+}
+function renderRenamePreviewTitle(pattern, seq, item) {
+  const rawDate = String((item?.exif_mode || 'preserve') === 'preserve' && item?.captured_at ? item.captured_at : (item?.created_at || ''));
+  const dateMatch = rawDate.match(/^(\d{4}-\d{2}-\d{2})/);
+  const date = dateMatch ? dateMatch[1] : '';
+  const origTitle = String(item?.title || '');
+  const camera = (item?.exif_mode || 'preserve') === 'preserve' && item?.exif && typeof item.exif.model === 'string'
+    ? item.exif.model.trim()
+    : '';
+  let rendered = String(pattern || '').replace(/\{n(?::0([1-6]))?\}/g, (_, width) => {
+    return width ? String(seq).padStart(Number(width), '0') : String(seq);
+  });
+  rendered = rendered.replace(/\{date\}/g, date).replace(/\{title\}/g, origTitle).replace(/\{camera\}/g, camera);
+  rendered = rendered.replace(/\s+/gu, ' ').trim();
+  if (!rendered) rendered = origTitle.trim() || String(item?.filename || item?.id || '');
+  return [...rendered].slice(0, 140).join('');
+}
 function isEditingTarget(target) {
   return target instanceof Element && (Boolean(target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) || (target instanceof HTMLElement && target.isContentEditable));
 }
@@ -467,6 +505,7 @@ function authIcon(name) {
     key: ['M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4'],
     eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z'],
     eyeOff: ['M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.4 0-10-7-10-7a18.45 18.45 0 0 1 5.06-5.94', 'M9.9 4.24A9.12 9.12 0 0 1 12 4c6.4 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19', 'M1 1l22 22'],
+    globe: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z', 'M2 12h20', 'M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z'],
   };
   for (const d of strokes[name] || strokes.login) {
     const path = document.createElementNS(svg.namespaceURI, 'path');
@@ -483,8 +522,18 @@ function authLink(text, path, className = '') {
 async function renderAuthPage(mode = 'login') {
   if (mode === 'forgot') return renderAccountMail(uiContext(), $('#view'), 'forgot', state.routeVersion);
   mode = ['login', 'register'].includes(mode) ? mode : 'login';
-  const authVersion = state.routeVersion; let mailStatus = null;
-  if (mode === 'register') { try { mailStatus = await api('/api/auth/mail-status', { signal: state.routeController?.signal }); } catch (error) { if (error.name === 'AbortError') throw error; } if (authVersion !== state.routeVersion) return; }
+  const authVersion = state.routeVersion; let mailStatus = null; let freshProviders = state.providers;
+  if (mode === 'register') {
+    const [mailRes, provRes] = await Promise.all([
+      api('/api/auth/mail-status', { signal: state.routeController?.signal }).catch((error) => { if (error.name === 'AbortError') throw error; return null; }),
+      api('/api/auth/providers', { signal: state.routeController?.signal }).catch((error) => { if (error.name === 'AbortError') throw error; return null; }),
+    ]);
+    if (authVersion !== state.routeVersion) return;
+    mailStatus = mailRes;
+    if (provRes) { state.providers = provRes; freshProviders = provRes; }
+  }
+  const registrationMode = freshProviders?.registration_mode || state.site?.registration_mode || 'open';
+  const inviteParam = new URLSearchParams(location.search).get('invite') || '';
   document.body.classList.add('page-auth');
   shellNav.sync();
   const siteName = state.site?.name || 'PageNest Gallery';
@@ -516,7 +565,12 @@ async function renderAuthPage(mode = 'login') {
     subtitle.append(document.createTextNode(t('没有账户？现在 ')), authLink('注册', '/signup' + nextQuery), document.createTextNode('。'));
   } else if (mode === 'register') {
     subtitle.append(document.createTextNode(t('已经有账户了？现在 ')), authLink('登录', '/login' + nextQuery), document.createTextNode('。'));
-    const note = el('span', 'auth-registration-note', mailStatus?.registration_confirmation ? '注册后请到邮箱确认账号，再登录本站。' : '注册后即可使用本站。'); subtitle.append(el('br'), note);
+    const regNote = registrationMode === 'closed'
+      ? '站点当前已暂停新用户注册。'
+      : registrationMode === 'invite_only'
+        ? '本站仅限邀请码注册，请填写管理员签发的邀请码。'
+        : mailStatus?.registration_confirmation ? '注册后请到邮箱确认账号，再登录本站。' : '注册后即可使用本站。';
+    const note = el('span', 'auth-registration-note', t(regNote)); subtitle.append(el('br'), note);
   } else subtitle.textContent = '输入您的用户名或者电子邮箱地址以找回账户。';
   card.append(subtitle);
   let authChallenge = null, authChallengeError = null, authChallengeReady = Promise.resolve(null), authChallengeAttempt = 0, authSubmitting = false;
@@ -558,6 +612,10 @@ async function renderAuthPage(mode = 'login') {
     if (mode === 'register') Object.assign(userAttributes, { minlength: 3, pattern: '[A-Za-z0-9_\\-]+' });
     addInput('username', 'text', mode === 'login' ? '用户名或电子邮件地址' : '用户名', userAttributes);
     if (mode === 'register') addInput('email', 'email', '电子邮件地址', { required: true, autocomplete: 'email', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false', enterkeyhint: 'next', maxlength: 254 });
+    if (mode === 'register' && registrationMode === 'invite_only') {
+      const inviteField = addInput('invite_code', 'text', '邀请码', { required: true, autocomplete: 'off', autocorrect: 'off', autocapitalize: 'characters', spellcheck: 'false', enterkeyhint: 'next', maxlength: 128, placeholder: 'PN-XXXX-XXXX-XXXX-XXXX-XXXX' });
+      if (inviteParam) inviteField.input.value = inviteParam;
+    }
     const forgotLink = mode === 'login' ? authLink('忘记密码?', '/account/password-forgot' + nextQuery, 'auth-forgot-link') : null;
     const password = addInput('password', 'password', '密码', {
       required: true, autocomplete: mode === 'login' ? 'current-password' : 'new-password',
@@ -595,17 +653,61 @@ async function renderAuthPage(mode = 'login') {
       finally { authSubmitting = false; authChallenge?.reset(); if (form.isConnected) setBusy(form, false); }
     });
   }
-  card.append(form);
-  if (mode !== 'forgot' && state.features.accounts && state.providers.github?.enabled && state.providers.github?.configured) {
+  if (mode === 'register' && registrationMode === 'closed') {
+    const closedBox = el('p', 'notice auth-closed-notice', t('管理员已暂停开放新账号注册，如有疑问请联系站点管理员。'));
+    closedBox.id = 'auth-registration-closed';
+    card.append(closedBox);
+  } else {
+    card.append(form);
+  }
+  const hasPasskeyLogin = mode === 'login' && state.features.accounts && state.features.passkeys && typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined';
+  const hasGitHub = mode !== 'forgot' && state.features.accounts && state.providers.github?.enabled && state.providers.github?.configured && !(mode === 'register' && registrationMode === 'closed');
+  const hasOidc = mode !== 'forgot' && state.features.accounts && state.providers.oidc?.enabled && state.providers.oidc?.configured && !(mode === 'register' && registrationMode === 'closed');
+  if (hasPasskeyLogin || hasGitHub || hasOidc) {
     const divider = el('div', 'auth-divider'); divider.append(el('span', '', t('或'))); card.append(divider);
     const provider = el('div', 'auth-provider-login');
-    const github = makeButton('', 'secondary auth-github-button', async () => {
-      github.disabled = true;
-      try { const result = await api('/api/auth/github/start', { method: 'POST', body: { mode: 'login', next } }); redirectGitHub(result.url); }
-      catch (error) { if (form.isConnected) errorArea(form, error); github.disabled = false; }
-    }); github.id = 'auth-github';
-    github.append(authIcon('github'), el('span', '', t('使用 GitHub 登录')));
-    provider.append(github); card.append(provider);
+    if (hasPasskeyLogin) {
+      const passkeyBtn = makeButton('', 'secondary auth-passkey-button', async () => {
+        passkeyBtn.disabled = true;
+        const formErr = $('[data-error]', form); if (formErr) formErr.hidden = true;
+        try {
+          const { loginWithPasskey } = await import('./ui/passkeys-ui.js');
+          const result = await loginWithPasskey(uiContext(), { username: form.username?.value || '', next });
+          state.routeController?.abort(); resetLibraryState(); state.user = result.user; state.csrf = result.csrf; state.twoFactorPending = false; updateAccount();
+          await refreshMediaPreferences();
+          notify(t('登录成功')); navigate(safeReturnPath(result.next || next, '/'), { replace: true });
+        } catch (error) {
+          if (form.isConnected) errorArea(form, error);
+          passkeyBtn.disabled = false;
+        }
+      }); passkeyBtn.id = 'auth-passkey';
+      passkeyBtn.append(authIcon('key'), el('span', '', t('使用通行密钥登录')));
+      provider.append(passkeyBtn);
+    }
+    if (hasGitHub) {
+      const github = makeButton('', 'secondary auth-github-button', async () => {
+        github.disabled = true;
+        try { const result = await api('/api/auth/github/start', { method: 'POST', body: { mode: 'login', next } }); redirectGitHub(result.url); }
+        catch (error) { if (form.isConnected) errorArea(form, error); github.disabled = false; }
+      }); github.id = 'auth-github';
+      github.append(authIcon('github'), el('span', '', t('使用 GitHub 登录')));
+      provider.append(github);
+    }
+    if (hasOidc) {
+      const oidcName = state.providers.oidc?.name || 'SSO';
+      const oidcBtn = makeButton('', 'secondary auth-oidc-button', async () => {
+        oidcBtn.disabled = true;
+        try {
+          const result = await api('/api/auth/oidc/start', { method: 'POST', body: { mode: 'login', next } });
+          const target = new URL(result.url, location.origin);
+          if (!['https:', 'http:'].includes(target.protocol)) throw new Error('OIDC 授权地址无效。');
+          location.assign(target.href);
+        } catch (error) { if (form.isConnected) errorArea(form, error); oidcBtn.disabled = false; }
+      }); oidcBtn.id = 'auth-oidc';
+      oidcBtn.append(authIcon('globe'), el('span', '', `${t('使用')} ${oidcName} ${t('登录')}`));
+      provider.append(oidcBtn);
+    }
+    card.append(provider);
   }
   const oauthError = oauthErrorMessage(); if (oauthError) { const message = el('p', 'error-box auth-error', oauthError); message.setAttribute('role', 'alert'); card.append(message); }
   page.append(card);
@@ -735,17 +837,58 @@ async function openAlbumForm(album = null, options = {}) {
     <form id="album-form"><div class="field"><label for="album-title">相册名称</label><input id="album-title" name="title" required maxlength="200" placeholder="例如：旅行的片段"></div>
     <div class="field"><label for="album-description">相册描述</label><textarea id="album-description" name="description" rows="3" maxlength="5000" placeholder="这本相册记录了什么？"></textarea></div>
     <div class="field"><label for="album-visibility">可见范围</label><select id="album-visibility" name="visibility"><option value="public">公开 · 可在相册列表发现</option><option value="unlisted">仅链接可见 · 不出现在公开列表</option><option value="private">私密 · 仅自己可见</option></select></div>
+    <label class="settings-checkbox album-featured-field"><input id="album-is-featured" name="is_featured" type="checkbox">${t('在个人作品集主页精选展示')}</label>
     ${album ? '<div class="field"><label for="album-default-sort">默认排序</label><select id="album-default-sort" name="default_sort"><option value="recent">最新</option><option value="oldest">最早</option><option value="captured">拍摄时间</option><option value="title">名称</option><option value="manual">手动排序</option></select></div>' : ''}
     <div class="field"><label for="album-parent">上级相册</label><select id="album-parent" name="parent_id"><option value="">无 · 顶层相册</option></select><small class="muted">子相册同时遵守上级相册的访问限制。</small></div>
     <div class="field album-password-fields"><label for="album-password">${album ? '设置新相册密码' : '相册密码（可选）'}</label><input id="album-password" name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password"><small class="muted">至少 8 个字符。${album ? '留空保留现有设置。' : '留空不设置密码。'}</small></div>
     ${album?.password_protected ? '<label class="settings-checkbox"><input id="album-password-clear" type="checkbox">移除当前相册密码</label>' : ''}
-    ${album ? '<div class="field"><label for="album-cover">封面图片</label><select id="album-cover" name="cover_image_id" class="screen-reader-only" tabindex="-1"><option value="">自动选取可见图片</option></select><div id="album-cover-picker" class="album-cover-picker" role="group" aria-label="选择相册封面"></div><div class="album-cover-picker-more"><button type="button" class="button ghost small" id="album-cover-load-more" hidden>加载更多图片</button></div></div>' : ''}
+    ${album ? `<div class="field"><label for="album-cover">封面图片</label><select id="album-cover" name="cover_image_id" class="screen-reader-only" tabindex="-1"><option value="">自动选取可见图片</option></select><div id="album-cover-picker" class="album-cover-picker" role="group" aria-label="选择相册封面"></div><div class="album-cover-picker-more"><button type="button" class="button ghost small" id="album-cover-load-more" hidden>加载更多图片</button></div></div>
+    <div class="field album-focal-field" id="album-focal-wrap" hidden><label for="album-focal-preview">${t('封面焦点位置')}</label><div class="album-focal-preview" id="album-focal-preview" tabindex="0" role="slider" aria-label="${t('点击或使用方向键调整封面焦点')}" aria-valuetext="50% 50%"><img id="album-focal-img" alt=""><span class="album-focal-dot" id="album-focal-dot" aria-hidden="true"></span></div><div class="album-focal-meta"><span class="muted form-hint">${t('点击预览框或按方向键微调裁剪焦点。')}</span><span class="muted tabular-nums" id="album-focal-readout">50% × 50%</span></div><input type="hidden" id="album-focal-x" value="50"><input type="hidden" id="album-focal-y" value="50"></div>` : ''}
     <p class="muted form-hint">图片和子相册同时遵守自身、相册密码及上级相册的访问权限。</p>
     <div class="error-box" data-error hidden></div><div class="form-actions"><button type="submit" class="button primary">${album ? '保存修改' : '创建相册'}</button></div></form>`);
   $('h2', dialog).id = 'album-form-title'; const form = $('#album-form');
+  let focalX = album ? Math.max(0, Math.min(100, Math.round(Number(album.cover_focal_x ?? 50)))) : 50;
+  let focalY = album ? Math.max(0, Math.min(100, Math.round(Number(album.cover_focal_y ?? 50)))) : 50;
   if (album) {
     $('#album-title', form).value = album.title; $('#album-description', form).value = album.description || ''; $('#album-visibility', form).value = album.visibility;
+    const featuredEl = $('#album-is-featured', form); if (featuredEl) featuredEl.checked = Boolean(album.is_featured);
     const defaultSortEl = $('#album-default-sort', form); if (defaultSortEl) defaultSortEl.value = album.default_sort || 'recent';
+    const focalWrap = $('#album-focal-wrap', form);
+    const focalPreview = $('#album-focal-preview', form);
+    const focalImg = $('#album-focal-img', form);
+    const focalDot = $('#album-focal-dot', form);
+    const focalReadout = $('#album-focal-readout', form);
+    const focalXInput = $('#album-focal-x', form);
+    const focalYInput = $('#album-focal-y', form);
+    const syncFocalUI = (x, y) => {
+      focalX = Math.max(0, Math.min(100, Math.round(x)));
+      focalY = Math.max(0, Math.min(100, Math.round(y)));
+      if (focalXInput) focalXInput.value = String(focalX);
+      if (focalYInput) focalYInput.value = String(focalY);
+      if (focalImg) focalImg.style.objectPosition = `${focalX}% ${focalY}%`;
+      if (focalDot) { focalDot.style.left = `${focalX}%`; focalDot.style.top = `${focalY}%`; }
+      if (focalReadout) focalReadout.textContent = `${focalX}% × ${focalY}%`;
+      if (focalPreview) focalPreview.setAttribute('aria-valuetext', `${focalX}% ${focalY}%`);
+    };
+    syncFocalUI(focalX, focalY);
+    if (focalPreview && focalImg && album.cover_url) {
+      focalImg.src = album.cover_url;
+      focalWrap.hidden = false;
+    }
+    focalPreview?.addEventListener('click', (event) => {
+      const rect = focalPreview.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = ((event.clientX - rect.left) / rect.width) * 100;
+      const ny = ((event.clientY - rect.top) / rect.height) * 100;
+      syncFocalUI(nx, ny);
+    });
+    focalPreview?.addEventListener('keydown', (event) => {
+      const step = event.shiftKey ? 10 : 5;
+      if (event.key === 'ArrowLeft') { event.preventDefault(); syncFocalUI(focalX - step, focalY); }
+      else if (event.key === 'ArrowRight') { event.preventDefault(); syncFocalUI(focalX + step, focalY); }
+      else if (event.key === 'ArrowUp') { event.preventDefault(); syncFocalUI(focalX, focalY - step); }
+      else if (event.key === 'ArrowDown') { event.preventDefault(); syncFocalUI(focalX, focalY + step); }
+    });
     const remove = makeButton('删除相册', 'danger', async () => {
       if (!confirm('只有没有图片和子相册的空相册可以删除。确定删除此相册？')) return;
       try { await api(`/api/albums/${album.id}`, { method: 'DELETE', body: {} }); closeDialog(dialog); notify('相册已删除'); navigate('/albums'); }
@@ -757,6 +900,11 @@ async function openAlbumForm(album = null, options = {}) {
     event.preventDefault(); if (!ready || !form.reportValidity() || state.user?.id !== actor) return; setBusy(form, true); $('[data-error]', form).hidden = true;
     try {
       const payload = Object.fromEntries(new FormData(form)); payload.parent_id = payload.parent_id || null;
+      payload.is_featured = Boolean($('#album-is-featured', form)?.checked);
+      if (album) {
+        payload.cover_focal_x = focalX;
+        payload.cover_focal_y = focalY;
+      }
       if (album && payload.parent_id === (album.parent_id || null)) delete payload.parent_id;
       if ($('#album-password-clear', form)?.checked) payload.password = null; else if (!payload.password) delete payload.password;
       if (album) { payload.cover_image_id = payload.cover_image_id || null; if (payload.cover_image_id === (album.cover_image_id || null)) delete payload.cover_image_id; }
@@ -789,10 +937,24 @@ async function openAlbumForm(album = null, options = {}) {
       const syncCoverSelection = (nextId) => {
         selectedCoverId = nextId || '';
         select.value = selectedCoverId;
+        let nextThumbUrl = '';
         for (const tile of $$('.album-cover-tile', picker)) {
           const active = (tile.dataset.coverId || '') === selectedCoverId;
           tile.classList.toggle('is-selected', active);
           tile.setAttribute('aria-pressed', String(active));
+          if (active && tile.dataset.coverThumb) nextThumbUrl = tile.dataset.coverThumb;
+        }
+        const focalWrap = $('#album-focal-wrap', form);
+        const focalImg = $('#album-focal-img', form);
+        const resolvedUrl = nextThumbUrl || (selectedCoverId === '' ? (album.cover_url || '') : '');
+        if (focalWrap && focalImg) {
+          if (resolvedUrl) {
+            focalImg.src = resolvedUrl;
+            focalImg.style.objectPosition = `${focalX}% ${focalY}%`;
+            focalWrap.hidden = false;
+          } else {
+            focalWrap.hidden = true;
+          }
         }
       };
 
@@ -813,6 +975,7 @@ async function openAlbumForm(album = null, options = {}) {
         tile.setAttribute('aria-pressed', String(selectedCoverId === id));
         if (selectedCoverId === id) tile.classList.add('is-selected');
         if (image.thumb_url) {
+          tile.dataset.coverThumb = image.thumb_url;
           const thumb = el('img');
           thumb.src = image.thumb_url;
           thumb.alt = image.title || image.filename || '';
@@ -1177,6 +1340,10 @@ function routeParameters() {
   state.page = /^[1-9][0-9]{0,5}$/.test(query.get('page') || '') ? Number(query.get('page')) : 1;
   state.query = query.get('q') || '';
   state.favorite = query.get('favorite') === '1';
+  const rawRatingMin = query.get('rating_min') || '';
+  state.ratingMin = /^[1-5]$/.test(rawRatingMin) ? rawRatingMin : '';
+  const rawCullFlag = query.get('cull_flag') || '';
+  state.cullFlag = ['pick', 'reject', 'none'].includes(rawCullFlag) ? rawCullFlag : '';
   const rawSort = query.get('sort') || '';
   state.sortExplicit = ['recent', 'oldest', 'captured', 'name', 'title', 'largest', 'manual'].includes(rawSort);
   state.sort = state.sortExplicit ? rawSort : 'recent';
@@ -1343,7 +1510,7 @@ async function renderRouteContent() {
   if (/^\/manage(?:\/[A-Za-z0-9_-]+)?$/.test(path)) {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
     if (!state.features.management || !['admin', 'manager'].includes(state.user.role)) { renderDisabled('没有内容管理权限'); return; }
-    if (['/manage/storage', '/manage/audit', '/manage/diagnostics', '/manage/webhooks', '/manage/ai', '/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
+    if (['/manage/storage', '/manage/audit', '/manage/diagnostics', '/manage/invites', '/manage/webhooks', '/manage/ai', '/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
       await renderSharedAdministration(path, version); return;
     }
     const { mountManagement } = await import('./management-ui.js'); if (version !== state.routeVersion) return;
@@ -1417,6 +1584,21 @@ async function renderUserPage(username, albums, version) {
   const website = externalWebsite(user.website);
   if (website) { const link = el('a', 'profile-website', user.website); link.href = website; link.target = '_blank'; link.rel = 'nofollow noopener noreferrer'; credentials.append(link); }
   if (user.bio) credentials.append(el('p', 'profile-bio', user.bio));
+  if (Array.isArray(user.social_links) && user.social_links.length > 0) {
+    const socialNav = el('nav', 'profile-social-links');
+    socialNav.id = 'profile-social-links';
+    socialNav.setAttribute('aria-label', t('社交链接'));
+    for (const item of user.social_links) {
+      const safeHref = externalWebsite(item?.url);
+      if (!safeHref || !item?.label) continue;
+      const pill = el('a', 'profile-social-pill', item.label);
+      pill.href = safeHref;
+      pill.target = '_blank';
+      pill.rel = 'nofollow noopener noreferrer';
+      socialNav.append(pill);
+    }
+    if (socialNav.childElementCount > 0) credentials.append(socialNav);
+  }
   credentials.append(el('p', 'profile-joined muted', dateText(user.created_at) + ' 加入'));
   const aside = el('div', 'profile-tools'); const counts = el('nav', 'profile-counts'); counts.setAttribute('aria-label', '个人内容数量');
   for (const [value, label, path] of [[user.images, '图片', profilePath(user.username)], [user.albums, '相册', profilePath(user.username, true)]]) {
@@ -1449,6 +1631,36 @@ async function renderUserPage(username, albums, version) {
   if (actions.childElementCount > 0) aside.append(actions);
   const coverUrl = safeProfileMedia(user.cover_url); if (coverUrl) { const cover = el('div', 'profile-cover'); const image = el('img'); image.src = coverUrl; image.alt = ''; cover.append(image); view.append(cover); }
   header.append(avatar, credentials, aside); view.append(header);
+  if (!albums && state.features.albums && Array.isArray(user.featured_albums) && user.featured_albums.length > 0) {
+    const featured = el('section', 'content-width profile-featured-section');
+    featured.id = 'profile-featured-albums';
+    featured.append(el('h2', 'profile-featured-heading', t('精选作品集')));
+    const strip = el('div', 'profile-featured-grid');
+    for (const alb of user.featured_albums) {
+      const card = routeLink('', '/album/' + encodeURIComponent(alb.id), 'profile-featured-card');
+      const media = el('div', 'profile-featured-media');
+      if (alb.cover_url) {
+        const img = el('img');
+        img.src = alb.cover_url;
+        img.alt = alb.title || '';
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.style.objectPosition = focalPosition(alb);
+        if (alb.cover_sensitive_blurred) img.classList.add('sensitive-thumbnail');
+        media.append(img);
+      } else {
+        const emptyCover = el('div', 'album-cover-empty');
+        emptyCover.append(svgIcon('folder'));
+        media.append(emptyCover);
+      }
+      const meta = el('div', 'profile-featured-meta');
+      meta.append(el('strong', 'profile-featured-title', alb.title || ''), el('span', 'muted', `${alb.image_count} ${t('张图片')}`));
+      card.append(media, meta);
+      strip.append(card);
+    }
+    featured.append(strip);
+    view.append(featured);
+  }
   if (albums) await renderAlbumsPage(version, false, user);
   else await renderGallery(version, { append: true, profile: user });
 }
@@ -1458,8 +1670,8 @@ function settingsFrame(mode) {
     { id: 'stats', label: '摄影统计', path: '/settings/stats', icon: 'chart' },
     { id: 'storage', label: '存储与配额', path: '/settings/storage', icon: 'database' },
   ];
-  if (state.features.github_login) prefItems.push({ id: 'connections', label: '关联账户', path: '/settings/connections', icon: 'link' });
-  if (state.features.two_factor) prefItems.push({ id: 'security', label: '安全', path: '/settings/security', icon: 'shield' });
+  if (state.features.github_login || state.features.oidc_login) prefItems.push({ id: 'connections', label: '关联账户', path: '/settings/connections', icon: 'link' });
+  if (state.features.two_factor || state.features.passkeys) prefItems.push({ id: 'security', label: '安全', path: '/settings/security', icon: 'shield' });
   if (state.features.accounts) prefItems.push({ id: 'sessions', label: '设备与会话', path: '/settings/sessions', icon: 'monitor' });
   if (state.features.api_keys) prefItems.push({ id: 'api', label: 'API 密钥', path: '/settings/api', icon: 'code' });
   if (state.features.share_links) prefItems.push({ id: 'shares', label: '分享管理', path: '/settings/shares', icon: 'link' });
@@ -1503,6 +1715,8 @@ async function renderAccountSettings(mode, version) {
         <div class="field"><label for="profile-display-name">显示名称</label><input id="profile-display-name" name="display_name" maxlength="80" autocomplete="name" placeholder="留空则显示用户名"><span class="muted form-hint">显示在个人主页和图片作者处。</span></div>
         <div class="field"><label for="profile-website">个人网站</label><input id="profile-website" name="website" type="url" maxlength="2048" placeholder="https://example.com" autocomplete="url"></div>
         <div class="field"><label for="profile-bio">简介</label><textarea id="profile-bio" name="bio" rows="4" maxlength="1000" placeholder="简单介绍一下自己"></textarea></div>
+        <div class="field"><label for="profile-portfolio-layout">${t('作品集布局偏好')}</label><select id="profile-portfolio-layout" name="portfolio_layout"><option value="justified">${t('等高瀑布流 (Justified)')}</option><option value="grid">${t('规整网格 (Grid)')}</option><option value="editorial">${t('画册留白 (Editorial)')}</option></select><span class="muted form-hint">${t('访客访问你的个人主页时默认采用此排版风格。')}</span></div>
+        <div class="field"><label>${t('社交链接（最多 5 个）')}</label><div id="profile-social-links" class="profile-social-editor"></div><div><button type="button" class="button secondary small" id="profile-social-add">${t('添加社交链接')}</button></div><span class="muted form-hint">${t('仅支持完整的 HTTP 或 HTTPS 地址。')}</span></div>
         <div class="error-box" data-error role="alert" hidden></div>
         <button class="button primary" id="profile-save" type="submit">保存修改</button>
       </form>`;
@@ -1510,7 +1724,48 @@ async function renderAccountSettings(mode, version) {
     const form = $('#profile-form', card); $('#settings-username', form).textContent = '@' + profile.username; $('#settings-email', form).textContent = profile.email;
     $('.settings-avatar', form).replaceChildren(avatarNode(profile, 'settings-avatar-content'));
     for (const key of ['display_name', 'website', 'bio']) form.elements.namedItem(key).value = profile[key] || '';
-    const dirtyBar = attachDirtySaveBar(form, {
+    const layoutSelect = $('#profile-portfolio-layout', form);
+    layoutSelect.value = ['justified', 'grid', 'editorial'].includes(profile.portfolio_layout) ? profile.portfolio_layout : 'justified';
+    const socialEditor = $('#profile-social-links', form);
+    const socialAddBtn = $('#profile-social-add', form);
+    let dirtyBar = null;
+    const syncSocialAddState = () => {
+      if (socialAddBtn) socialAddBtn.disabled = $$('.profile-social-row', socialEditor).length >= 5;
+    };
+    const appendSocialRow = (entry = { label: '', url: '' }) => {
+      if ($$('.profile-social-row', socialEditor).length >= 5) return;
+      const row = el('div', 'profile-social-row');
+      const labelInput = el('input', 'profile-social-label');
+      labelInput.type = 'text';
+      labelInput.maxLength = 32;
+      labelInput.placeholder = t('平台名称，如 GitHub');
+      labelInput.setAttribute('aria-label', t('社交链接名称'));
+      labelInput.value = entry?.label || '';
+      const urlInput = el('input', 'profile-social-url');
+      urlInput.type = 'url';
+      urlInput.maxLength = 2048;
+      urlInput.placeholder = 'https://example.com';
+      urlInput.setAttribute('aria-label', t('社交链接地址'));
+      urlInput.value = entry?.url || '';
+      const removeBtn = makeButton(t('移除'), 'ghost small', () => {
+        row.remove();
+        syncSocialAddState();
+        dirtyBar?.refresh();
+      });
+      labelInput.addEventListener('input', () => dirtyBar?.refresh());
+      urlInput.addEventListener('input', () => dirtyBar?.refresh());
+      row.append(labelInput, urlInput, removeBtn);
+      socialEditor.append(row);
+      syncSocialAddState();
+    };
+    for (const item of (Array.isArray(profile.social_links) ? profile.social_links : []).slice(0, 5)) {
+      appendSocialRow(item);
+    }
+    socialAddBtn.addEventListener('click', () => {
+      appendSocialRow({ label: '', url: '' });
+      dirtyBar?.refresh();
+    });
+    dirtyBar = attachDirtySaveBar(form, {
       ctx: uiContext(),
       label: '保存修改',
       cleanText: '个人资料已保存',
@@ -1518,9 +1773,26 @@ async function renderAccountSettings(mode, version) {
     });
     form.addEventListener('submit', async (event) => {
       event.preventDefault(); if (!form.reportValidity() || state.user?.id !== actor) return;
+      const socialLinks = [];
+      for (const row of $$('.profile-social-row', socialEditor)) {
+        const labelVal = String($('.profile-social-label', row)?.value || '').trim();
+        const urlVal = String($('.profile-social-url', row)?.value || '').trim();
+        if (!labelVal && !urlVal) continue;
+        if (!labelVal || !urlVal) {
+          errorArea(form, new Error(t('请同时填写社交链接的名称和地址')));
+          return;
+        }
+        socialLinks.push({ label: labelVal, url: urlVal });
+      }
       setBusy(form, true); dirtyBar?.setBusy(true); $('[data-error]', form).hidden = true;
       try {
-        const payload = Object.fromEntries(new FormData(form));
+        const payload = {
+          display_name: form.elements.namedItem('display_name').value,
+          website: form.elements.namedItem('website').value,
+          bio: form.elements.namedItem('bio').value,
+          portfolio_layout: layoutSelect.value,
+          social_links: socialLinks,
+        };
         const result = await api('/api/account/profile', { method: 'PATCH', body: payload });
         if (state.user?.id !== actor) return; if (result.user) state.user = result.user; updateAccount();
         if (form.isConnected) {
@@ -1748,6 +2020,46 @@ function gallerySkeleton(grid) {
   else grid.style.removeProperty('--columns');
   grid.replaceChildren(...nodes);
 }
+function safeHexColor(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return /^#[0-9a-f]{6}$/i.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+function applyPlaceholderBackground(card, image) {
+  if (!card || !image) return;
+  const dominant = safeHexColor(image.dominant_color);
+  const palette = Array.isArray(image.palette)
+    ? image.palette.map(safeHexColor).filter(Boolean)
+    : [];
+  const primary = dominant || palette[0] || null;
+  if (!primary) return;
+  if (palette.length >= 2) {
+    card.dataset.lqip = 'palette';
+    card.style.backgroundColor = palette[0];
+    card.style.backgroundImage = `linear-gradient(135deg, ${palette[0]}, ${palette[1]})`;
+  } else {
+    card.dataset.lqip = 'solid';
+    card.style.backgroundColor = primary;
+  }
+}
+function isAnimatedPosterCandidate(image) {
+  if (!image || typeof image.url !== 'string') return false;
+  const poster = image.medium_url || image.thumb_url;
+  if (typeof poster !== 'string' || !poster || poster === image.url) return false;
+  return image.mime === 'image/gif' || image.is_animated === true;
+}
+function safeSameOriginMediaUrl(value) {
+  if (typeof value !== 'string' || !value) return null;
+  try {
+    const parsed = new URL(value, location.origin);
+    return parsed.origin === location.origin && ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+}
 function updateCardPreview(card, width = card.getBoundingClientRect().width) {
   const photo = $('img', card); const cover = card.galleryCover;
   const image = card.galleryImage || (cover ? { mime: cover.cover_mime, width: cover.cover_width, height: cover.cover_height, is_panorama: cover.cover_is_panorama,
@@ -1764,6 +2076,10 @@ function updateCardPreview(card, width = card.getBoundingClientRect().width) {
     const rung = [320, 480, 768, 1024].find(size => size >= pixels);
     try { const url = new URL(source, location.origin); if (/\/media\/[a-f0-9]{20}\/medium$/.test(url.pathname)) { url.searchParams.set('preview_width', String(rung)); source = url.href; } } catch {}
   }
+  if (card.classList.contains('animated-card')) {
+    photo.dataset.posterSrc = source;
+    if (card.classList.contains('is-anim-playing')) return;
+  }
   if (photo.getAttribute('src') !== source) photo.src = source;
 }
 function mountPreviewRecovery(photo, container) {
@@ -1779,7 +2095,25 @@ function mountPreviewRecovery(photo, container) {
   const originalLink = container.querySelector('.image-card-link');
   if (originalLink) actions.append(routeLink(canonicalPath(new URL(originalLink.href).pathname, state.site).startsWith('/album/') ? '打开相册' : '打开图片', originalLink.getAttribute('href'), 'button secondary small'));
   message.append(svgIcon('image'), label, actions); container.append(message);
-  photo.addEventListener('load', () => { container.classList.add('image-ready'); container.classList.remove('image-failed'); container.removeAttribute('aria-busy'); message.hidden = true; retry.disabled = false; retry.textContent = retryLabel; if (returnFocus) { (originalLink || container.closest('.viewer-page')?.querySelector('.viewer-fit') || container.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true }); returnFocus = false; } });
+  photo.addEventListener('load', () => {
+    container.classList.add('image-ready');
+    container.classList.remove('image-failed');
+    container.removeAttribute('aria-busy');
+    if (container.dataset.lqip && !container.dataset.lqipState) {
+      setTimeout(() => {
+        if (container.isConnected && container.classList.contains('image-ready') && !container.classList.contains('image-failed')) {
+          container.dataset.lqipState = 'done';
+        }
+      }, 260);
+    }
+    message.hidden = true;
+    retry.disabled = false;
+    retry.textContent = retryLabel;
+    if (returnFocus) {
+      (originalLink || container.closest('.viewer-page')?.querySelector('.viewer-fit') || container.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true });
+      returnFocus = false;
+    }
+  });
   photo.addEventListener('error', () => { if (!photo.getAttribute('src')) return; container.classList.add('image-failed'); container.removeAttribute('aria-busy'); message.hidden = false; retry.disabled = false; retry.textContent = retryLabel; if (returnFocus) { retry.focus({ preventScroll: true }); returnFocus = false; } });
 }
 const copyFeedbackTimers = new WeakMap();
@@ -1894,20 +2228,95 @@ function mountCardCopy(card, image) {
   card.append(wrap);
 }
 
+function mountAnimatedPosterToggle(card, photo, image) {
+  if (!isAnimatedPosterCandidate(image)) return;
+  const animatedUrl = safeSameOriginMediaUrl(image.url);
+  const fallbackPoster = safeSameOriginMediaUrl(image.medium_url || image.thumb_url);
+  if (!animatedUrl || !fallbackPoster || animatedUrl === fallbackPoster) return;
+
+  card.classList.add('animated-card');
+  card.dataset.animated = '1';
+  const badgeText = image.mime === 'image/gif' ? 'GIF' : t('动图');
+  const badge = el('button', 'media-type-badge animated-badge', badgeText);
+  badge.type = 'button';
+  badge.setAttribute('aria-pressed', 'false');
+  let pinned = false;
+  const syncBadgeLabel = (playing) => {
+    const label = t(pinned ? '暂停动图预览' : '播放动图预览');
+    badge.setAttribute('aria-label', `${badgeText} · ${label}`);
+    badge.title = label;
+    badge.setAttribute('aria-pressed', String(pinned));
+    badge.classList.toggle('is-playing', playing);
+  };
+  syncBadgeLabel(false);
+
+  const playAnimated = () => {
+    if (card.classList.contains('sensitive-covered')) return;
+    if (!photo.dataset.posterSrc) {
+      photo.dataset.posterSrc = photo.getAttribute('src') || fallbackPoster;
+    }
+    card.classList.add('is-anim-playing');
+    syncBadgeLabel(true);
+    if (photo.getAttribute('src') !== animatedUrl) photo.src = animatedUrl;
+  };
+  const stopAnimated = () => {
+    pinned = false;
+    card.classList.remove('is-anim-playing');
+    syncBadgeLabel(false);
+    const poster = photo.dataset.posterSrc || fallbackPoster;
+    if (poster && photo.getAttribute('src') !== poster) photo.src = poster;
+  };
+
+  card.addEventListener('pointerenter', (event) => {
+    if (event.pointerType === 'touch' || prefersReducedMotion()) return;
+    playAnimated();
+  });
+  card.addEventListener('pointerleave', () => {
+    if (!pinned) stopAnimated();
+  });
+  const stopBubble = (event) => { event.stopPropagation(); };
+  badge.addEventListener('pointerdown', stopBubble);
+  badge.addEventListener('mousedown', stopBubble);
+  badge.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (pinned) {
+      stopAnimated();
+    } else {
+      pinned = true;
+      playAnimated();
+    }
+  });
+  card.append(badge);
+}
+
 function imageCard(image, index = 99, { selectable = true } = {}) {
   const card = el('article', 'image-card'); card.dataset.id = image.id; card.galleryImage = image;
+  applyPlaceholderBackground(card, image);
   const link = routeLink('', imageViewerPath(image), 'image-card-link'); const photo = el('img');
   photo.alt = image.title || image.filename; photo.loading = index < Math.max(columnCount(), 6) ? 'eager' : 'lazy'; photo.decoding = 'async'; photo.width = image.width; photo.height = image.height;
   if (index < 2) photo.fetchPriority = 'high';
   const overlay = el('div', 'image-overlay'); overlay.append(el('strong', 'image-card-title', image.title || image.filename));
   const meta = el('span', 'image-card-meta', `${image.width} × ${image.height} · ${bytes(image.size)}`); const privacy = effectivePrivacy(image);
   if (privacy !== 'public') meta.append(document.createTextNode(' · ' + privacyName[privacy])); if (image.moderation_status && image.moderation_status !== 'approved') meta.append(document.createTextNode(image.moderation_status === 'pending' ? ' · 待审核' : ' · 未通过审核')); overlay.append(meta); link.append(photo, overlay); if (isVideoMedia(image)) { card.classList.add('video-card'); const badge = el('span', 'media-type-badge', '视频'); badge.prepend(svgIcon('play')); link.append(badge); } card.append(link);
+  mountAnimatedPosterToggle(card, photo, image);
   if (image.owned && selectable) {
     const label = el('label', 'card-select'); const input = el('input'); input.type = 'checkbox'; input.value = image.id; input.dataset.imageId = image.id;
     input.checked = state.selected.has(image.id); input.setAttribute('aria-label', `选择 ${image.title || image.filename}`);
     input.addEventListener('change', () => { if (input.checked) { state.selectionMode = true; state.selected.add(image.id); } else { state.selected.delete(image.id); } renderBulkToolbar(); }); label.append(input); card.append(label);
   }
   mountCardCopy(card, image);
+  if (image.owned) {
+    const rating = Math.max(0, Math.min(5, Math.trunc(Number(image.rating || 0))));
+    const flag = ['pick', 'reject'].includes(image.cull_flag) ? image.cull_flag : 'none';
+    if (rating > 0 || flag !== 'none') {
+      const cullBadges = el('div', 'card-cull-badges');
+      if (flag === 'pick') cullBadges.append(el('span', 'card-cull-badge is-pick', t('精选')));
+      else if (flag === 'reject') cullBadges.append(el('span', 'card-cull-badge is-reject', t('淘汰')));
+      if (rating > 0) cullBadges.append(el('span', 'card-cull-badge is-rating tabular-nums', `${rating}★`));
+      card.append(cullBadges);
+    }
+  }
   mountPreviewRecovery(photo, card); coverSensitive(card, image, 'sensitive-reveal-card');
   card.classList.toggle('selected', state.selected.has(image.id)); return card;
 }
@@ -2066,6 +2475,7 @@ async function renderGallery(version, { mine = false, album = null, search = fal
       coverImg.src = album.cover_url;
       coverImg.alt = album.title || '相册封面';
       coverImg.decoding = 'async';
+      coverImg.style.objectPosition = focalPosition(album);
       if (album.cover_width && album.cover_height) { coverImg.width = album.cover_width; coverImg.height = album.cover_height; }
       if (album.cover_sensitive_blurred) coverImg.classList.add('sensitive-thumbnail');
       coverFrame.append(coverImg);
@@ -2089,7 +2499,30 @@ async function renderGallery(version, { mine = false, album = null, search = fal
     listing.tools.append(rssLink);
   }
   view.append(listing.bar);
-  const content = el('div', 'content-width listing-content'); const grid = el('div', 'image-grid'); grid.id = 'listing-grid'; grid.dataset.view = state.listingView;
+  const isOwnerProfile = Boolean(profile && state.user && (profile.owned || profile.id === state.user.id || profile.username === state.user.username));
+  const canCullFilter = Boolean(mine || album?.owned || isOwnerProfile);
+  let cullBar = null;
+  if (canCullFilter) {
+    cullBar = el('div', 'content-width pg-cull-filter-bar');
+    cullBar.id = 'cull-filter-bar';
+    cullBar.setAttribute('role', 'group');
+    cullBar.setAttribute('aria-label', t('快速选片筛选'));
+    const filterItems = [
+      ['all', t('全部'), { cull_flag: null, rating_min: null, page: 1 }, !state.cullFlag && !state.ratingMin],
+      ['pick', t('精选 Pick'), { cull_flag: 'pick', rating_min: null, page: 1 }, state.cullFlag === 'pick' && !state.ratingMin],
+      ['rating3', t('3★+'), { cull_flag: null, rating_min: '3', page: 1 }, state.ratingMin === '3' && !state.cullFlag],
+      ['reject', t('已淘汰 Reject'), { cull_flag: 'reject', rating_min: null, page: 1 }, state.cullFlag === 'reject' && !state.ratingMin],
+    ];
+    for (const [key, label, changes, active] of filterItems) {
+      const btn = makeButton(label, `ghost small pg-cull-chip${active ? ' is-active active' : ''}`, () => navigate(listingURL(changes)));
+      btn.dataset.cullFilter = key;
+      btn.setAttribute('aria-pressed', String(active));
+      cullBar.append(btn);
+    }
+    view.append(cullBar);
+  }
+  const content = el('div', 'content-width listing-content'); const grid = el('div', 'image-grid'); grid.id = 'listing-grid';
+  grid.dataset.view = profile ? profileLayoutToView(profile.portfolio_layout) : state.listingView;
   const bulk = el('div', 'bulk-toolbar'); bulk.id = 'bulk-toolbar'; bulk.hidden = true;
   const reorderBar = el('div', 'album-reorder-bar'); reorderBar.id = 'album-reorder-bar'; reorderBar.hidden = true;
   content.append(bulk, reorderBar, grid); view.append(content);
@@ -2098,6 +2531,10 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   else if (profile) params.set('user', profile.username);
   else if (mine) params.set('scope', 'mine');
   if (album) params.set('album', album.id);
+  if (canCullFilter) {
+    if (state.ratingMin) params.set('rating_min', state.ratingMin);
+    if (state.cullFlag) params.set('cull_flag', state.cullFlag);
+  }
   if (state.query) params.set('q', state.query);
   if (taxonomy) params.set(taxonomy.kind, taxonomy.id);
   gallerySkeleton(grid);
@@ -2107,7 +2544,31 @@ async function renderGallery(version, { mine = false, album = null, search = fal
   setGalleryContext(params, result); grid.replaceChildren(); grid.removeAttribute('aria-busy');
   listing.title.textContent = album && !album.owned ? `共 ${result.total} 张图片` : `${title} (${result.total})`;
   listing.title.title = `${title} (${result.total})`;
-  if (!result.items.length) { $('#album-zip-export')?.remove(); $('#album-slideshow-btn')?.remove(); const empty = emptyState(isFavorites ? t('还没有收藏的图片') : state.query ? '没有找到匹配的图片' : '这里还没有图片', isFavorites ? t('在灯箱或图片卡片上点击星标即可加入收藏。') : state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && !isFavorites && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
+  const hasCullFilter = canCullFilter && Boolean(state.ratingMin || state.cullFlag);
+  if (canCullFilter && ((state.cullFlag === 'reject' && result.items.length > 0) || result.items.some((item) => item.cull_flag === 'reject'))) {
+    const trashRejectedBtn = makeButton(t('将已淘汰移入回收站'), 'danger small pg-cull-trash-btn', async () => {
+      trashRejectedBtn.disabled = true;
+      try {
+        const qParams = new URLSearchParams({ page: '1', cull_flag: 'reject' });
+        if (album) qParams.set('album', album.id);
+        else qParams.set('scope', 'mine');
+        const rejectedRes = await api(`/api/images?${qParams}`);
+        const rejIds = (rejectedRes.items || []).filter((it) => it.owned && it.cull_flag === 'reject').map((it) => it.id).slice(0, 100);
+        if (!rejIds.length) {
+          notify(t('当前没有已淘汰的图片'));
+          return;
+        }
+        openBulkDialog('delete', { ids: rejIds });
+      } catch (error) {
+        notify(error?.message || t('无法读取已淘汰图片'), 'error');
+      } finally {
+        if (trashRejectedBtn.isConnected) trashRejectedBtn.disabled = false;
+      }
+    });
+    trashRejectedBtn.id = 'cull-trash-rejected-btn';
+    cullBar?.append(trashRejectedBtn);
+  }
+  if (!result.items.length) { $('#album-zip-export')?.remove(); $('#album-slideshow-btn')?.remove(); const empty = emptyState(isFavorites ? t('还没有收藏的图片') : hasCullFilter ? t('没有符合当前选片条件的图片') : state.query ? '没有找到匹配的图片' : '这里还没有图片', isFavorites ? t('在灯箱或图片卡片上点击星标即可加入收藏。') : hasCullFilter ? t('可以清除筛选条件，继续浏览全部图片。') : state.query ? '可以清空关键词，继续浏览当前图库。' : '新的照片会显示在这里。'); if (hasCullFilter) empty.append(makeButton(t('清除选片筛选'), 'primary', () => navigate(listingURL({ cull_flag: null, rating_min: null, page: 1 })))); else if (state.query) empty.append(makeButton('清空关键词', 'primary', () => navigate(listingURL({ q: null, page: 1 })))); else if (canUpload() && !isFavorites && (!album || album.owned) && (!profile || profile.owned)) { empty.append(makeButton('上传图片', 'primary', () => openUpload())); bindFileDrop(empty); } else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
   fillGrid(grid, result.items);
   if (isFavorites && result.items.length > 0) {
     const favSlideBtn = makeButton(t('幻灯片放映'), 'ghost small', async () => {
@@ -2384,14 +2845,34 @@ async function openBulkEditDialog(options = {}) {
     choices.push(['add_tags', t('追加标签')], ['remove_tags', t('移除标签')], ['replace_tags', t('替换标签')]);
   }
   if (state.features.categories) choices.push(['category', t('设置分类')]);
-  choices.push(['visibility', t('调整可见范围')], ['sensitive', t('敏感内容标记')], ['strip_exif', t('批量清除 EXIF / GPS')]);
+  choices.push(
+    ['rename', t('批量模板重命名')],
+    ['rating', t('批量评分')],
+    ['cull_flag', t('批量选片标记')],
+    ['license', t('设置版权许可')],
+    ['visibility', t('调整可见范围')],
+    ['sensitive', t('敏感内容标记')],
+    ['strip_exif', t('批量清除 EXIF / GPS')]
+  );
   if (state.features.ai_tagging) choices.push(['ai_analyze', t('批量入队 AI 分析')]);
 
+  const licenseOptionsHtml = LICENSE_OPTIONS.map(([val, label]) => `<option value="${val}">${t(label)}</option>`).join('');
   const optionsHtml = choices.map(([val, label]) => `<option value="${val}">${label}</option>`).join('');
   dialogFrame(dialog, `${t('批量编辑')} · ${ids.length} ${t('张')}`, `
     <form id="bulk-edit-form">
       <div class="field"><label for="bulk-edit-action">${t('操作类型')}</label><select id="bulk-edit-action">${optionsHtml}</select></div>
       <div class="field" id="bulk-edit-tags-wrap"><label for="bulk-edit-tags">${t('标签（逗号分隔）')}</label><input id="bulk-edit-tags" type="text" maxlength="1100" placeholder="${t('旅行, 风景')}" autocomplete="off"><small class="muted">${t('每张图片最多 20 个标签；替换标签留空可清空标签。')}</small></div>
+      <div class="field" id="bulk-edit-rename-wrap" hidden>
+        <label for="bulk-edit-rename-pattern">${t('重命名模板')}</label>
+        <input id="bulk-edit-rename-pattern" type="text" maxlength="120" value="{date}-{n:03}" placeholder="{date}-{n:03} {camera}" autocomplete="off">
+        <small class="muted">${t('支持占位符：{n}、{n:02}、{n:03}、{n:04}、{date}、{title}、{camera}。')}</small>
+        <label for="bulk-edit-rename-start">${t('起始序号')}</label>
+        <input id="bulk-edit-rename-start" type="number" min="0" max="99999" value="1">
+        <div class="bulk-rename-preview" id="bulk-edit-rename-preview" aria-live="polite"></div>
+      </div>
+      <div class="field" id="bulk-edit-rating-wrap" hidden><label for="bulk-edit-rating">${t('目标评分')}</label><select id="bulk-edit-rating"><option value="0">${t('清除评分 (0★)')}</option><option value="1">1★</option><option value="2">2★</option><option value="3">3★</option><option value="4">4★</option><option value="5">5★</option></select></div>
+      <div class="field" id="bulk-edit-cull-flag-wrap" hidden><label for="bulk-edit-cull-flag">${t('目标选片标记')}</label><select id="bulk-edit-cull-flag"><option value="pick">${t('精选 Pick')}</option><option value="reject">${t('淘汰 Reject')}</option><option value="none">${t('清除标记')}</option></select></div>
+      <div class="field" id="bulk-edit-license-wrap" hidden><label for="bulk-edit-license">${t('版权许可')}</label><select id="bulk-edit-license">${licenseOptionsHtml}</select></div>
       <div class="field" id="bulk-edit-category-wrap" hidden><label for="bulk-edit-category">${t('目标分类')}</label><select id="bulk-edit-category"><option value="">${t('未分类（清空）')}</option></select></div>
       <div class="field" id="bulk-edit-visibility-wrap" hidden><label for="bulk-edit-visibility">${t('可见范围')}</label><select id="bulk-edit-visibility"><option value="public">${t('公开')}</option><option value="unlisted">${t('仅链接可见')}</option><option value="private">${t('私密')}</option></select></div>
       <div class="field" id="bulk-edit-sensitive-wrap" hidden><label for="bulk-edit-sensitive">${t('敏感内容标记')}</label><select id="bulk-edit-sensitive"><option value="true">${t('标记为敏感内容')}</option><option value="false">${t('取消敏感标记')}</option></select></div>
@@ -2404,21 +2885,52 @@ async function openBulkEditDialog(options = {}) {
   const form = $('#bulk-edit-form', dialog);
   const actionSelect = $('#bulk-edit-action', form);
   const tagsWrap = $('#bulk-edit-tags-wrap', form);
+  const renameWrap = $('#bulk-edit-rename-wrap', form);
+  const renamePatternInput = $('#bulk-edit-rename-pattern', form);
+  const renameStartInput = $('#bulk-edit-rename-start', form);
+  const renamePreview = $('#bulk-edit-rename-preview', form);
+  const ratingWrap = $('#bulk-edit-rating-wrap', form);
+  const cullFlagWrap = $('#bulk-edit-cull-flag-wrap', form);
+  const licenseWrap = $('#bulk-edit-license-wrap', form);
   const catWrap = $('#bulk-edit-category-wrap', form);
   const visWrap = $('#bulk-edit-visibility-wrap', form);
   const sensWrap = $('#bulk-edit-sensitive-wrap', form);
   const stripHint = $('#bulk-edit-strip-exif-hint', form);
   const aiHint = $('#bulk-edit-ai-hint', form);
   const actor = state.user.id;
+  const itemById = new Map((state.galleryItems || []).map((item) => [item.id, item]));
+  const selectedPreviewItems = ids.slice(0, 3).map((id) => itemById.get(id)).filter(Boolean);
+
+  const syncRenamePreview = () => {
+    if (!renamePreview) return;
+    const pat = String(renamePatternInput?.value || '').trim();
+    const startRaw = Number.parseInt(String(renameStartInput?.value ?? '1'), 10);
+    const start = Number.isFinite(startRaw) ? Math.max(0, Math.min(99999, startRaw)) : 1;
+    renamePreview.replaceChildren();
+    if (!pat || !selectedPreviewItems.length) return;
+    const heading = el('span', 'muted bulk-rename-preview-label', t('前 3 条预览：'));
+    const list = el('ul', 'bulk-rename-preview-list');
+    selectedPreviewItems.forEach((item, idx) => {
+      list.append(el('li', 'tabular-nums', renderRenamePreviewTitle(pat, start + idx, item)));
+    });
+    renamePreview.append(heading, list);
+  };
+  renamePatternInput?.addEventListener('input', syncRenamePreview);
+  renameStartInput?.addEventListener('input', syncRenamePreview);
 
   const syncFields = () => {
     const act = actionSelect.value;
     tagsWrap.hidden = !['add_tags', 'remove_tags', 'replace_tags'].includes(act);
+    renameWrap.hidden = act !== 'rename';
+    ratingWrap.hidden = act !== 'rating';
+    cullFlagWrap.hidden = act !== 'cull_flag';
+    licenseWrap.hidden = act !== 'license';
     catWrap.hidden = act !== 'category';
     visWrap.hidden = act !== 'visibility';
     sensWrap.hidden = act !== 'sensitive';
     stripHint.hidden = act !== 'strip_exif';
     aiHint.hidden = act !== 'ai_analyze';
+    if (act === 'rename') syncRenamePreview();
   };
   actionSelect.addEventListener('change', syncFields);
   syncFields();
@@ -2446,6 +2958,25 @@ async function openBulkEditDialog(options = {}) {
         return;
       }
       payload.tags = raw;
+    } else if (action === 'rename') {
+      const pattern = String(renamePatternInput?.value || '').trim();
+      if (!pattern) {
+        errorArea(form, new Error(t('请填写重命名模板')));
+        return;
+      }
+      const startIndex = Number.parseInt(String(renameStartInput?.value ?? '1'), 10);
+      if (!Number.isFinite(startIndex) || startIndex < 0 || startIndex > 99999) {
+        errorArea(form, new Error(t('起始序号需为 0–99999 的整数')));
+        return;
+      }
+      payload.pattern = pattern;
+      payload.start_index = startIndex;
+    } else if (action === 'rating') {
+      payload.rating = Number.parseInt($('#bulk-edit-rating', form).value, 10) || 0;
+    } else if (action === 'cull_flag') {
+      payload.cull_flag = $('#bulk-edit-cull-flag', form).value;
+    } else if (action === 'license') {
+      payload.license = $('#bulk-edit-license', form).value;
     } else if (action === 'category') {
       payload.category_id = $('#bulk-edit-category', form).value || null;
     } else if (action === 'visibility') {
@@ -2464,6 +2995,8 @@ async function openBulkEditDialog(options = {}) {
         notify(`${t('已入队')} ${Number(res.queued || 0)} ${t('张待分析图片')}${res.skipped ? `（${t('跳过')} ${res.skipped}）` : ''}`);
       } else if (action === 'strip_exif') {
         notify(`${t('已清除')} ${Number(res.stripped || 0)} ${t('张图片的隐私元数据')}${res.skipped ? `（${t('跳过')} ${res.skipped}）` : ''}`);
+      } else if (action === 'rename') {
+        notify(`${t('已重命名')} ${Number(res.updated_count || res.count || 0)} ${t('张图片')}`);
       } else {
         notify(`${res.count} ${t('张图片已更新')}`);
       }
@@ -2520,6 +3053,10 @@ function openShortcutsDialog() {
         [['i'], t('展开或收起右侧信息栏')],
         [['c'], t('一键复制当前默认格式')],
         [['s'], t('收藏或取消收藏')],
+        [['1–5'], t('个人评分 1–5 星（再按清零）')],
+        [['y'], t('标记精选 (Pick)')],
+        [['x'], t('标记淘汰 (Reject)')],
+        [['u'], t('清除选片标记')],
         [['p'], t('启动幻灯片放映')],
         [['d'], t('下载原图 / 原视频')],
       ],
@@ -2613,7 +3150,7 @@ async function renderAlbumsPage(version, mine, profile = null) {
   if (!result.items.length) { const empty = emptyState('这里还没有相册', '用相册整理照片，方便按主题浏览与分享。', 'folder'); if (state.user && (!profile || profile.owned)) empty.append(makeButton('创建相册', 'primary', () => openAlbumForm())); else empty.append(routeLink('浏览最新图片', '/explore/recent', 'button secondary')); content.replaceChildren(empty); return; }
   fillGrid(grid, result.items, (album, index) => {
     const card = el('article', 'image-card album-card'); card.galleryCover = album; const link = routeLink('', '/album/' + album.id, 'image-card-link album-card-cover');
-    if (album.cover_url) { const image = el('img'); image.alt = album.title; if (album.cover_sensitive_blurred) image.classList.add('sensitive-thumbnail'); image.width = 640; image.height = 480; image.loading = index < columnCount() ? 'eager' : 'lazy'; image.decoding = 'async'; link.append(image); } else { const empty = el('div', 'album-cover-empty'); empty.append(svgIcon('folder')); link.append(empty); }
+    if (album.cover_url) { const image = el('img'); image.alt = album.title; image.style.objectPosition = focalPosition(album); if (album.cover_sensitive_blurred) image.classList.add('sensitive-thumbnail'); image.width = 640; image.height = 480; image.loading = index < columnCount() ? 'eager' : 'lazy'; image.decoding = 'async'; link.append(image); } else { const empty = el('div', 'album-cover-empty'); empty.append(svgIcon('folder')); link.append(empty); }
     const count = el('span', 'album-cover-count'); count.append(svgIcon('image'), document.createTextNode(String(album.image_count))); link.append(count);
     const details = el('div', 'album-card-details'); const title = routeLink(album.title, '/album/' + album.id, 'album-card-title'); title.title = album.title;
     details.append(title, el('span', 'image-card-meta', `${album.image_count} 张图片 · ${albumPrivacyLabel(album)}`)); const frame = el('div', 'album-cover-frame'); frame.append(link); card.append(frame, details); const photo = $('img', link); if (photo) mountPreviewRecovery(photo, frame); return card;
@@ -2851,6 +3388,7 @@ function managementFrame(mode) {
       { id: 'diagnostics', label: '系统诊断', path: '/manage/diagnostics', icon: 'activity' },
       { id: 'branding', label: '品牌与水印', path: '/manage/branding', icon: 'brand' },
     ];
+    if (state.features.invite_codes) siteItems.splice(1, 0, { id: 'invites', label: '邀请码', path: '/manage/invites', icon: 'tag' });
     if (state.features.webhooks) siteItems.push({ id: 'webhooks', label: 'Webhook 通知', path: '/manage/webhooks', icon: 'activity' });
     if (state.features.ai_tagging) siteItems.push({ id: 'ai', label: 'AI 识图与 OCR', path: '/manage/ai', icon: 'sparkles' });
     if (state.features.custom_pages) siteItems.push({ id: 'pages', label: '页面', path: '/manage/pages', icon: 'file', activeWhen: ['pages-editor'] });
@@ -2882,6 +3420,7 @@ async function renderSharedAdministration(path, version) {
   if (mode === 'storage') { siteTitle(t('存储治理')); const { renderAdminStorage } = await import('./ui/storage-ui.js'); if (version === state.routeVersion) await renderAdminStorage(uiContext(), content, version); return; }
   if (mode === 'audit') { siteTitle(t('审计日志')); const { renderAuditAdmin } = await import('./ui/audit-ui.js'); if (version === state.routeVersion) await renderAuditAdmin(uiContext(), content, version); return; }
   if (mode === 'diagnostics') { siteTitle(t('系统诊断')); const { renderDiagnosticsAdmin } = await import('./ui/diagnostics-ui.js'); if (version === state.routeVersion) await renderDiagnosticsAdmin(uiContext(), content, version); return; }
+  if (mode === 'invites') { siteTitle(t('邀请码管理')); const { renderInvitesAdmin } = await import('./ui/invites-ui.js'); if (version === state.routeVersion) await renderInvitesAdmin(uiContext(), content, version); return; }
   if (mode === 'webhooks') { siteTitle(t('Webhook 通知')); const { renderWebhooksAdmin } = await import('./ui/webhooks-ui.js'); if (version === state.routeVersion) await renderWebhooksAdmin(uiContext(), content, version); return; }
   if (mode === 'ai') { siteTitle(t('AI 识图与 OCR')); const { renderAiAdmin } = await import('./ui/ai-ui.js'); if (version === state.routeVersion) await renderAiAdmin(uiContext(), content, version); return; }
   if (mode === 'abuse') { siteTitle(t('防滥用')); const { renderAbuseAdmin } = await import('./abuse-ui.js'); if (version === state.routeVersion) await renderAbuseAdmin(uiContext(), content, version); return; }
@@ -2951,8 +3490,16 @@ function redirectGitHub(value) {
 }
 function oauthErrorMessage() {
   const code = new URLSearchParams(location.search).get('oauth_error');
-  const messages = { cancelled: 'GitHub 授权已取消，可以重新尝试。', expired: 'GitHub 授权已过期，请重新登录。', email_conflict: '此邮箱已有本站账号，请先登录该账号，再从关联账户绑定 GitHub。', provider_error: '暂时无法完成 GitHub 授权，请稍后再试。', identity_conflict: '该 GitHub 账户已关联其他本站账号。' };
-  return code ? messages[code] || 'GitHub 授权未完成，请重新尝试。' : '';
+  const messages = {
+    cancelled: '第三方授权已取消，可以重新尝试。',
+    expired: '第三方授权已过期，请重新登录。',
+    email_conflict: '此邮箱已有本站账号，请先登录该账号，再从关联账户绑定第三方登录。',
+    provider_error: '暂时无法完成第三方授权，请稍后再试。',
+    identity_conflict: '该第三方账户已关联其他本站账号。',
+    registration_closed: '站点当前已暂停新用户注册；已关联的既有账号仍可正常登录。',
+    invite_required: '本站当前仅限邀请码注册，无法通过第三方登录自动创建新账号。',
+  };
+  return code ? messages[code] || '第三方授权未完成，请重新尝试。' : '';
 }
 function safeProfileMedia(value) {
   if (typeof value !== 'string') return null;
@@ -3071,12 +3618,14 @@ function uploadMediaValues(form) {
 function mountEditMediaControls(form, image) {
   const box = el('fieldset', 'media-options-fields'); box.append(el('legend', '', '内容展示与到期'));
   selectField(box, 'image-edit-expires', '调整到期时间', [['keep', image.expires_at ? '保持当前：' + new Date(image.expires_at).toLocaleString('zh-CN') : '保持当前设置'], ...expiryChoices], 'keep');
+  selectField(box, 'image-edit-license', t('版权许可'), LICENSE_OPTIONS.map(([val, label]) => [val, t(label)]), image.license || '');
   checkField(box, 'image-edit-sensitive', '显示敏感内容提示', image.sensitive); checkField(box, 'image-edit-panorama', '360全景图片', image.is_panorama);
   $('#image-edit-metadata', form).before(box);
 }
 function editMediaValues(form) {
   const fields = { sensitive: Boolean($('#image-edit-sensitive', form)?.checked), is_panorama: Boolean($('#image-edit-panorama', form)?.checked) };
   const expiry = $('#image-edit-expires', form)?.value; if (expiry && expiry !== 'keep') fields.expires_in = expiry;
+  const licenseEl = $('#image-edit-license', form); if (licenseEl) fields.license = licenseEl.value;
   return fields;
 }
 function coverSensitive(container, image, className = '') {
@@ -3085,8 +3634,30 @@ function coverSensitive(container, image, className = '') {
   const button = makeButton('显示敏感内容', 'sensitive-reveal ' + className, event => { event?.preventDefault(); event?.stopPropagation(); container.classList.remove('sensitive-covered'); button.remove(); });
   button.setAttribute('aria-label', '显示这张敏感图片'); container.append(button);
 }
-function appendMediaInformation(about, image) {
+function quoteSearchTerm(value) {
+  return '"' + String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').trim() + '"';
+}
+function buildExifSearchQuery(key, value) {
+  const cleaned = String(value || '').trim();
+  if (!cleaned) return null;
+  if (key === 'model') return `camera:${quoteSearchTerm(cleaned)}`;
+  if (key === 'lens_model') return `lens:${quoteSearchTerm(cleaned)}`;
+  if (key === 'focal_length') {
+    const match = cleaned.match(/^(\d+(?:\.\d+)?)\s*mm$/i);
+    if (!match) return null;
+    return `lens:${quoteSearchTerm(match[1] + 'mm')}`;
+  }
+  return null;
+}
+function appendMediaInformation(about, image, options = {}) {
   if (image.sensitive) about.append(el('p', 'notice', '此图片带有敏感内容标记。'));
+  const licText = licenseLabel(image.license);
+  if (licText) {
+    const licNote = el('p', 'viewer-license-note');
+    licNote.id = 'viewer-license-badge';
+    licNote.append(el('span', 'badge', `${t('版权许可')} · ${licText}`));
+    about.append(licNote);
+  }
   if (image.expires_at) about.append(el('p', 'muted', '到期时间：' + new Date(image.expires_at).toLocaleString('zh-CN')));
   if (image.is_panorama) about.append(el('p', 'muted', '360全景图片 · 可拖动查看，方向键转动，滚轮缩放。'));
   if (image.has_location === true) {
@@ -3097,7 +3668,36 @@ function appendMediaInformation(about, image) {
   }
   const labels = { make: '相机厂商', model: '相机型号', software: '处理软件', captured_at: '拍摄时间', exposure_time: '曝光时间', f_number: '光圈', iso: 'ISO', focal_length: '焦距', lens_model: '镜头', exposure_bias: '曝光补偿', flash: '闪光灯', white_balance: '白平衡', focal_length_35mm: '等效35mm焦距' };
   const entries = Object.entries(image.exif || {}).filter(([key, value]) => labels[key] && typeof value === 'string' && value.length < 2000);
-  if (entries.length) { const section = el('section', 'exif-information'); section.append(el('h3', '', '拍摄信息')); const list = el('dl', 'viewer-info'); for (const [key, value] of entries) list.append(el('dt', '', labels[key]), el('dd', '', value)); section.append(list); about.append(section); }
+  if (entries.length) {
+    const section = el('section', 'exif-information');
+    section.append(el('h3', '', '拍摄信息'));
+    const list = el('dl', 'viewer-info');
+    const canSearch = state.features?.search !== false;
+    const onGearSearch = typeof options.onGearSearch === 'function'
+      ? options.onGearSearch
+      : (query) => navigate('/search/images?q=' + encodeURIComponent(query));
+    for (const [key, value] of entries) {
+      list.append(el('dt', '', labels[key]));
+      const dd = el('dd', '');
+      const filterQuery = canSearch ? buildExifSearchQuery(key, value) : null;
+      if (filterQuery) {
+        const filterBtn = el('button', 'exif-filter-link', value);
+        filterBtn.type = 'button';
+        filterBtn.dataset.exifFilter = key === 'model' ? 'camera' : 'lens';
+        filterBtn.dataset.searchQuery = filterQuery;
+        const prefixLabel = key === 'model' ? t('按相机型号搜索') : (key === 'lens_model' ? t('按镜头型号搜索') : t('按焦距搜索镜头'));
+        filterBtn.setAttribute('aria-label', `${prefixLabel}：${value}`);
+        filterBtn.title = `${prefixLabel} (${filterQuery})`;
+        filterBtn.addEventListener('click', () => onGearSearch(filterQuery));
+        dd.append(filterBtn);
+      } else {
+        dd.textContent = value;
+      }
+      list.append(dd);
+    }
+    section.append(list);
+    about.append(section);
+  }
 }
 function displayColumnsKey() { return innerWidth < 768 ? 'mobile' : 'desktop'; }
 function syncColumnControl(columns = $('#gallery-columns')) {

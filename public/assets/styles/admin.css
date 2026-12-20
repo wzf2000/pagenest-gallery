@@ -1336,6 +1336,16 @@ canvas.brand-watermark-preview {
   font-size: 11px;
   overflow-wrap: anywhere;
 }
+.pg-audit-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+.pg-diag-action-cell,
+.pg-webhook-action-cell {
+  white-space: nowrap;
+}
 
 .pg-confirm-dialog { max-width: min(460px, calc(100vw - 24px)); }
 .pg-confirm-warning {
@@ -1353,6 +1363,8 @@ canvas.brand-watermark-preview {
   .pg-trash-card-actions .button { flex: 1 1 auto; min-height: 40px; }
   .pg-dedupe-item { flex-direction: column; align-items: stretch; }
   .pg-audit-detail-pills { max-width: none; }
+  .pg-audit-export-actions { margin-left: 0; width: 100%; }
+  .pg-audit-export-actions .button { flex: 1 1 auto; justify-content: center; }
 }
 
 /* Wave C: Near-Duplicates Visual Similarity Cards */
@@ -1924,6 +1936,11 @@ canvas.brand-watermark-preview {
   flex-direction: column;
   gap: 16px;
   min-width: 0;
+  max-width: 100%;
+}
+.pg-diag-page > .pg-settings-card {
+  min-width: 0;
+  max-width: 100%;
 }
 .pg-diag-header-row {
   display: flex;
@@ -1931,14 +1948,19 @@ canvas.brand-watermark-preview {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px 16px;
+  min-width: 0;
 }
 .pg-diag-header-row > .pg-settings-card-head {
-  flex: 1 1 280px;
+  flex: 1 1 240px;
   min-width: 0;
   margin-bottom: 0;
 }
 .pg-diag-actions {
-  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 .pg-diag-check-result {
   margin-top: 14px;
@@ -2307,4 +2329,217 @@ canvas.brand-watermark-preview {
   .pg-sessions-card-head > .button {
     width: 100%;
   }
+}
+
+/* Wave L: Creator Portfolio Social Links, Featured Albums & Profile Editor */
+.profile-social-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 8px 4px;
+}
+.profile-social-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid var(--pg-line-strong);
+  border-radius: 999px;
+  background: var(--pg-surface);
+  color: var(--pg-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: border-color var(--pg-duration) var(--pg-ease), color var(--pg-duration) var(--pg-ease), background-color var(--pg-duration) var(--pg-ease);
+}
+.profile-social-pill:hover {
+  border-color: var(--pg-accent);
+  color: var(--pg-accent);
+  background: var(--pg-accent-tint);
+  text-decoration: none;
+}
+
+.profile-featured-section {
+  margin-block: 6px 18px;
+}
+.profile-featured-heading {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 10px;
+  color: var(--pg-ink);
+}
+.profile-featured-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 14px;
+}
+.profile-featured-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-surface);
+  overflow: hidden;
+  text-decoration: none;
+  color: inherit;
+  transition: border-color var(--pg-duration) var(--pg-ease), transform var(--pg-duration) var(--pg-ease);
+}
+.profile-featured-card:hover {
+  border-color: var(--pg-accent);
+  transform: translateY(-1px);
+  text-decoration: none;
+}
+.profile-featured-media {
+  aspect-ratio: 16 / 10;
+  background: var(--pg-surface-soft);
+  overflow: hidden;
+}
+.profile-featured-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.profile-featured-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+}
+.profile-featured-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--pg-ink);
+  overflow-wrap: anywhere;
+}
+
+.profile-social-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.profile-social-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 160px) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+@media (max-width: 639px) {
+  .profile-social-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .profile-social-row .profile-social-url {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Wave M: Invite Codes Governance & Passkeys / WebAuthn */
+.pg-invites-admin,
+.pg-passkeys-card {
+  display: grid;
+  gap: 16px;
+}
+.pg-invites-head,
+.pg-invites-list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pg-invites-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.pg-invite-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.pg-invite-created {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in oklab, var(--pg-accent) 40%, var(--pg-line));
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-accent-tint);
+}
+.pg-invite-created-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pg-invite-code-plain {
+  padding: 6px 10px;
+  border: 1px solid var(--pg-line-strong);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface);
+  font-family: var(--pg-font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  user-select: all;
+}
+.pg-passkey-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.pg-passkey-name-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.pg-passkeys-items {
+  display: grid;
+  gap: 10px;
+}
+.pg-passkey-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-bg);
+}
+.pg-passkey-info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.pg-passkey-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pg-passkey-meta {
+  font-size: 12px;
+}
+.pg-passkey-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pg-passkey-rename-input {
+  width: 180px;
+  max-width: 100%;
+}
+.pg-share-caps-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--pg-line);
 }

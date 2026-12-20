@@ -32,12 +32,12 @@ final class SearchQuery
             if (str_contains($token, ':')) {
                 [$field, $value] = explode(':', $token, 2);
                 $field = strtolower($field);
-                if (!in_array($field, ['title', 'description', 'user', 'tag', 'category', 'after', 'before', 'min_size', 'max_size', 'min_width', 'max_width', 'min_height', 'max_height', 'visibility', 'camera', 'mime', 'panorama', 'album', 'color', 'favorite'], true)) {
+                if (!in_array($field, ['title', 'description', 'user', 'tag', 'category', 'after', 'before', 'min_size', 'max_size', 'min_width', 'max_width', 'min_height', 'max_height', 'visibility', 'camera', 'lens', 'mime', 'panorama', 'album', 'color', 'favorite', 'rating', 'flag'], true)) {
                     throw new HttpError(422, '不支持搜索操作符：' . mb_substr($field, 0, 40));
                 }
             }
             if ($value === '') throw new HttpError(422, '搜索操作符后需要填写内容');
-            if ((in_array($field, ['category', 'camera', 'mime', 'panorama', 'album', 'color', 'favorite'], true)
+            if ((in_array($field, ['category', 'camera', 'lens', 'mime', 'panorama', 'album', 'color', 'favorite', 'rating', 'flag'], true)
                 || preg_match('/^(?:min|max)_(?:size|width|height)$/D', $field)) && $this->type !== 'images') {
                 throw new HttpError(422, '分类、尺寸、大小、颜色及媒体条件仅适用于图片');
             }
@@ -47,6 +47,8 @@ final class SearchQuery
             elseif ($field === 'mime') $value = $this->mime($value);
             elseif ($field === 'panorama' || $field === 'favorite') $value = $this->boolean($value);
             elseif ($field === 'color') $value = VisualIndex::parseColorQuery($value);
+            elseif ($field === 'rating') $value = $this->ratingQuery($value);
+            elseif ($field === 'flag') $value = $this->flagQuery($value);
             $this->terms[] = [$field, $value];
         }
     }
@@ -86,6 +88,7 @@ final class SearchQuery
                 'min_height' => (int) ($row['height'] ?? 0) >= $value,
                 'max_height' => (int) ($row['height'] ?? 0) <= $value,
                 'camera' => $this->matchesCamera($row, $value),
+                'lens' => $this->matchesLens($row, $value),
                 'mime' => $this->matchesMime((string) ($row['mime'] ?? ''), $value),
                 'panorama' => (bool) ($row['is_panorama'] ?? false) === $value,
                 'color' => VisualIndex::colorMatchesSpec(
@@ -94,6 +97,8 @@ final class SearchQuery
                     (string) $value
                 ),
                 'favorite' => !empty($context['allow_favorite']) && (bool) ($row['is_favorite'] ?? false) === $value,
+                'rating' => !empty($context['allow_culling']) && $this->matchesRating((int) ($row['rating'] ?? 0), $value),
+                'flag' => !empty($context['allow_culling']) && (string) ($row['cull_flag'] ?? 'none') === $value,
                 'album' => ($row['album_id'] ?? null) === $value || $this->contains((string) ($context['album_title'] ?? ''), $value),
                 default => false,
             };
@@ -194,10 +199,56 @@ final class SearchQuery
             || $this->contains(trim($make . ' ' . $model), $needle);
     }
 
+    private function matchesLens(array $row, string $needle): bool
+    {
+        if (($row['exif_mode'] ?? 'preserve') !== 'preserve' || !is_string($row['exif_json'] ?? null)) return false;
+        try { $exif = json_decode($row['exif_json'], true, 8, JSON_THROW_ON_ERROR); }
+        catch (\JsonException) { return false; }
+        if (!is_array($exif)) return false;
+        $lens = is_string($exif['lens_model'] ?? null) ? $exif['lens_model'] : '';
+        return $lens !== '' && $this->contains($lens, $needle);
+    }
+
     private function matchesMime(string $mime, string $expected): bool
     {
         $mime = strtolower($mime);
         if ($expected === 'image' || $expected === 'video') return str_starts_with($mime, $expected . '/');
         return $mime === $expected;
+    }
+
+    /** @return array{op:string,value:int} */
+    private function ratingQuery(string $value): array
+    {
+        if (!preg_match('/^(>=|<=|>|<|=)?([0-5])$/D', trim($value), $match)) {
+            throw new HttpError(422, '评分条件需为 0–5 的整数，如 rating:4、rating:>=4 或 rating:<=2');
+        }
+        return [
+            'op' => $match[1] !== '' ? $match[1] : '=',
+            'value' => (int) $match[2],
+        ];
+    }
+
+    private function flagQuery(string $value): string
+    {
+        $normalized = strtolower(trim($value));
+        if ($normalized === 'unflagged') {
+            return 'none';
+        }
+        if (!in_array($normalized, MediaDetails::CULL_FLAGS, true)) {
+            throw new HttpError(422, '选片标记条件需为 pick、reject、none 或 unflagged');
+        }
+        return $normalized;
+    }
+
+    /** @param array{op:string,value:int} $spec */
+    private function matchesRating(int $actual, array $spec): bool
+    {
+        return match ($spec['op']) {
+            '>=' => $actual >= $spec['value'],
+            '<=' => $actual <= $spec['value'],
+            '>' => $actual > $spec['value'],
+            '<' => $actual < $spec['value'],
+            default => $actual === $spec['value'],
+        };
     }
 }

@@ -8,6 +8,8 @@ const EXPORT_FORMATS = [
   { id: 'bbcode', label: 'BBCode' },
   { id: 'json', label: 'JSON' },
   { id: 'csv', label: 'CSV' },
+  { id: 'metadata_csv', label: '元数据 CSV' },
+  { id: 'metadata_json', label: '元数据 JSON' },
 ];
 
 const VARIANT_OPTIONS = [
@@ -18,6 +20,7 @@ const VARIANT_OPTIONS = [
 ];
 
 const CSV_HEADER = 'id,title,url,viewer_url,width,height,size';
+const META_CSV_BASE_HEADER = ['id', 'title', 'filename', 'width', 'height', 'mime', 'size', 'captured_at', 'camera', 'lens', 'tags', 'license', 'url', 'url_viewer'];
 
 function normalizeUrl(raw, fallbackPath) {
   const origin = typeof location !== 'undefined' && location.origin ? location.origin : '';
@@ -61,8 +64,11 @@ function escapeMarkdownTitle(value) {
   return cleaned || 'image';
 }
 
-function csvCell(value) {
-  const str = String(value ?? '');
+function csvCell(value, { neutralizeFormula = false } = {}) {
+  let str = String(value ?? '');
+  if (neutralizeFormula && /^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
 }
 
@@ -82,7 +88,53 @@ function buildRows(items, variant) {
   });
 }
 
+function buildMetadataRows(items) {
+  const includeOwnerFields = items.some((item) => Boolean(item?.owned));
+  const rows = items.map((item) => {
+    const id = String(item?.id ?? '');
+    const exif = item?.exif && typeof item.exif === 'object' ? item.exif : {};
+    const camera = String(exif.model || '').trim();
+    const lens = String(exif.lens_model || '').trim();
+    const tags = Array.isArray(item?.tags)
+      ? item.tags.map((tag) => (typeof tag === 'string' ? tag : String(tag?.name || ''))).filter(Boolean).join(', ')
+      : '';
+    const base = {
+      id,
+      title: String(item?.title || item?.filename || id || ''),
+      filename: String(item?.filename || ''),
+      width: Number.isFinite(Number(item?.width)) ? Math.max(0, Math.trunc(Number(item.width))) : 0,
+      height: Number.isFinite(Number(item?.height)) ? Math.max(0, Math.trunc(Number(item.height))) : 0,
+      mime: String(item?.mime || ''),
+      size: Number.isFinite(Number(item?.size)) ? Math.max(0, Math.trunc(Number(item.size))) : 0,
+      captured_at: String(item?.captured_at || ''),
+      camera,
+      lens,
+      tags,
+      license: String(item?.license || ''),
+      url: resolveVariantUrl(item, 'original'),
+      url_viewer: resolveViewerUrl(item),
+    };
+    if (includeOwnerFields) {
+      base.rating = item?.owned ? Math.max(0, Math.min(5, Math.trunc(Number(item?.rating || 0)))) : '';
+      base.cull_flag = item?.owned ? String(item?.cull_flag || 'none') : '';
+    }
+    return base;
+  });
+  const headers = includeOwnerFields ? [...META_CSV_BASE_HEADER, 'rating', 'cull_flag'] : [...META_CSV_BASE_HEADER];
+  return { headers, rows };
+}
+
 export function formatBulkLinks(items, format = 'url', variant = 'original') {
+  if (format === 'metadata_json') {
+    return JSON.stringify(buildMetadataRows(items).rows, null, 2);
+  }
+  if (format === 'metadata_csv') {
+    const { headers, rows } = buildMetadataRows(items);
+    return [
+      headers.join(','),
+      ...rows.map((row) => headers.map((key) => csvCell(row[key], { neutralizeFormula: true })).join(',')),
+    ].join('\r\n');
+  }
   const rows = buildRows(items, variant);
   switch (format) {
     case 'markdown':
@@ -97,10 +149,10 @@ export function formatBulkLinks(items, format = 'url', variant = 'original') {
       return [
         CSV_HEADER,
         ...rows.map((row) => [
-          csvCell(row.id),
-          csvCell(row.title),
-          csvCell(row.url),
-          csvCell(row.viewer_url),
+          csvCell(row.id, { neutralizeFormula: true }),
+          csvCell(row.title, { neutralizeFormula: true }),
+          csvCell(row.url, { neutralizeFormula: true }),
+          csvCell(row.viewer_url, { neutralizeFormula: true }),
           csvCell(row.width),
           csvCell(row.height),
           csvCell(row.size),
@@ -113,6 +165,12 @@ export function formatBulkLinks(items, format = 'url', variant = 'original') {
 }
 
 function downloadMetaForFormat(format) {
+  if (format === 'metadata_json') {
+    return { filename: 'pagenest-metadata.json', mime: 'application/json;charset=utf-8' };
+  }
+  if (format === 'metadata_csv') {
+    return { filename: 'pagenest-metadata.csv', mime: 'text/csv;charset=utf-8' };
+  }
   if (format === 'json') {
     return { filename: 'pagenest-links.json', mime: 'application/json;charset=utf-8' };
   }
@@ -173,7 +231,7 @@ export function openBulkLinksDialog(ctx, { items = [] } = {}) {
 
   const formatButtons = new Map();
   for (const fmt of EXPORT_FORMATS) {
-    const btn = el('button', `button ghost small pg-bulk-links-format-btn${fmt.id === activeFormat ? ' active' : ''}`, fmt.label);
+    const btn = el('button', `button ghost small pg-bulk-links-format-btn${fmt.id === activeFormat ? ' active' : ''}`, t(fmt.label));
     btn.type = 'button';
     btn.dataset.exportFormat = fmt.id;
     btn.setAttribute('aria-pressed', String(fmt.id === activeFormat));
@@ -256,6 +314,9 @@ export function openBulkLinksDialog(ctx, { items = [] } = {}) {
       btn.classList.toggle('active', selected);
       btn.setAttribute('aria-pressed', String(selected));
     }
+    const isMeta = activeFormat === 'metadata_csv' || activeFormat === 'metadata_json';
+    variantWrap.hidden = isMeta;
+    variantSelect.disabled = isMeta;
     preview.value = formatBulkLinks(list, activeFormat, activeVariant);
   };
 

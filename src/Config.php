@@ -53,6 +53,9 @@ final class Config
             $features['profile_media'] = false;
             $features['management'] = false;
             $features['chunked_uploads'] = false;
+            $features['invite_codes'] = false;
+            $features['passkeys'] = false;
+            $features['oidc_login'] = false;
         }
         if (!$features['api_keys']) {
             $features['api_v1'] = false;
@@ -61,6 +64,7 @@ final class Config
             $features['video_uploads'] = false;
         }
         $site = require $root . '/config/site.php';
+        $localOidc = [];
         $localSiteFile = $root . '/config/local.php';
         if (is_file($localSiteFile) && !is_link($localSiteFile)) {
             $localSite = require $localSiteFile;
@@ -75,6 +79,9 @@ final class Config
                 }
                 if (isset($localSite['home_mode']) && in_array($localSite['home_mode'], ['landing', 'split', 'gallery', 'upload'], true)) {
                     $site['home_mode'] = $localSite['home_mode'];
+                }
+                if (isset($localSite['oidc']) && is_array($localSite['oidc'])) {
+                    $localOidc = $localSite['oidc'];
                 }
             }
         }
@@ -106,6 +113,7 @@ final class Config
             'media_origins' => $mediaOrigins,
             'features' => $features,
             'site' => $site,
+            'oidc' => OidcCredentials::load($localOidc),
         ];
     }
 

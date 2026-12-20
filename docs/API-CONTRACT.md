@@ -366,3 +366,39 @@ All `/api/manage/ai*` routes and `/api/images/:id/ai-analyze` return `403` when 
   - `POST /api/shares` and `PATCH /api/shares/:id` accept `watermark_mode` (`none|corner|tiled`; invalid -> `422`; non-`none` when `watermarks` is disabled -> `403`) and `watermark_text` (trimmed `<= 48` chars; longer -> `422`).
   - `GET /api/shares` returns `watermark_mode` and `watermark_text`; `GET /api/s/:token` returns `share.watermark_mode` without leaking internal paths.
   - `GET|HEAD /s/:token/media/:id/medium` dynamically applies `corner` or `tiled` GD watermark strictly for static `JPEG`/`PNG`/`WebP` images (videos and GIFs pass through), skips OSS/S3 presigned redirects, stores bounded cache in `var_dir/cache/wm/` (max 250 files / 128 MiB), emits `ETag` + `If-None-Match` (`304 Not Modified`) with `Cache-Control: private, no-cache, must-revalidate` and `X-Content-Type-Options: nosniff`, and never mutates stored `original`/`medium`/`thumb` files.
+
+## Post-v3.1.0 Wave K Additions (`schema 11`, Zero DDL)
+
+- **Search Operator `lens:`**: `SearchQuery` and `SearchModule` support parameterized `lens:` matching against `exif_json.lens_model` (only when `exif_mode='preserve'`), usable on `/search/images` and Smart Albums.
+- **Dead-Letter Queue Retry**:
+  - `POST /api/manage/webhooks/deliveries/:id/retry`: Admin browser + CSRF + `webhooks` feature flag; resets delivery to `state='pending'`, `attempts=0`, `next_attempt_at=now`, `last_error=''`, `sent_at=NULL` (`404` if missing; `AuditLog`: `webhook.retry`).
+  - `POST /api/manage/diagnostics/retry-queue`: Admin browser + CSRF with `{ "queue": "webhook_deliveries" | "ai_jobs" | "storage_cleanup" }` (invalid -> `422`); resets matching failed rows to pending (`AuditLog`: `diagnostics.retry_queue`) -> `{ ok, queue, requeued_count }`.
+- **Audit Log Streaming Export**:
+  - `GET /api/manage/audit/export?format=csv|json`: Admin browser-only streaming export reusing `action`, `actor`, and `q` filters (bounded at 10,000 rows; invalid format -> `422`). CSV output uses RFC 4180 quoting and neutralizes formula prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) with a leading single quote `'`.
+- **Online Hot SQLite Backup**:
+  - `POST /api/manage/diagnostics/backup`: Admin browser + CSRF + rate-limited (`5/hr`); generates temporary `VACUUM INTO` snapshot in `var_dir/tmp/`, verifies `PRAGMA quick_check`, logs `diagnostics.backup`, streams `application/vnd.sqlite3` with `Cache-Control: no-store`, and unlinks all temp files inside `finally`.
+- **Upload Preflight Bearer Auth**:
+  - `POST /api/uploads/preflight` explicitly enforces `upload` API key scope (`403` for read-only tokens) while continuing to require CSRF on cookie-authenticated browser sessions.
+
+## Post-v3.1.0 Waves L–M Additions (`schema 11` → `schema 12`, `v3.2.0`)
+
+### Wave L (`feat/v3.2-culling-portfolio`, Unified `schema 12`) — Owner Culling, Portfolio Showcase & Batch Rename
+- **Unified `schema 12` (`schema/012-v42/001-culling-portfolio-governance.sql`, `Gallery\Schema12`)**: Adds `images.{rating,cull_flag,license}`, `albums.{is_featured,cover_focal_x,cover_focal_y}`, `users.{portfolio_layout,social_links_json}`, `share_links.{max_views,max_downloads,download_count}`, `invite_codes`, and `user_passkeys`.
+- **Owner Culling & Licensing**: Private `rating` (`0..5`) and `cull_flag` (`none|pick|reject`) via `PATCH /api/images/:id` and `POST /api/images/bulk` (`rating:`/`flag:` `SearchQuery` operators); allowlisted `license` emitted in Lightbox, `/s/:token`, and Atom `<rights>`.
+- **Portfolio Showcase & Batch Rename**: Featured albums (`is_featured`), cover focal points (`cover_focal_x/y`), `portfolio_layout`, up to 5 validated HTTPS `social_links`, and `action: 'rename'` pattern renaming (`{n}`, `{n:03}`, `{date}`, `{title}`, `{camera}`).
+
+### Wave M (`feat/v3.2-governance-passkeys`, `schema 12`, Zero DDL) — Governance, Passkeys, OIDC & Burn-After-Read Shares
+- **Registration Governance & Invite Codes (`invite_codes => true`, `Gallery\InviteCodes`, `Gallery\Modules\InvitesModule`)**:
+  - `site_settings` key `auth.registration_mode` (`open|invite_only|closed`, default `'open'`) exposed in `GET /api/site` & `GET /api/auth/providers` and updated via `PATCH /api/manage/settings` (`422` invalid).
+  - Admin browser-only CSRF-protected endpoints: `GET /api/manage/invites`, `POST /api/manage/invites` (`201 {code, invite}`, plaintext returned once; stores SHA-256 `code_hash` + `code_prefix`), `DELETE /api/manage/invites/:id` (revokes invite, `404` missing).
+  - `POST /api/auth/register` rejects `403` when `closed`, atomically redeems `invite_code` inside `BEGIN IMMEDIATE` when `invite_only`, applies `default_quota_bytes` to `users.quota_bytes`, and emits webhook `invite.redeemed`. `OAuthModule` auto-registration enforces `closed`/`invite_only` while linked users keep signing in.
+- **Passkeys / WebAuthn (`passkeys => true`, `Gallery\WebAuthn`, `Gallery\Modules\PasskeyModule`)**:
+  - User browser-only endpoints: `GET /api/account/passkeys`, `POST /api/account/passkeys/register/options` (max 10/user), `POST /api/account/passkeys/register/verify` (`201`, `AuditLog`: `auth.passkey_added`, Webhook: `auth.passkey_added`), `PATCH /api/account/passkeys/:id`, `DELETE /api/account/passkeys/:id` (`404` cross-user).
+  - Passwordless sign-in endpoints (browser + CSRF + rate limits): `POST /api/auth/passkey/options`, `POST /api/auth/passkey/verify` (strict bounded CBOR + ES256/RS256 `openssl_verify()` + clone `signCount` rollback guard + `session_regenerate_id(true)` + `UserSessions::recordCurrent()`).
+- **Generic OIDC SSO (`oidc_login => false` by default, `Gallery\OidcCredentials`, `Gallery\OidcClient`)**:
+  - `GET /api/auth/providers` returns `oidc: { enabled, configured, name }` and `registration_mode`.
+  - Endpoints: `POST /api/auth/oidc/start`, `GET /auth/oidc/callback`, `DELETE /api/account/connections/oidc` (reusing `oauth_accounts` with `provider='oidc'` and PKCE S256).
+- **Burn-After-Read & Download Caps (`share_links`)**:
+  - `POST /api/shares` and `PATCH /api/shares/:id` accept `max_views` (`0..100000`, `1` = burn-after-read) and `max_downloads` (`0..100000`).
+  - `GET /api/s/:token` (`page=1`) atomically checks and increments `view_count`, returning `410` when exhausted; media preview endpoints (`/thumb`, `/medium`) remain intact for the first view. `/s/:token/media/:id/original` downloads and `POST /api/s/:token/zip` atomically enforce `max_downloads` (`410` when exhausted).
+- **Security Webhook Events**: Added `auth.passkey_added`, `invite.redeemed`, and `share.limit_reached` to `Webhooks::EVENTS`.

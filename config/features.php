@@ -44,4 +44,8 @@ return [
     // v3.9.0 feature switches (Wave I)
     'client_proofing' => true,
     'drop_links' => true,
+    // v3.2.0 feature switches (Wave M)
+    'invite_codes' => true,
+    'passkeys' => true,
+    'oidc_login' => false,
 ];

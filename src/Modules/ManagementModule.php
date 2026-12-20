@@ -117,6 +117,11 @@ final class ManagementModule
             if ($method !== 'GET') throw new HttpError(405, '审计日志仅支持 GET 请求');
             $this->app->json(AuditLog::query($this->app, $_GET));
         }
+        if ($path === '/api/manage/audit/export') {
+            AuthSession::browser($this->app);
+            if ($method !== 'GET') throw new HttpError(405, '审计日志导出仅支持 GET 请求');
+            AuditLog::export($this->app, $_GET);
+        }
         if ($path === '/api/manage/maintenance') {
             AuthSession::browser($this->app);
             $stats = new StatsRepair($this->app);

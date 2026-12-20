@@ -55,6 +55,10 @@ node integrations/mcp-cli/pagenest-cli.mjs share create --type image --id <IMAGE
 
 # 触发可选异步 AI 识图 / 截图 OCR（未开启 ai_tagging 时返回清晰的 enabled: false 提示）
 node integrations/mcp-cli/pagenest-cli.mjs ai analyze <IMAGE_ID> --json
+
+# 本地目录增量同步（SHA-256 + 服务端 /api/uploads/preflight 零字节去重 + 嵌套子相册 + 防抖监听）
+node integrations/mcp-cli/pagenest-cli.mjs sync ./photos --album <ALBUM_ID> --recursive --visibility private --dry-run --json
+node integrations/mcp-cli/pagenest-cli.mjs sync ./photos --album <ALBUM_ID> --recursive --visibility private --watch
 ```
 
 ---
@@ -145,6 +149,10 @@ node integrations/mcp-cli/pagenest-cli.mjs share create --type album --id <ALBUM
 
 # Trigger optional async AI Vision / OCR analysis
 node integrations/mcp-cli/pagenest-cli.mjs ai analyze <IMAGE_ID> --json
+
+# Incremental folder sync (SHA-256 + server /api/uploads/preflight zero-byte dedupe + nested sub-albums + watch mode)
+node integrations/mcp-cli/pagenest-cli.mjs sync ./photos --album <ALBUM_ID> --recursive --visibility private --dry-run --json
+node integrations/mcp-cli/pagenest-cli.mjs sync ./photos --album <ALBUM_ID> --recursive --visibility private --watch
 ```
 
 ### MCP Client Configuration (Claude Desktop / Cursor / Antigravity)

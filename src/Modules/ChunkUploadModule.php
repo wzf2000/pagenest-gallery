@@ -16,6 +16,7 @@ final class ChunkUploadModule
             $this->app->requireFeature('uploads');
             if ($method !== 'POST') throw new HttpError(405, '上传预检仅支持 POST 请求');
             $user = $this->app->requireUser();
+            $this->app->requireApiScope('upload');
             $this->app->authorizeMutation();
             AuthSession::rateLimit($this->app, 'upload-preflight', $user['id'], 60, 3600);
             $this->preflight($user);

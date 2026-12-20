@@ -40,6 +40,12 @@ final class AuditLog
         'session.revoke',
         'session.revoke_others',
         'auth.password_change',
+        'auth.passkey_added',
+        'auth.passkey_removed',
+        'auth.passkey_login',
+        'invite.create',
+        'invite.revoke',
+        'invite.redeem',
         'ip_ban.create',
         'ip_ban.delete',
         'page.create',
@@ -61,10 +67,13 @@ final class AuditLog
         'webhook.update',
         'webhook.delete',
         'webhook.test',
+        'webhook.retry',
         'ai.settings_update',
         'ai.backfill',
         'ai.analyze',
         'diagnostics.check',
+        'diagnostics.retry_queue',
+        'diagnostics.backup',
         'tag.merge',
         'tag.prune_unused',
     ];
@@ -141,6 +150,132 @@ final class AuditLog
         }
         $perPage = max(10, min(100, (int) $perPageStr));
 
+        [$whereSql, $args] = self::parseFilter($params);
+        $countStmt = $app->db->prepare('SELECT COUNT(*) FROM audit_logs' . $whereSql);
+        $countStmt->execute($args);
+        $total = (int) $countStmt->fetchColumn();
+        $pages = max(1, (int) ceil($total / $perPage));
+        $offset = ($page - 1) * $perPage;
+
+        $listStmt = $app->db->prepare(
+            'SELECT id, actor_id, actor_label, action, target_type, target_id, ip, detail_json, created_at FROM audit_logs'
+            . $whereSql . ' ORDER BY created_at DESC, id DESC LIMIT ' . $perPage . ' OFFSET ' . $offset
+        );
+        $listStmt->execute($args);
+        $rows = $listStmt->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as &$row) {
+            $decoded = json_decode((string) ($row['detail_json'] ?? '{}'), true);
+            $row['detail'] = is_array($decoded) ? $decoded : [];
+            unset($row['detail_json']);
+        }
+        unset($row);
+
+        $observed = $app->db->query('SELECT DISTINCT action FROM audit_logs ORDER BY action ASC LIMIT 100')->fetchAll(PDO::FETCH_COLUMN);
+        $actions = array_values(array_unique(array_merge(self::KNOWN_ACTIONS, array_filter($observed, 'is_string'))));
+        sort($actions, SORT_STRING);
+
+        return [
+            'items' => $rows,
+            'actions' => $actions,
+            'page' => $page,
+            'per_page' => $perPage,
+            'pages' => $pages,
+            'total' => $total,
+        ];
+    }
+
+    public const EXPORT_MAX_ROWS = 10000;
+
+    /** Neutralize spreadsheet formula prefixes before RFC 4180 CSV encoding. */
+    public static function csvCell(mixed $value): string
+    {
+        $text = $value === null ? '' : (string) $value;
+        if ($text !== '' && preg_match('/^[=+\-@\t\r]/', $text) === 1) {
+            return "'" . $text;
+        }
+        return $text;
+    }
+
+    /** Stream filtered audit log rows as RFC 4180 CSV or JSON (capped at 10,000 rows). */
+    public static function export(App $app, array $params): never
+    {
+        $rawFormat = $params['format'] ?? '';
+        if (!is_string($rawFormat)) {
+            throw new HttpError(422, '导出格式仅支持 csv 或 json');
+        }
+        $format = strtolower(trim($rawFormat));
+        if (!in_array($format, ['csv', 'json'], true)) {
+            throw new HttpError(422, '导出格式仅支持 csv 或 json');
+        }
+
+        [$whereSql, $args] = self::parseFilter($params);
+        $filename = 'pagenest-audit-' . gmdate('Ymd') . '.' . $format;
+
+        header('X-Content-Type-Options: nosniff');
+        header('Cache-Control: no-store');
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+
+        $stmt = null;
+        if (self::available($app->db)) {
+            $stmt = $app->db->prepare(
+                'SELECT id, actor_id, actor_label, action, target_type, target_id, ip, detail_json, created_at FROM audit_logs'
+                . $whereSql . ' ORDER BY created_at DESC, id DESC LIMIT ' . self::EXPORT_MAX_ROWS
+            );
+            $stmt->execute($args);
+        }
+
+        if ($format === 'csv') {
+            header('Content-Type: text/csv; charset=utf-8');
+            $out = fopen('php://output', 'wb');
+            if ($out === false) {
+                throw new \RuntimeException('Unable to open output stream for audit export.');
+            }
+            fputcsv($out, ['id', 'created_at', 'actor_id', 'actor_label', 'action', 'target_type', 'target_id', 'ip', 'detail_json'], ',', '"', '');
+            if ($stmt !== null) {
+                while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+                    fputcsv($out, [
+                        self::csvCell($row['id'] ?? ''),
+                        self::csvCell($row['created_at'] ?? ''),
+                        self::csvCell($row['actor_id'] ?? ''),
+                        self::csvCell($row['actor_label'] ?? ''),
+                        self::csvCell($row['action'] ?? ''),
+                        self::csvCell($row['target_type'] ?? ''),
+                        self::csvCell($row['target_id'] ?? ''),
+                        self::csvCell($row['ip'] ?? ''),
+                        self::csvCell($row['detail_json'] ?? '{}'),
+                    ], ',', '"', '');
+                }
+                $stmt->closeCursor();
+            }
+            fclose($out);
+            exit;
+        }
+
+        header('Content-Type: application/json; charset=utf-8');
+        echo '{"exported_at":' . json_encode($app->now(), JSON_UNESCAPED_SLASHES)
+            . ',"limit":' . self::EXPORT_MAX_ROWS
+            . ',"items":[';
+        $first = true;
+        if ($stmt !== null) {
+            while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+                $decoded = json_decode((string) ($row['detail_json'] ?? '{}'), true);
+                $row['detail'] = is_array($decoded) ? $decoded : new \stdClass();
+                unset($row['detail_json']);
+                if (!$first) {
+                    echo ',';
+                }
+                $first = false;
+                echo json_encode($row, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+            }
+            $stmt->closeCursor();
+        }
+        echo ']}';
+        exit;
+    }
+
+    /** @return array{0: string, 1: array<int, string>} */
+    private static function parseFilter(array $params): array
+    {
         $action = $params['action'] ?? '';
         $actor = $params['actor'] ?? '';
         $q = $params['q'] ?? '';
@@ -188,39 +323,7 @@ final class AuditLog
             $where[] = "(actor_label LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\' OR target_type LIKE ? ESCAPE '\\' OR target_id LIKE ? ESCAPE '\\' OR ip LIKE ? ESCAPE '\\' OR detail_json LIKE ? ESCAPE '\\')";
             array_push($args, $like, $like, $like, $like, $like, $like);
         }
-
-        $whereSql = $where === [] ? '' : (' WHERE ' . implode(' AND ', $where));
-        $countStmt = $app->db->prepare('SELECT COUNT(*) FROM audit_logs' . $whereSql);
-        $countStmt->execute($args);
-        $total = (int) $countStmt->fetchColumn();
-        $pages = max(1, (int) ceil($total / $perPage));
-        $offset = ($page - 1) * $perPage;
-
-        $listStmt = $app->db->prepare(
-            'SELECT id, actor_id, actor_label, action, target_type, target_id, ip, detail_json, created_at FROM audit_logs'
-            . $whereSql . ' ORDER BY created_at DESC, id DESC LIMIT ' . $perPage . ' OFFSET ' . $offset
-        );
-        $listStmt->execute($args);
-        $rows = $listStmt->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($rows as &$row) {
-            $decoded = json_decode((string) ($row['detail_json'] ?? '{}'), true);
-            $row['detail'] = is_array($decoded) ? $decoded : [];
-            unset($row['detail_json']);
-        }
-        unset($row);
-
-        $observed = $app->db->query('SELECT DISTINCT action FROM audit_logs ORDER BY action ASC LIMIT 100')->fetchAll(PDO::FETCH_COLUMN);
-        $actions = array_values(array_unique(array_merge(self::KNOWN_ACTIONS, array_filter($observed, 'is_string'))));
-        sort($actions, SORT_STRING);
-
-        return [
-            'items' => $rows,
-            'actions' => $actions,
-            'page' => $page,
-            'per_page' => $perPage,
-            'pages' => $pages,
-            'total' => $total,
-        ];
+        return [$where === [] ? '' : (' WHERE ' . implode(' AND ', $where)), $args];
     }
 
     private static function sanitizeDetail(array $detail): array

@@ -139,3 +139,39 @@ Built directly on top of the completed `v3.0.0` five-phase foundation (`feat/v3-
    - Tracks logins in `user_sessions` (throttled `last_seen_at` updates once per 5 min), listing active devices (parsed OS/Browser, IP, last active, "Current" badge) with **Revoke session**, **Sign out all other devices**, and **Revoke all API keys**, plus auto-purge in `bin/media-expiry.php`.
 2. **Non-Destructive Per-Share Watermarks & Tiled Diagonal Mode**:
    - Supports `watermark_mode` (`none` | `corner` | `tiled`) and optional short custom text (`<= 48` chars) on `share_links`, rendered on-the-fly via pure PHP GD strictly on `/s/:token/media/:id/medium` with bounded cache under `var_dir/cache/wm/` (never mutating stored originals/derivatives!), paired with `allow_download = 0` for airtight client proof protection.
+
+---
+
+## Post-v3.1.0 Next Generation
+
+### Wave K (`feat/v3.2-ux-ops-sync`, `schema 11`, Zero DDL) — Zero-Flash LQIP, Ops Resilience & Incremental Sync CLI
+1. **Zero-Flash Dominant-Color Placeholders, Animated Poster Hover-Play & Clickable EXIF Gear Filters**:
+   - Render instant `dominant_color` / subtle 2-stop `palette` CSS placeholders on gallery cards until image decode finishes (zero payload cost, eliminating blank tile flash).
+   - Serve static first-frame poster for animated GIF/WebP tiles in gallery grids with hover/tap-to-play toggle and clean animated badge.
+   - Add `lens:` operator in `SearchQuery` (`exif_json.lens_model`) and turn Camera, Lens, and Focal Length values in Lightbox Inspector into 1-click search links.
+2. **Admin Ops Completeness: Dead-Letter Queue Retry, Audit Export & Online Hot SQLite Backup**:
+   - Add admin browser-only `POST /api/manage/webhooks/deliveries/:id/retry` and `POST /api/manage/diagnostics/retry-queue` (`webhook_deliveries | ai_jobs | storage_cleanup`, resetting failed jobs to `pending`, `attempts=0`, `next_attempt_at=now` + `AuditLog`), plus Retry buttons in `/manage/webhooks` and `/manage/diagnostics`.
+   - Add streaming `GET /api/manage/audit/export?format=csv|json` (respecting `action`/`actor`/`q` filters, bounded at 10,000 rows, neutralizing CSV formula prefixes `=+-@\t\r`) + Export buttons in `/manage/audit`.
+   - Add zero-downtime pure PHP CLI `bin/backup.php` (`--var=`, `--out=`, `--keep=N`, `--dry-run`, `--execute`) using SQLite `VACUUM INTO` + SHA-256 checksum + retention pruning, plus admin browser-only `POST /api/manage/diagnostics/backup` (rate-limited, `AuditLog`-recorded, streaming temp `VACUUM INTO` snapshot cleaned up in `finally`).
+3. **Zero-Dep Incremental Folder Sync & Watch CLI (`pagenest sync`)**:
+   - Extend `integrations/mcp-cli/pagenest-cli.mjs` and `pagenest-client.mjs` with `pagenest sync <dir> [--album <id>] [--recursive] [--watch] [--visibility ...] [--dry-run] [--json]`: hashes local supported media with SHA-256, calls `POST /api/uploads/preflight` in batches of 50 to skip already-uploaded files with zero wasted bandwidth, auto-creates nested sub-albums when `--recursive` is set, persists a local `.pagenest-sync.json` state file, and supports debounced `--watch` mode.
+
+### Wave L (`feat/v3.2-culling-portfolio`, Unified `schema 12`) — Owner Culling, Creator Portfolio Showcase & Batch Power Tools
+- **Unified `schema 12` migration** (`schema/012-v42/`, `src/Schema12.php`, transactional `schema 7..11 -> 12`) bundling Wave L + Wave M additive columns/tables upfront (`images.rating/cull_flag/license`, `albums.is_featured/cover_focal_x/cover_focal_y`, `users.portfolio_layout/social_links_json`, `share_links.max_views/max_downloads/download_count`, `invite_codes`, `user_passkeys`).
+1. **Lightroom-Style Owner Culling & Triage (`rating`, `pick`/`reject`) + Smart Album Synergy**:
+   - Strictly private owner-only `rating` (`0–5`) and `cull_flag` (`none|pick|reject`) editable via `PATCH /api/images/:id` and `POST /api/images/bulk` (`action: 'rating' | 'cull_flag'`), never exposed in public listings, RSS, embeds, or shares.
+   - Collision-free Lightbox triage shortcuts (`1`–`5` stars / repeat to clear, `y` Pick, `x` Reject, `u` Unflag), quick triage filter bar in `/mine` & owned albums, 1-click "Move Rejected to Trash", and `rating:` / `flag:` operators in `SearchQuery` unlocking cross-album Smart Albums.
+2. **Creator Portfolio Showcase (`/user/:username`), Album Cover Focal Point & Image Licensing**:
+   - Featured albums hero showcase (`albums.is_featured`), up to 5 validated HTTPS `social_links` in `/settings/profile`, and configurable `portfolio_layout` (`justified | grid | editorial`).
+   - Click-to-set album cover focal point (`cover_focal_x`, `cover_focal_y` → CSS `object-position`).
+   - Optional copyright/Creative Commons `license` allowlist (`all-rights-reserved`, `cc-by-4.0`, `cc-by-sa-4.0`, `cc-by-nc-4.0`, `cc0-1.0`) shown in Lightbox Inspector, `/s/:token`, and Atom `<rights>`.
+3. **Batch Pattern Rename & Structured Metadata Export (CSV/JSON)**:
+   - `action: 'rename'` in `POST /api/images/bulk` (`{n}`, `{n:03}`, `{date}`, `{title}`, `{camera}`) with live preview and immediate FTS5 sync, plus "Metadata CSV / JSON" tab in `#bulk-links-dialog` (with CSV formula neutralization).
+
+### Wave M (`feat/v3.2-governance-passkeys`, `schema 12`, Zero DDL) — Self-Hoster Access Governance, Passkeys (WebAuthn), Generic OIDC & Burn-After-Read Shares
+1. **Registration Governance (`open` / `invite_only` / `closed`) & Invite Codes (`/manage/invites`)**:
+   - `registration_mode` in `site_settings` / `/manage/settings`, atomic `invite_codes` redemption (`code_hash` SHA-256, optional `max_uses`, `expires_at`, `default_quota_bytes`) enforced across both `AuthModule::register()` and `OAuthModule::register()` (`invite_codes => true`).
+2. **Zero-Dep Pure PHP 8.2 Passkeys / WebAuthn (`src/WebAuthn.php`, `src/Modules/PasskeyModule.php`)**:
+   - Strictly bounded RFC 8949 minimal CBOR decoder + COSE → PEM encoder for ES256 (`-7`) & RS256 (`-257`) + native `openssl_verify()`, feature-gated (`passkeys => true`), up to 10 named credentials per user, `/settings/security` Passkey management & `/login` "Sign in with Passkey" flow.
+3. **Generic OIDC SSO, Burn-After-Read Share Caps & Security Webhooks**:
+   - Optional generic OIDC provider (`oidc_login => false` by default) reusing `oauth_accounts` + PKCE S256; atomic `max_views` (`1` = burn-after-read) & `max_downloads` caps on `share_links`; security webhook events (`auth.passkey_added`, `invite.redeemed`, `share.limit_reached`); plus `v3.2.0` docs & bilingual release notes.

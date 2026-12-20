@@ -52,9 +52,12 @@ final class AccountRecovery
 
     public function profile(string $id): array
     {
-        $query=$this->app->db->prepare('SELECT username,email,display_name,bio,website,created_at,email_verified FROM users WHERE id=?');$query->execute([$id]);$row=$query->fetch();
+        $query=$this->app->db->prepare('SELECT username,email,display_name,bio,website,portfolio_layout,social_links_json,created_at,email_verified FROM users WHERE id=?');$query->execute([$id]);$row=$query->fetch();
         if (!$row) throw new HttpError(401,'请重新登录');
         $row['email_verified']=(bool)$row['email_verified'];
+        $row['portfolio_layout']=\Gallery\Modules\ProfileModule::normalizeLayout($row['portfolio_layout']??'justified');
+        $row['social_links']=\Gallery\Modules\ProfileModule::decodeSocialLinks($row['social_links_json']??'[]');
+        unset($row['social_links_json']);
         $query=$this->app->db->prepare("SELECT t.email FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.user_id=? AND t.purpose='email-change' AND t.expires_at>? AND t.session_version=u.session_version AND t.original_email=u.email ORDER BY t.created_at DESC LIMIT 1");$query->execute([$id,$this->app->now()]);$row['pending_email']=$query->fetchColumn()?:null;
         return $row+(new ProfileMedia($this->app))->urls($this->app->user);
     }

@@ -13,7 +13,11 @@ const EVENT_LABELS = {
   'image.deleted': '图片彻底删除',
   'image.moderated': '内容审核变更',
   'share.created': '创建分享链接',
+  'share.proofing_updated': '客户选片已更新',
+  'share.limit_reached': '分享达到次数上限',
   'quota.warning': '存储配额告警',
+  'auth.passkey_added': '新增通行密钥',
+  'invite.redeemed': '邀请码被核销',
   'webhook.test': 'Webhook 测试事件',
 };
 
@@ -143,7 +147,7 @@ export async function renderWebhooksAdmin(ctx, content, version) {
   const eventsField = el('div', 'field');
   eventsField.append(el('span', 'pg-field-label', t('订阅事件')));
   const eventsWrap = el('div', 'pg-webhook-events-grid');
-  const availableEvents = ['image.uploaded', 'image.deleted', 'image.moderated', 'share.created', 'quota.warning'];
+  const availableEvents = ['image.uploaded', 'image.deleted', 'image.moderated', 'share.created', 'share.proofing_updated', 'share.limit_reached', 'quota.warning', 'auth.passkey_added', 'invite.redeemed'];
   const eventChecks = new Map();
   for (const ev of availableEvents) {
     const lbl = el('label', 'settings-checkbox check-option');
@@ -414,7 +418,7 @@ export async function renderWebhooksAdmin(ctx, content, version) {
       const table = el('table', 'management-table manage-table');
       const thead = el('thead');
       const headRow = el('tr');
-      for (const h of [t('创建时间'), t('Webhook'), t('事件'), t('状态'), t('尝试次数'), t('投递/重试时间'), t('错误信息')]) {
+      for (const h of [t('创建时间'), t('Webhook'), t('事件'), t('状态'), t('尝试次数'), t('投递/重试时间'), t('错误信息'), t('操作')]) {
         headRow.append(el('th', '', h));
       }
       thead.append(headRow);
@@ -422,6 +426,30 @@ export async function renderWebhooksAdmin(ctx, content, version) {
       for (const row of items) {
         const tr = el('tr');
         tr.dataset.deliveryId = row.id;
+        const actionTd = el('td', 'pg-webhook-action-cell');
+        if (row.state === 'failed') {
+          const retryBtn = makeButton(t('重试'), 'secondary small', async () => {
+            if (retryBtn.disabled) return;
+            retryBtn.disabled = true;
+            try {
+              await api(`/api/manage/webhooks/deliveries/${encodeURIComponent(row.id)}/retry`, {
+                method: 'POST',
+                body: {},
+              });
+              if (!active()) return;
+              notify?.(t('已重新加入投递队列'));
+              await loadDeliveries(delPage);
+            } catch (error) {
+              if (!active()) return;
+              notify?.(error?.message || t('重试投递失败'), 'error');
+              retryBtn.disabled = false;
+            }
+          });
+          retryBtn.dataset.retryDelivery = row.id;
+          actionTd.append(retryBtn);
+        } else {
+          actionTd.append(el('span', 'muted', '—'));
+        }
         tr.append(
           el('td', 'pg-tabular', formatTime(row.created_at, ctx)),
           el('td', '', row.webhook_name || row.webhook_id),
@@ -433,7 +461,8 @@ export async function renderWebhooksAdmin(ctx, content, version) {
           })(),
           el('td', 'pg-tabular', `${row.attempts ?? 0} / 5`),
           el('td', 'pg-tabular', formatTime(row.sent_at || row.next_attempt_at, ctx)),
-          el('td', 'pg-webhook-err-cell', row.last_error || '—')
+          el('td', 'pg-webhook-err-cell', row.last_error || '—'),
+          actionTd
         );
         tbody.append(tr);
       }

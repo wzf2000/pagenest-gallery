@@ -104,6 +104,7 @@ export function createLightboxViewer({
   let copyTimer = 0;
   let activeInspectorToggle = null;
   let activeZoomApi = null;
+  let activeCullingApi = null;
   let activePageEl = null;
 
   function listingImageId(path) {
@@ -1492,6 +1493,138 @@ export function createLightboxViewer({
 
     inspectorBody.append(quickCopyBlock, ownerRow, heading, meta);
 
+    activeCullingApi = null;
+    if (activeImage.owned && state.user && state.features.accounts !== false) {
+      const cullPanel = el('div', 'viewer-cull-panel');
+      cullPanel.id = 'viewer-cull-panel';
+      const cullLabel = el('span', 'viewer-cull-label muted', t('个人选片'));
+      const starsWrap = el('div', 'viewer-cull-stars');
+      starsWrap.setAttribute('role', 'group');
+      starsWrap.setAttribute('aria-label', t('个人评分'));
+      const starButtons = [];
+      const flagsWrap = el('div', 'viewer-cull-flags');
+      flagsWrap.setAttribute('role', 'group');
+      flagsWrap.setAttribute('aria-label', t('选片标记'));
+      const flagButtons = new Map();
+      let cullBusy = false;
+
+      const syncCullUI = (item) => {
+        const rating = Math.max(0, Math.min(5, Math.trunc(Number(item?.rating || 0))));
+        const flag = ['pick', 'reject', 'none'].includes(item?.cull_flag) ? item.cull_flag : 'none';
+        starButtons.forEach((btn, idx) => {
+          const star = idx + 1;
+          btn.classList.toggle('is-active', star <= rating);
+          btn.setAttribute('aria-pressed', String(star === rating));
+          btn.title = `${star} ${t('星')} (${star})`;
+          btn.setAttribute('aria-label', `${star} ${t('星')} (${star})`);
+        });
+        for (const [val, btn] of flagButtons.entries()) {
+          const active = flag === val;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-pressed', String(active));
+        }
+      };
+
+      const syncCardCullBadges = (updated) => {
+        const rating = Math.max(0, Math.min(5, Math.trunc(Number(updated?.rating || 0))));
+        const flag = ['pick', 'reject', 'none'].includes(updated?.cull_flag) ? updated.cull_flag : 'none';
+        for (const card of $$(`.image-card[data-id="${updated.id}"]`)) {
+          if (card.galleryImage) card.galleryImage = { ...card.galleryImage, rating, cull_flag: flag };
+          let badgeWrap = $('.card-cull-badges', card);
+          if (rating <= 0 && flag === 'none') {
+            badgeWrap?.remove();
+            continue;
+          }
+          if (!badgeWrap) {
+            badgeWrap = el('div', 'card-cull-badges');
+            card.append(badgeWrap);
+          }
+          badgeWrap.replaceChildren();
+          if (flag === 'pick') badgeWrap.append(el('span', 'card-cull-badge is-pick', t('精选')));
+          else if (flag === 'reject') badgeWrap.append(el('span', 'card-cull-badge is-reject', t('淘汰')));
+          if (rating > 0) badgeWrap.append(el('span', 'card-cull-badge is-rating tabular-nums', `${rating}★`));
+        }
+      };
+
+      const applyCulling = async (patch) => {
+        if (cullBusy || !state.currentImage?.owned) return;
+        cullBusy = true;
+        for (const b of starButtons) b.disabled = true;
+        for (const b of flagButtons.values()) b.disabled = true;
+        try {
+          const res = await api(`/api/images/${encodeURIComponent(activeImage.id)}`, {
+            method: 'PATCH',
+            body: patch,
+          });
+          const updated = res?.image || { ...state.currentImage, ...patch };
+          activeImage = updated;
+          state.currentImage = updated;
+          state.galleryItems = state.galleryItems.map((it) => (it.id === updated.id ? { ...it, rating: updated.rating, cull_flag: updated.cull_flag } : it));
+          if (state.listingViewer) {
+            state.listingViewer.dirty = true;
+            state.listingViewer.items = state.listingViewer.items.map((it) => (it.id === updated.id ? { ...it, rating: updated.rating, cull_flag: updated.cull_flag } : it));
+          }
+          syncCullUI(updated);
+          syncCardCullBadges(updated);
+          invalidateViewCache();
+          if (Object.prototype.hasOwnProperty.call(patch, 'rating')) {
+            notify(patch.rating > 0 ? `${t('已设为')} ${patch.rating} ${t('星')}` : t('已清除评分'));
+          } else if (patch.cull_flag === 'pick') {
+            notify(t('已标记精选'));
+          } else if (patch.cull_flag === 'reject') {
+            notify(t('已标记淘汰'));
+          } else {
+            notify(t('已清除选片标记'));
+          }
+        } catch (error) {
+          notify(error?.message || t('操作失败，请稍后重试。'), 'error');
+        } finally {
+          cullBusy = false;
+          for (const b of starButtons) if (b.isConnected) b.disabled = false;
+          for (const b of flagButtons.values()) if (b.isConnected) b.disabled = false;
+        }
+      };
+
+      for (let s = 1; s <= 5; s++) {
+        const starBtn = el('button', 'viewer-cull-star', '★');
+        starBtn.type = 'button';
+        starBtn.dataset.rating = String(s);
+        starBtn.addEventListener('click', () => {
+          const cur = Math.trunc(Number(state.currentImage?.rating || 0));
+          applyCulling({ rating: cur === s ? 0 : s });
+        });
+        starButtons.push(starBtn);
+        starsWrap.append(starBtn);
+      }
+
+      for (const [val, label, shortcut] of [['pick', '精选', 'y'], ['reject', '淘汰', 'x'], ['none', '清除', 'u']]) {
+        const btn = el('button', `button ghost small viewer-cull-flag-btn is-${val}`, t(label));
+        btn.type = 'button';
+        btn.dataset.cullFlag = val;
+        btn.title = `${t(label)} (${shortcut})`;
+        btn.setAttribute('aria-label', `${t(label)} (${shortcut})`);
+        btn.addEventListener('click', () => applyCulling({ cull_flag: val }));
+        flagButtons.set(val, btn);
+        flagsWrap.append(btn);
+      }
+
+      syncCullUI(activeImage);
+      const controlsRow = el('div', 'viewer-cull-controls');
+      controlsRow.append(starsWrap, flagsWrap);
+      cullPanel.append(cullLabel, controlsRow);
+      inspectorBody.append(cullPanel);
+
+      activeCullingApi = {
+        setRating(digit) {
+          const cur = Math.trunc(Number(state.currentImage?.rating || 0));
+          applyCulling({ rating: cur === digit ? 0 : digit });
+        },
+        setFlag(flag) {
+          applyCulling({ cull_flag: flag });
+        },
+      };
+    }
+
     const albumRow = el('p', 'viewer-album');
     const syncAlbumRow = (item) => {
       albumRow.replaceChildren();
@@ -1562,7 +1695,13 @@ export function createLightboxViewer({
       info.append(el('dt', '', label), dd);
     }
     about.append(info);
-    appendMediaInformation(about, image);
+    appendMediaInformation(about, image, {
+      onGearSearch: (query) => {
+        const targetUrl = '/search/images?q=' + encodeURIComponent(query);
+        if (state.listingViewer) closeListingViewer({ skipHistory: true });
+        navigate(targetUrl);
+      },
+    });
     if (state.features.uploads && (image.owned || ['admin', 'manager'].includes(state.user?.role)) && image.exif_mode !== 'remove' && ['image/jpeg', 'image/png', 'image/webp'].includes(image.mime) && !Object.keys(image.exif || {}).length) {
       const capture = makeButton('读取拍摄信息', 'secondary small', async () => {
         capture.disabled = true;
@@ -2136,6 +2275,28 @@ export function createLightboxViewer({
         return true;
       }
       return false;
+    }
+    if (!event.shiftKey && state.currentImage?.owned && activeCullingApi) {
+      if (/^[1-5]$/.test(event.key)) {
+        event.preventDefault();
+        activeCullingApi.setRating(Number(event.key));
+        return true;
+      }
+      if (lower === 'y') {
+        event.preventDefault();
+        activeCullingApi.setFlag('pick');
+        return true;
+      }
+      if (lower === 'x') {
+        event.preventDefault();
+        activeCullingApi.setFlag('reject');
+        return true;
+      }
+      if (lower === 'u') {
+        event.preventDefault();
+        activeCullingApi.setFlag('none');
+        return true;
+      }
     }
     if (event.key === ' ' && !event.shiftKey) {
       if (event.target instanceof HTMLButtonElement || event.target instanceof HTMLAnchorElement) return false;
