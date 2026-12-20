@@ -2,6 +2,28 @@
 
 All notable changes to **PageNest Gallery** are documented in this file.
 
+## [Unreleased] — Wave K (`feat/v3.2-ux-ops-sync`, `schema 11`, Zero DDL)
+
+### Zero-Flash LQIP, Animated Poster Toggle, Admin Ops Resilience & Incremental Sync CLI
+- **Zero-Flash Dominant-Color / Palette Placeholders (`public/assets/app.js`, `public/assets/search-ui.js`, `public/assets/styles/gallery.css`)**:
+  - Validates `dominant_color` and `palette` strictly against `/^#[0-9a-f]{6}$/i` to prevent style injection; applies instant solid or 135° 2-stop gradient placeholders on `.image-card` with smooth fade-in transition (`prefers-reduced-motion` aware) and clears placeholder behind loaded images once fade completes.
+- **Animated GIF Static First-Frame Poster + Hover/Tap Play (`public/assets/app.js`, `public/assets/styles/gallery.css`)**:
+  - Gallery grids display static derivative posters for animated GIFs with an interactive `GIF` badge; hovering on pointer devices (skipped under `prefers-reduced-motion: reduce`) or clicking/tapping the badge toggles animated playback cleanly without breaking card structure or hover-copy actions.
+- **EXIF `lens:` Search Operator & Clickable Lightbox Gear Filters (`src/SearchQuery.php`, `src/Modules/SearchModule.php`, `public/assets/app.js`, `public/assets/ui/lightbox-viewer.js`, `public/assets/styles/lightbox.css`)**:
+  - Added parameterized `lens:` operator matching `exif_json.lens_model` (respecting `exif_mode='preserve'`, usable in `/search/images` and Smart Albums).
+  - Rendered Camera Model, Lens Model, and Focal Length values in Lightbox Inspector as keyboard-accessible search buttons closing the viewer and navigating straight to `/search/images?q=camera:"..."` or `lens:"..."`.
+- **Dead-Letter Queue Retry (`src/Webhooks.php`, `src/Modules/WebhooksModule.php`, `src/Modules/DiagnosticsModule.php`, `public/assets/ui/webhooks-ui.js`, `public/assets/ui/diagnostics-ui.js`)**:
+  - Added admin browser-only CSRF-protected `POST /api/manage/webhooks/deliveries/:id/retry` (`AuditLog`: `webhook.retry`) and `POST /api/manage/diagnostics/retry-queue` for `webhook_deliveries`, `ai_jobs`, and `storage_cleanup` (`AuditLog`: `diagnostics.retry_queue`), plus Retry buttons in `/manage/webhooks` and `/manage/diagnostics`.
+- **Audit Log Streaming Export (`src/AuditLog.php`, `src/Modules/ManagementModule.php`, `public/assets/ui/audit-ui.js`)**:
+  - Added admin browser-only `GET /api/manage/audit/export?format=csv|json` (reusing `action`/`actor`/`q` filters, bounded at 10,000 rows, RFC 4180 CSV with formula-injection prefix neutralization `=+-@\t\r` -> leading `'`), plus Export CSV / Export JSON toolbar buttons in `/manage/audit`.
+- **Zero-Downtime Online Hot SQLite Backups (`bin/backup.php`, `src/Modules/DiagnosticsModule.php`, `public/assets/ui/diagnostics-ui.js`)**:
+  - Added pure PHP CLI `bin/backup.php` (`--var=`, `--out=`, `--keep=`, `--dry-run`, `--execute`) using SQLite `VACUUM INTO`, `PRAGMA quick_check`, `.sha256` checksum output, retention rotation, and strict rejection of `--out` inside `public/`.
+  - Added rate-limited admin browser-only `POST /api/manage/diagnostics/backup` streaming verified SQLite snapshots from `var_dir/tmp/` (cleaned in `finally`, `AuditLog`: `diagnostics.backup`) and a download button in `/manage/diagnostics`.
+- **Zero-Dep Incremental Folder Sync & Watch CLI (`integrations/mcp-cli/pagenest-client.mjs`, `integrations/mcp-cli/pagenest-cli.mjs`, `src/Modules/ChunkUploadModule.php`)**:
+  - Added explicit `upload` scope guard on `POST /api/uploads/preflight` (allowing `upload`-scoped Bearer tokens while denying read-only tokens with `403` and preserving CSRF checks for cookie sessions).
+  - Added `pagenest sync <dir> [--album <id>] [--recursive] [--watch] [--visibility ...] [--state <file>] [--dry-run] [--json]` with SHA-256 hashing, 50-hash batched `/api/uploads/preflight` zero-byte deduplication, nested sub-album mirroring, atomic `.pagenest-sync.json` state persistence, and debounced native `fs.watch` mode.
+- **Tests & Docs**: Added `tests/v41-ux-ops-sync.py` (registered in `scripts/run-ci-tests.sh`), `tests/ux-v41-browser.mjs`, extended `tests/v3-creator-mcp.mjs` with `pagenest sync` E2E coverage, and synced locales and docs.
+
 ## [3.1.0] - 2026-12-20 (Consolidated Post-v3.0.0 Waves H–J — `schema 11`)
 
 > Consolidates Post-v3.0.0 **Wave H** (ops diagnostics, tag hygiene, preflight dedupe), **Wave I** (`schema 11`, client proofing, write-only drop links, zero-tracker share insights), and **Wave J** (active browser session control & non-destructive per-share dynamic watermarks) on top of the earlier Waves A–G foundation listed below.

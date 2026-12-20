@@ -414,7 +414,7 @@ export async function renderWebhooksAdmin(ctx, content, version) {
       const table = el('table', 'management-table manage-table');
       const thead = el('thead');
       const headRow = el('tr');
-      for (const h of [t('创建时间'), t('Webhook'), t('事件'), t('状态'), t('尝试次数'), t('投递/重试时间'), t('错误信息')]) {
+      for (const h of [t('创建时间'), t('Webhook'), t('事件'), t('状态'), t('尝试次数'), t('投递/重试时间'), t('错误信息'), t('操作')]) {
         headRow.append(el('th', '', h));
       }
       thead.append(headRow);
@@ -422,6 +422,30 @@ export async function renderWebhooksAdmin(ctx, content, version) {
       for (const row of items) {
         const tr = el('tr');
         tr.dataset.deliveryId = row.id;
+        const actionTd = el('td', 'pg-webhook-action-cell');
+        if (row.state === 'failed') {
+          const retryBtn = makeButton(t('重试'), 'secondary small', async () => {
+            if (retryBtn.disabled) return;
+            retryBtn.disabled = true;
+            try {
+              await api(`/api/manage/webhooks/deliveries/${encodeURIComponent(row.id)}/retry`, {
+                method: 'POST',
+                body: {},
+              });
+              if (!active()) return;
+              notify?.(t('已重新加入投递队列'));
+              await loadDeliveries(delPage);
+            } catch (error) {
+              if (!active()) return;
+              notify?.(error?.message || t('重试投递失败'), 'error');
+              retryBtn.disabled = false;
+            }
+          });
+          retryBtn.dataset.retryDelivery = row.id;
+          actionTd.append(retryBtn);
+        } else {
+          actionTd.append(el('span', 'muted', '—'));
+        }
         tr.append(
           el('td', 'pg-tabular', formatTime(row.created_at, ctx)),
           el('td', '', row.webhook_name || row.webhook_id),
@@ -433,7 +457,8 @@ export async function renderWebhooksAdmin(ctx, content, version) {
           })(),
           el('td', 'pg-tabular', `${row.attempts ?? 0} / 5`),
           el('td', 'pg-tabular', formatTime(row.sent_at || row.next_attempt_at, ctx)),
-          el('td', 'pg-webhook-err-cell', row.last_error || '—')
+          el('td', 'pg-webhook-err-cell', row.last_error || '—'),
+          actionTd
         );
         tbody.append(tr);
       }

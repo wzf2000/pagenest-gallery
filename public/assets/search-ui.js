@@ -76,6 +76,10 @@ function gridCards(ctx, el, items, factory) {
 function imageCard(ctx, item, index = 99) {
   if (typeof ctx.imageCard === 'function') return ctx.imageCard(item, index, { selectable: false });
   const { el, link } = ui(ctx); const card = el('article', 'image-card'); card.galleryImage = item; card.dataset.id = item.id;
+  const domColor = typeof item?.dominant_color === 'string' && /^#[0-9a-f]{6}$/i.test(item.dominant_color.trim()) ? item.dominant_color.trim().toLowerCase() : null;
+  const pal = Array.isArray(item?.palette) ? item.palette.filter((c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c.trim())).map((c) => c.trim().toLowerCase()) : [];
+  if (pal.length >= 2) { card.dataset.lqip = 'palette'; card.style.backgroundColor = pal[0]; card.style.backgroundImage = `linear-gradient(135deg, ${pal[0]}, ${pal[1]})`; }
+  else if (domColor || pal[0]) { card.dataset.lqip = 'solid'; card.style.backgroundColor = domColor || pal[0]; }
   const title = item.title || item.filename || '图片';
   const target = link('', '/image/' + encodeURIComponent(item.id), 'image-card-link');
   const source = safeMediaURL(item.medium_url || item.thumb_url || item.url);

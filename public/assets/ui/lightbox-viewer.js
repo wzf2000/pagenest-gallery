@@ -1562,7 +1562,13 @@ export function createLightboxViewer({
       info.append(el('dt', '', label), dd);
     }
     about.append(info);
-    appendMediaInformation(about, image);
+    appendMediaInformation(about, image, {
+      onGearSearch: (query) => {
+        const targetUrl = '/search/images?q=' + encodeURIComponent(query);
+        if (state.listingViewer) closeListingViewer({ skipHistory: true });
+        navigate(targetUrl);
+      },
+    });
     if (state.features.uploads && (image.owned || ['admin', 'manager'].includes(state.user?.role)) && image.exif_mode !== 'remove' && ['image/jpeg', 'image/png', 'image/webp'].includes(image.mime) && !Object.keys(image.exif || {}).length) {
       const capture = makeButton('读取拍摄信息', 'secondary small', async () => {
         capture.disabled = true;

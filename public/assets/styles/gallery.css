@@ -3007,3 +3007,57 @@ body[data-shell-mode="showcase"] .album-hero-inner.has-cover .album-actions {
     justify-content: center;
   }
 }
+
+/* Wave K: Zero-Flash LQIP Placeholder & Animated Poster Toggle */
+.image-card[data-lqip] > .image-card-link > img {
+  opacity: 0;
+  transition: opacity 220ms var(--pg-ease);
+}
+.image-card[data-lqip].image-ready > .image-card-link > img {
+  opacity: 1;
+}
+.image-card[data-lqip-state="done"] {
+  background-color: var(--pg-surface-raised) !important;
+  background-image: none !important;
+}
+.animated-badge {
+  appearance: none;
+  border: 0;
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 3;
+  font-family: var(--pg-font-mono);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+}
+.animated-badge:hover,
+.animated-badge:focus-visible {
+  background: rgba(18, 22, 20, 0.9);
+  outline: 2px solid #FFFFFF;
+  outline-offset: 1px;
+}
+.animated-card.is-anim-playing .animated-badge {
+  background: var(--pg-accent);
+  color: #FFFFFF;
+}
+.animated-card:hover .animated-badge,
+.animated-card:focus-within .animated-badge {
+  bottom: auto;
+  top: 8px;
+  left: 8px;
+  right: auto;
+}
+.animated-card:has(.card-select):hover .animated-badge,
+.animated-card:has(.card-select):focus-within .animated-badge {
+  left: 42px;
+}
+.sensitive-covered > .animated-badge {
+  opacity: 0;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .image-card[data-lqip] > .image-card-link > img {
+    transition: none;
+  }
+}

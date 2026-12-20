@@ -37,6 +37,15 @@ final class WebhooksModule
             }
             $this->app->json((new Webhooks($this->app))->listDeliveries($_GET));
         }
+        if (preg_match('#^/api/manage/webhooks/deliveries/([a-f0-9]{20})/retry$#D', $path, $match)) {
+            $this->guard();
+            if ($method !== 'POST') {
+                throw new HttpError(405, '重试投递需要 POST 请求');
+            }
+            $this->app->authorizeMutation();
+            $delivery = (new Webhooks($this->app))->retryDelivery($match[1]);
+            $this->app->json(['ok' => true, 'delivery' => $delivery]);
+        }
         if (preg_match('#^/api/manage/webhooks/([a-f0-9]{20})/test$#D', $path, $match)) {
             $this->guard();
             if ($method !== 'POST') {

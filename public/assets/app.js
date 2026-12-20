@@ -1748,6 +1748,46 @@ function gallerySkeleton(grid) {
   else grid.style.removeProperty('--columns');
   grid.replaceChildren(...nodes);
 }
+function safeHexColor(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return /^#[0-9a-f]{6}$/i.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+function applyPlaceholderBackground(card, image) {
+  if (!card || !image) return;
+  const dominant = safeHexColor(image.dominant_color);
+  const palette = Array.isArray(image.palette)
+    ? image.palette.map(safeHexColor).filter(Boolean)
+    : [];
+  const primary = dominant || palette[0] || null;
+  if (!primary) return;
+  if (palette.length >= 2) {
+    card.dataset.lqip = 'palette';
+    card.style.backgroundColor = palette[0];
+    card.style.backgroundImage = `linear-gradient(135deg, ${palette[0]}, ${palette[1]})`;
+  } else {
+    card.dataset.lqip = 'solid';
+    card.style.backgroundColor = primary;
+  }
+}
+function isAnimatedPosterCandidate(image) {
+  if (!image || typeof image.url !== 'string') return false;
+  const poster = image.medium_url || image.thumb_url;
+  if (typeof poster !== 'string' || !poster || poster === image.url) return false;
+  return image.mime === 'image/gif' || image.is_animated === true;
+}
+function safeSameOriginMediaUrl(value) {
+  if (typeof value !== 'string' || !value) return null;
+  try {
+    const parsed = new URL(value, location.origin);
+    return parsed.origin === location.origin && ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+}
 function updateCardPreview(card, width = card.getBoundingClientRect().width) {
   const photo = $('img', card); const cover = card.galleryCover;
   const image = card.galleryImage || (cover ? { mime: cover.cover_mime, width: cover.cover_width, height: cover.cover_height, is_panorama: cover.cover_is_panorama,
@@ -1764,6 +1804,10 @@ function updateCardPreview(card, width = card.getBoundingClientRect().width) {
     const rung = [320, 480, 768, 1024].find(size => size >= pixels);
     try { const url = new URL(source, location.origin); if (/\/media\/[a-f0-9]{20}\/medium$/.test(url.pathname)) { url.searchParams.set('preview_width', String(rung)); source = url.href; } } catch {}
   }
+  if (card.classList.contains('animated-card')) {
+    photo.dataset.posterSrc = source;
+    if (card.classList.contains('is-anim-playing')) return;
+  }
   if (photo.getAttribute('src') !== source) photo.src = source;
 }
 function mountPreviewRecovery(photo, container) {
@@ -1779,7 +1823,25 @@ function mountPreviewRecovery(photo, container) {
   const originalLink = container.querySelector('.image-card-link');
   if (originalLink) actions.append(routeLink(canonicalPath(new URL(originalLink.href).pathname, state.site).startsWith('/album/') ? '打开相册' : '打开图片', originalLink.getAttribute('href'), 'button secondary small'));
   message.append(svgIcon('image'), label, actions); container.append(message);
-  photo.addEventListener('load', () => { container.classList.add('image-ready'); container.classList.remove('image-failed'); container.removeAttribute('aria-busy'); message.hidden = true; retry.disabled = false; retry.textContent = retryLabel; if (returnFocus) { (originalLink || container.closest('.viewer-page')?.querySelector('.viewer-fit') || container.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true }); returnFocus = false; } });
+  photo.addEventListener('load', () => {
+    container.classList.add('image-ready');
+    container.classList.remove('image-failed');
+    container.removeAttribute('aria-busy');
+    if (container.dataset.lqip && !container.dataset.lqipState) {
+      setTimeout(() => {
+        if (container.isConnected && container.classList.contains('image-ready') && !container.classList.contains('image-failed')) {
+          container.dataset.lqipState = 'done';
+        }
+      }, 260);
+    }
+    message.hidden = true;
+    retry.disabled = false;
+    retry.textContent = retryLabel;
+    if (returnFocus) {
+      (originalLink || container.closest('.viewer-page')?.querySelector('.viewer-fit') || container.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true });
+      returnFocus = false;
+    }
+  });
   photo.addEventListener('error', () => { if (!photo.getAttribute('src')) return; container.classList.add('image-failed'); container.removeAttribute('aria-busy'); message.hidden = false; retry.disabled = false; retry.textContent = retryLabel; if (returnFocus) { retry.focus({ preventScroll: true }); returnFocus = false; } });
 }
 const copyFeedbackTimers = new WeakMap();
@@ -1894,14 +1956,78 @@ function mountCardCopy(card, image) {
   card.append(wrap);
 }
 
+function mountAnimatedPosterToggle(card, photo, image) {
+  if (!isAnimatedPosterCandidate(image)) return;
+  const animatedUrl = safeSameOriginMediaUrl(image.url);
+  const fallbackPoster = safeSameOriginMediaUrl(image.medium_url || image.thumb_url);
+  if (!animatedUrl || !fallbackPoster || animatedUrl === fallbackPoster) return;
+
+  card.classList.add('animated-card');
+  card.dataset.animated = '1';
+  const badgeText = image.mime === 'image/gif' ? 'GIF' : t('动图');
+  const badge = el('button', 'media-type-badge animated-badge', badgeText);
+  badge.type = 'button';
+  badge.setAttribute('aria-pressed', 'false');
+  let pinned = false;
+  const syncBadgeLabel = (playing) => {
+    const label = t(pinned ? '暂停动图预览' : '播放动图预览');
+    badge.setAttribute('aria-label', `${badgeText} · ${label}`);
+    badge.title = label;
+    badge.setAttribute('aria-pressed', String(pinned));
+    badge.classList.toggle('is-playing', playing);
+  };
+  syncBadgeLabel(false);
+
+  const playAnimated = () => {
+    if (card.classList.contains('sensitive-covered')) return;
+    if (!photo.dataset.posterSrc) {
+      photo.dataset.posterSrc = photo.getAttribute('src') || fallbackPoster;
+    }
+    card.classList.add('is-anim-playing');
+    syncBadgeLabel(true);
+    if (photo.getAttribute('src') !== animatedUrl) photo.src = animatedUrl;
+  };
+  const stopAnimated = () => {
+    pinned = false;
+    card.classList.remove('is-anim-playing');
+    syncBadgeLabel(false);
+    const poster = photo.dataset.posterSrc || fallbackPoster;
+    if (poster && photo.getAttribute('src') !== poster) photo.src = poster;
+  };
+
+  card.addEventListener('pointerenter', (event) => {
+    if (event.pointerType === 'touch' || prefersReducedMotion()) return;
+    playAnimated();
+  });
+  card.addEventListener('pointerleave', () => {
+    if (!pinned) stopAnimated();
+  });
+  const stopBubble = (event) => { event.stopPropagation(); };
+  badge.addEventListener('pointerdown', stopBubble);
+  badge.addEventListener('mousedown', stopBubble);
+  badge.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (pinned) {
+      stopAnimated();
+    } else {
+      pinned = true;
+      playAnimated();
+    }
+  });
+  card.append(badge);
+}
+
 function imageCard(image, index = 99, { selectable = true } = {}) {
   const card = el('article', 'image-card'); card.dataset.id = image.id; card.galleryImage = image;
+  applyPlaceholderBackground(card, image);
   const link = routeLink('', imageViewerPath(image), 'image-card-link'); const photo = el('img');
   photo.alt = image.title || image.filename; photo.loading = index < Math.max(columnCount(), 6) ? 'eager' : 'lazy'; photo.decoding = 'async'; photo.width = image.width; photo.height = image.height;
   if (index < 2) photo.fetchPriority = 'high';
   const overlay = el('div', 'image-overlay'); overlay.append(el('strong', 'image-card-title', image.title || image.filename));
   const meta = el('span', 'image-card-meta', `${image.width} × ${image.height} · ${bytes(image.size)}`); const privacy = effectivePrivacy(image);
   if (privacy !== 'public') meta.append(document.createTextNode(' · ' + privacyName[privacy])); if (image.moderation_status && image.moderation_status !== 'approved') meta.append(document.createTextNode(image.moderation_status === 'pending' ? ' · 待审核' : ' · 未通过审核')); overlay.append(meta); link.append(photo, overlay); if (isVideoMedia(image)) { card.classList.add('video-card'); const badge = el('span', 'media-type-badge', '视频'); badge.prepend(svgIcon('play')); link.append(badge); } card.append(link);
+  mountAnimatedPosterToggle(card, photo, image);
   if (image.owned && selectable) {
     const label = el('label', 'card-select'); const input = el('input'); input.type = 'checkbox'; input.value = image.id; input.dataset.imageId = image.id;
     input.checked = state.selected.has(image.id); input.setAttribute('aria-label', `选择 ${image.title || image.filename}`);
@@ -3085,7 +3211,22 @@ function coverSensitive(container, image, className = '') {
   const button = makeButton('显示敏感内容', 'sensitive-reveal ' + className, event => { event?.preventDefault(); event?.stopPropagation(); container.classList.remove('sensitive-covered'); button.remove(); });
   button.setAttribute('aria-label', '显示这张敏感图片'); container.append(button);
 }
-function appendMediaInformation(about, image) {
+function quoteSearchTerm(value) {
+  return '"' + String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').trim() + '"';
+}
+function buildExifSearchQuery(key, value) {
+  const cleaned = String(value || '').trim();
+  if (!cleaned) return null;
+  if (key === 'model') return `camera:${quoteSearchTerm(cleaned)}`;
+  if (key === 'lens_model') return `lens:${quoteSearchTerm(cleaned)}`;
+  if (key === 'focal_length') {
+    const match = cleaned.match(/^(\d+(?:\.\d+)?)\s*mm$/i);
+    if (!match) return null;
+    return `lens:${quoteSearchTerm(match[1] + 'mm')}`;
+  }
+  return null;
+}
+function appendMediaInformation(about, image, options = {}) {
   if (image.sensitive) about.append(el('p', 'notice', '此图片带有敏感内容标记。'));
   if (image.expires_at) about.append(el('p', 'muted', '到期时间：' + new Date(image.expires_at).toLocaleString('zh-CN')));
   if (image.is_panorama) about.append(el('p', 'muted', '360全景图片 · 可拖动查看，方向键转动，滚轮缩放。'));
@@ -3097,7 +3238,36 @@ function appendMediaInformation(about, image) {
   }
   const labels = { make: '相机厂商', model: '相机型号', software: '处理软件', captured_at: '拍摄时间', exposure_time: '曝光时间', f_number: '光圈', iso: 'ISO', focal_length: '焦距', lens_model: '镜头', exposure_bias: '曝光补偿', flash: '闪光灯', white_balance: '白平衡', focal_length_35mm: '等效35mm焦距' };
   const entries = Object.entries(image.exif || {}).filter(([key, value]) => labels[key] && typeof value === 'string' && value.length < 2000);
-  if (entries.length) { const section = el('section', 'exif-information'); section.append(el('h3', '', '拍摄信息')); const list = el('dl', 'viewer-info'); for (const [key, value] of entries) list.append(el('dt', '', labels[key]), el('dd', '', value)); section.append(list); about.append(section); }
+  if (entries.length) {
+    const section = el('section', 'exif-information');
+    section.append(el('h3', '', '拍摄信息'));
+    const list = el('dl', 'viewer-info');
+    const canSearch = state.features?.search !== false;
+    const onGearSearch = typeof options.onGearSearch === 'function'
+      ? options.onGearSearch
+      : (query) => navigate('/search/images?q=' + encodeURIComponent(query));
+    for (const [key, value] of entries) {
+      list.append(el('dt', '', labels[key]));
+      const dd = el('dd', '');
+      const filterQuery = canSearch ? buildExifSearchQuery(key, value) : null;
+      if (filterQuery) {
+        const filterBtn = el('button', 'exif-filter-link', value);
+        filterBtn.type = 'button';
+        filterBtn.dataset.exifFilter = key === 'model' ? 'camera' : 'lens';
+        filterBtn.dataset.searchQuery = filterQuery;
+        const prefixLabel = key === 'model' ? t('按相机型号搜索') : (key === 'lens_model' ? t('按镜头型号搜索') : t('按焦距搜索镜头'));
+        filterBtn.setAttribute('aria-label', `${prefixLabel}：${value}`);
+        filterBtn.title = `${prefixLabel} (${filterQuery})`;
+        filterBtn.addEventListener('click', () => onGearSearch(filterQuery));
+        dd.append(filterBtn);
+      } else {
+        dd.textContent = value;
+      }
+      list.append(dd);
+    }
+    section.append(list);
+    about.append(section);
+  }
 }
 function displayColumnsKey() { return innerWidth < 768 ? 'mobile' : 'desktop'; }
 function syncColumnControl(columns = $('#gallery-columns')) {

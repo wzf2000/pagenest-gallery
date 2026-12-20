@@ -448,6 +448,51 @@ final class Webhooks
         ];
     }
 
+    public function retryDelivery(string $deliveryId): array
+    {
+        $stmt = $this->app->db->prepare(
+            'SELECT d.id, d.webhook_id, d.event, d.state, w.name AS webhook_name '
+            . 'FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id WHERE d.id = ?'
+        );
+        $stmt->execute([$deliveryId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        $stmt->closeCursor();
+        if (!$row) {
+            throw new HttpError(404, '未找到该 Webhook 投递记录');
+        }
+
+        $now = $this->app->now();
+        $this->app->db->beginTransaction();
+        try {
+            $update = $this->app->db->prepare(
+                "UPDATE webhook_deliveries SET state = 'pending', attempts = 0, next_attempt_at = ?, last_error = '', sent_at = NULL WHERE id = ?"
+            );
+            $update->execute([$now, $deliveryId]);
+            AuditLog::record($this->app, 'webhook.retry', 'webhook_delivery', $deliveryId, [
+                'webhook_id' => $row['webhook_id'],
+                'event' => $row['event'],
+                'previous_state' => $row['state'],
+            ]);
+            $this->app->db->commit();
+        } catch (\Throwable $error) {
+            if ($this->app->db->inTransaction()) {
+                $this->app->db->rollBack();
+            }
+            throw $error;
+        }
+
+        return [
+            'id' => $deliveryId,
+            'webhook_id' => (string) $row['webhook_id'],
+            'event' => (string) $row['event'],
+            'state' => 'pending',
+            'attempts' => 0,
+            'next_attempt_at' => $now,
+            'last_error' => '',
+            'sent_at' => null,
+        ];
+    }
+
     public function listDeliveries(array $params): array
     {
         $pageStr = $params['page'] ?? '1';

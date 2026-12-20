@@ -9,9 +9,11 @@ import {
   listAlbums,
   resolveConfig,
   searchImages,
+  syncDirectory,
   triggerAiAnalyze,
   updateImage,
   uploadFiles,
+  watchDirectory,
 } from './pagenest-client.mjs';
 
 function usage() {
@@ -25,6 +27,7 @@ function usage() {
     '',
     'Commands:',
     '  upload <file...> [--album <id>] [--visibility public|unlisted|private] [--title <t>] [--description <d>] [--format url|markdown|json]',
+    '  sync <dir> [--album <id>] [--recursive] [--watch] [--visibility public|unlisted|private] [--state <file>] [--dry-run] [--json]',
     '  search <query> [--scope public|mine] [--limit <n>] [--page <n>] [--sort newest|oldest|title|size] [--json]',
     '  get <id> [--json]',
     '  update <id> [--title <t>] [--description <d>] [--visibility public|unlisted|private] [--album <id>] [--tags a,b] [--favorite true|false] [--json]',
@@ -60,6 +63,18 @@ function parseArgs(argv) {
     }
     if (arg === '--json') {
       flags.json = true;
+      continue;
+    }
+    if (arg === '--recursive') {
+      flags.recursive = true;
+      continue;
+    }
+    if (arg === '--watch') {
+      flags.watch = true;
+      continue;
+    }
+    if (arg === '--dry-run') {
+      flags.dryRun = true;
       continue;
     }
     if (arg.startsWith('--')) {
@@ -115,6 +130,51 @@ async function main() {
     } else {
       process.stdout.write(`${items.map((item) => item.url).join('\n')}\n`);
     }
+    return;
+  }
+
+  if (command === 'sync') {
+    const dir = positionals[1];
+    if (!dir) {
+      throw new PageNestError('Usage: sync <dir> [--album <id>] [--recursive] [--watch] [--visibility public|unlisted|private] [--state <file>] [--dry-run] [--json]', { code: 'INVALID_ARGS' });
+    }
+    const syncOptions = {
+      albumId: flags.album,
+      recursive: Boolean(flags.recursive),
+      visibility: flags.visibility || 'public',
+      statePath: flags.state,
+      dryRun: Boolean(flags.dryRun),
+    };
+    const printSummary = (result) => {
+      if (flags.json) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else if (!result.ok && result.error) {
+        process.stderr.write(`Sync error: ${result.error}\n`);
+      } else if (result.dry_run) {
+        process.stdout.write(
+          `Dry run: ${result.would_upload} would upload, ${result.skipped_cache} skipped (cache), ${result.skipped_preflight} skipped (preflight), ${result.albums_to_create.length} albums to create.\n`,
+        );
+      } else {
+        process.stdout.write(
+          `Synced ${result.directory}: ${result.uploaded} uploaded, ${result.skipped_cache} skipped (cache), ${result.skipped_preflight} skipped (preflight), ${result.albums_created.length} albums created.\n`,
+        );
+      }
+    };
+    if (flags.watch) {
+      const handle = await watchDirectory(config, dir, syncOptions, printSummary);
+      await new Promise((resolveStop) => {
+        const stop = () => {
+          handle.close();
+          resolveStop();
+        };
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+      });
+      return;
+    }
+    const result = await syncDirectory(config, dir, syncOptions);
+    printSummary(result);
+    if (!result.ok) process.exitCode = 1;
     return;
   }
 

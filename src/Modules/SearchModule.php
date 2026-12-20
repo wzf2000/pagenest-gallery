@@ -261,6 +261,12 @@ final class SearchModule
                         . '))';
                     array_push($params, $like, $like, $like);
                     break;
+                case 'lens':
+                    $like = '%' . self::escapeLike($value) . '%';
+                    $clauses[] = "(COALESCE(i.exif_mode, 'preserve') = 'preserve' AND json_valid(i.exif_json) = 1 AND "
+                        . "COALESCE(json_extract(i.exif_json, '$.lens_model'), '') LIKE ? ESCAPE '\\')";
+                    $params[] = $like;
+                    break;
                 case 'mime':
                     if ($value === 'image' || $value === 'video') {
                         $clauses[] = "i.mime LIKE '" . $value . "/%'";

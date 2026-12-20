@@ -39,7 +39,10 @@ const ACTION_LABELS = {
   'webhook.update': '更新 Webhook',
   'webhook.delete': '删除 Webhook',
   'webhook.test': '测试发送 Webhook',
+  'webhook.retry': '重试 Webhook 投递',
   'diagnostics.check': '系统完整性与统计自检',
+  'diagnostics.retry_queue': '批量重试失败队列任务',
+  'diagnostics.backup': '下载数据库在线热备',
   'tag.merge': '合并标签',
   'tag.prune_unused': '清理未使用标签',
 };
@@ -61,7 +64,7 @@ function formatDetailValue(value) {
 }
 
 export async function renderAuditAdmin(ctx, content, version) {
-  const { state, api, el, t, makeButton } = ctx;
+  const { state, api, el, t, makeButton, notify } = ctx;
   const active = () => content.isConnected && state.routeVersion === version && state.user?.role === 'admin';
 
   const params = new URLSearchParams(location.search);
@@ -144,6 +147,50 @@ export async function renderAuditAdmin(ctx, content, version) {
         void load();
       }));
     }
+
+    const exportAudit = async (format, button) => {
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        const qs = new URLSearchParams({ format });
+        if (action) qs.set('action', action);
+        if (actor) qs.set('actor', actor);
+        if (query) qs.set('q', query);
+        const response = await fetch('/api/manage/audit/export?' + qs.toString(), {
+          credentials: 'same-origin',
+          headers: { Accept: format === 'csv' ? 'text/csv, application/json' : 'application/json' },
+        });
+        if (!response.ok) {
+          const errJson = await response.json().catch(() => null);
+          throw new Error(errJson?.error?.message || `${t('导出审计日志失败')} (${response.status})`);
+        }
+        const disposition = response.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename="([^"]+)"/i);
+        const filename = match ? match[1] : `pagenest-audit.${format}`;
+        const blob = await response.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = el('a');
+        anchor.href = objectUrl;
+        anchor.download = filename;
+        anchor.hidden = true;
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        notify?.(`${t('审计日志已导出')} (${format.toUpperCase()})`);
+      } catch (error) {
+        notify?.(error?.message || t('导出审计日志失败'), 'error');
+      } finally {
+        button.disabled = false;
+      }
+    };
+    const exportCsvBtn = makeButton(t('导出 CSV'), 'secondary small', () => exportAudit('csv', exportCsvBtn));
+    exportCsvBtn.id = 'audit-export-csv-btn';
+    const exportJsonBtn = makeButton(t('导出 JSON'), 'secondary small', () => exportAudit('json', exportJsonBtn));
+    exportJsonBtn.id = 'audit-export-json-btn';
+    const exportActions = el('div', 'pg-audit-export-actions');
+    exportActions.append(exportCsvBtn, exportJsonBtn);
+    filterForm.append(exportActions);
     filterForm.addEventListener('submit', (event) => {
       event.preventDefault();
       action = actionSelect.value.trim();

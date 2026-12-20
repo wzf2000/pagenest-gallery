@@ -366,3 +366,16 @@ All `/api/manage/ai*` routes and `/api/images/:id/ai-analyze` return `403` when 
   - `POST /api/shares` and `PATCH /api/shares/:id` accept `watermark_mode` (`none|corner|tiled`; invalid -> `422`; non-`none` when `watermarks` is disabled -> `403`) and `watermark_text` (trimmed `<= 48` chars; longer -> `422`).
   - `GET /api/shares` returns `watermark_mode` and `watermark_text`; `GET /api/s/:token` returns `share.watermark_mode` without leaking internal paths.
   - `GET|HEAD /s/:token/media/:id/medium` dynamically applies `corner` or `tiled` GD watermark strictly for static `JPEG`/`PNG`/`WebP` images (videos and GIFs pass through), skips OSS/S3 presigned redirects, stores bounded cache in `var_dir/cache/wm/` (max 250 files / 128 MiB), emits `ETag` + `If-None-Match` (`304 Not Modified`) with `Cache-Control: private, no-cache, must-revalidate` and `X-Content-Type-Options: nosniff`, and never mutates stored `original`/`medium`/`thumb` files.
+
+## Post-v3.1.0 Wave K Additions (`schema 11`, Zero DDL)
+
+- **Search Operator `lens:`**: `SearchQuery` and `SearchModule` support parameterized `lens:` matching against `exif_json.lens_model` (only when `exif_mode='preserve'`), usable on `/search/images` and Smart Albums.
+- **Dead-Letter Queue Retry**:
+  - `POST /api/manage/webhooks/deliveries/:id/retry`: Admin browser + CSRF + `webhooks` feature flag; resets delivery to `state='pending'`, `attempts=0`, `next_attempt_at=now`, `last_error=''`, `sent_at=NULL` (`404` if missing; `AuditLog`: `webhook.retry`).
+  - `POST /api/manage/diagnostics/retry-queue`: Admin browser + CSRF with `{ "queue": "webhook_deliveries" | "ai_jobs" | "storage_cleanup" }` (invalid -> `422`); resets matching failed rows to pending (`AuditLog`: `diagnostics.retry_queue`) -> `{ ok, queue, requeued_count }`.
+- **Audit Log Streaming Export**:
+  - `GET /api/manage/audit/export?format=csv|json`: Admin browser-only streaming export reusing `action`, `actor`, and `q` filters (bounded at 10,000 rows; invalid format -> `422`). CSV output uses RFC 4180 quoting and neutralizes formula prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) with a leading single quote `'`.
+- **Online Hot SQLite Backup**:
+  - `POST /api/manage/diagnostics/backup`: Admin browser + CSRF + rate-limited (`5/hr`); generates temporary `VACUUM INTO` snapshot in `var_dir/tmp/`, verifies `PRAGMA quick_check`, logs `diagnostics.backup`, streams `application/vnd.sqlite3` with `Cache-Control: no-store`, and unlinks all temp files inside `finally`.
+- **Upload Preflight Bearer Auth**:
+  - `POST /api/uploads/preflight` explicitly enforces `upload` API key scope (`403` for read-only tokens) while continuing to require CSRF on cookie-authenticated browser sessions.

@@ -89,6 +89,7 @@ PY_TESTS=(
   tests/v38-ops-upload.py
   tests/v39-proofing-drops.py
   tests/v40-sessions-watermarks.py
+  tests/v41-ux-ops-sync.py
 )
 if [[ "$MODE" == "--full" ]]; then
   PY_TESTS+=(
