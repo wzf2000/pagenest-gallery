@@ -36,6 +36,9 @@ final class AuditLog
         'user.quota_update',
         'api_key.create',
         'api_key.revoke',
+        'api_key.revoke_all',
+        'session.revoke',
+        'session.revoke_others',
         'auth.password_change',
         'ip_ban.create',
         'ip_ban.delete',
@@ -48,6 +51,12 @@ final class AuditLog
         'share.revoke',
         'share.restore',
         'share.delete',
+        'share.proofing_save_album',
+        'drop.create',
+        'drop.update',
+        'drop.revoke',
+        'drop.restore',
+        'drop.upload',
         'webhook.create',
         'webhook.update',
         'webhook.delete',
@@ -55,6 +64,9 @@ final class AuditLog
         'ai.settings_update',
         'ai.backfill',
         'ai.analyze',
+        'diagnostics.check',
+        'tag.merge',
+        'tag.prune_unused',
     ];
 
     public static function available(PDO $db): bool

@@ -26,6 +26,8 @@ function iconSvg(name) {
     sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z'],
     map: ['M12 21s-6-5.2-6-10a6 6 0 1 1 12 0c0 4.8-6 10-6 10Z', 'M12 13a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z'],
     chart: ['M3 3v18h18', 'M7 16v-4', 'M12 16V8', 'M17 16v-6'],
+    activity: ['M22 12h-4l-3 9L9 3l-3 9H2'],
+    monitor: ['M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z', 'M8 21h8', 'M12 17v4'],
   };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({
@@ -541,6 +543,16 @@ export function createCommandPalette({
         icon: 'database',
         keywords: 'storage quota space duplicate 存储 配额 空间 重复',
       });
+      if (state.features.accounts) {
+        navRoutes.push({
+          id: 'nav-sessions',
+          title: t('设备与会话'),
+          subtitle: '/settings/sessions',
+          path: '/settings/sessions',
+          icon: 'monitor',
+          keywords: 'sessions devices logout revoke api keys 设备 会话 下线 退出 登录 安全',
+        });
+      }
       navRoutes.push({
         id: 'nav-settings',
         title: t('个人设置'),
@@ -558,6 +570,16 @@ export function createCommandPalette({
           icon: 'shield',
           keywords: 'manage admin moderation 管理 审核',
         });
+        if (state.user.role === 'admin') {
+          navRoutes.push({
+            id: 'nav-diagnostics',
+            title: t('系统诊断'),
+            subtitle: '/manage/diagnostics',
+            path: '/manage/diagnostics',
+            icon: 'activity',
+            keywords: 'diagnostics health queue sqlite disk php 诊断 健康 队列 数据库 磁盘 自检',
+          });
+        }
         if (state.user.role === 'admin' && state.features.webhooks) {
           navRoutes.push({
             id: 'nav-webhooks',

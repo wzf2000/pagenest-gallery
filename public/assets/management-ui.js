@@ -1,5 +1,6 @@
 // Independently implemented management views. All dynamic content uses DOM text.
 import { formatQuotaLabel } from './ui/storage-ui.js';
+import { openConfirmModal } from './ui/settings-shell.js';
 
 const statusNames = { approved: '已通过', pending: '待审核', rejected: '已拒绝' };
 const roleNames = { user: '用户', manager: '内容管理员', admin: '管理员' };
@@ -609,16 +610,157 @@ export async function mountManagement(ctx, view, route = location.pathname) {
 
   async function metadata(type) {
     if (!features[type]) { content.replaceChildren(u.el('section', 'pg-settings-card', u.el('p', 'muted', '该功能已关闭。'))); return; }
-    const label = type === 'tags' ? '标签' : '分类';
-    const result = await request('/api/' + type + (type === 'tags' ? '?include_empty=1' : '')); if (!active()) return;
+    const isTags = type === 'tags';
+    const label = isTags ? '标签' : '分类';
+    const result = await request('/api/' + type + (isTags ? '?include_empty=1' : '')); if (!active()) return;
+    const items = Array.isArray(result.items) ? result.items : [];
     const card = u.el('section', 'pg-settings-card pg-settings-card-wide');
-    card.append(u.cardHead(label + '管理', `创建、编辑与整理公开${label}。`));
+    card.append(u.cardHead(label + '管理', isTags ? '创建、编辑、合并与清理公开标签。' : `创建、编辑与整理公开${label}。`));
     const editor = u.el('div', 'management-page-editor'); editor.id = 'management-metadata-editor';
+    const topActions = u.el('div', 'action-row pg-taxonomy-toolbar');
     const create = u.button('创建' + label, () => editMetadata(null), 'primary'); create.id = 'management-create-' + type;
-    card.append(u.el('div', 'action-row', create), editor);
-    const table = u.table(['名称', '描述', '公开图片数', '操作']);
-    for (const item of result.items) {
-      const row = u.el('tr'); const actions = u.el('div', 'action-row manage-actions');
+    topActions.append(create);
+
+    let pruneBtn = null;
+    if (isTags) {
+      pruneBtn = u.button(ctx.t('清理未使用标签'), async () => {
+        if (!active()) return;
+        pruneBtn.disabled = true;
+        try {
+          const preview = await request('/api/tags/prune-unused', { method: 'POST', body: { dry_run: true } });
+          if (!active()) return;
+          const count = Number(preview.count || 0);
+          if (count === 0) {
+            ctx.notify(ctx.t('没有可清理的未使用孤立标签'));
+            return;
+          }
+          const namesPreview = Array.isArray(preview.names) ? preview.names.slice(0, 12).join('、') : '';
+          const suffix = preview.names?.length > 12 ? ` …` : '';
+          await openConfirmModal(ctx, {
+            title: '清理未使用标签',
+            message: `${ctx.t('检测到')} ${count} ${ctx.t('个未被任何图片、相册或用户引用的孤立标签')}：${namesPreview}${suffix}`,
+            notice: ctx.t('确认后将永久移除这些孤立标签，不会影响任何图片或相册。'),
+            confirmLabel: '确认清理',
+            cancelLabel: '取消',
+            danger: true,
+            onConfirm: async () => {
+              const done = await request('/api/tags/prune-unused', { method: 'POST', body: { dry_run: false } });
+              ctx.notify(`${ctx.t('已清理')} ${Number(done.count || 0)} ${ctx.t('个未使用标签')}`);
+              if (active()) await metadata('tags');
+            },
+          });
+        } catch (caught) {
+          if (active() && caught?.name !== 'AbortError') u.error(card, caught);
+        } finally {
+          if (pruneBtn.isConnected) pruneBtn.disabled = false;
+        }
+      }, 'secondary');
+      pruneBtn.id = 'tag-prune-unused-btn';
+      topActions.append(pruneBtn);
+    }
+    card.append(topActions, editor);
+
+    const selectedIds = new Set();
+    let mergeForm = null;
+    let mergeTarget = null;
+    let mergeSubmit = null;
+    let mergeHint = null;
+    let selectAll = null;
+    const tagCheckboxes = [];
+
+    function syncMergeControls() {
+      if (!isTags || !mergeForm || !mergeTarget || !mergeSubmit) return;
+      const targetId = mergeTarget.value;
+      const effectiveSources = [...selectedIds].filter((id) => id !== targetId);
+      const valid = Boolean(targetId) && effectiveSources.length >= 1;
+      mergeSubmit.disabled = !valid;
+      if (selectAll) {
+        selectAll.checked = items.length > 0 && selectedIds.size === items.length;
+        selectAll.indeterminate = selectedIds.size > 0 && selectedIds.size < items.length;
+      }
+      if (mergeHint) {
+        if (!selectedIds.size) {
+          mergeHint.textContent = ctx.t('在下方表格勾选至少一个源标签，再选择要保留的目标标签。');
+        } else if (!targetId) {
+          mergeHint.textContent = `${ctx.t('已选择')} ${selectedIds.size} ${ctx.t('个标签')}，${ctx.t('请选择目标标签。')}`;
+        } else if (!effectiveSources.length) {
+          mergeHint.textContent = ctx.t('源标签不能与目标标签相同，请另选目标标签。');
+        } else {
+          const targetName = items.find((item) => item.id === targetId)?.name || '';
+          mergeHint.textContent = `${ctx.t('将合并')} ${effectiveSources.length} ${ctx.t('个源标签至')}「${targetName}」`;
+        }
+      }
+    }
+
+    if (isTags && items.length >= 2) {
+      mergeForm = u.el('form', 'pg-tag-merge-form');
+      mergeForm.id = 'tag-merge-form';
+      const mergeRow = u.el('div', 'pg-tag-merge-row');
+      const targetLabel = u.el('label', '', ctx.t('合并所选标签到目标标签'));
+      targetLabel.htmlFor = 'tag-merge-target';
+      mergeTarget = u.el('select');
+      mergeTarget.id = 'tag-merge-target';
+      mergeTarget.name = 'target_id';
+      const emptyOpt = u.el('option', '', ctx.t('请选择目标标签…'));
+      emptyOpt.value = '';
+      mergeTarget.append(emptyOpt);
+      for (const item of items) {
+        const opt = u.el('option', '', `${item.name} (${Number(item.image_count || 0)})`);
+        opt.value = item.id;
+        mergeTarget.append(opt);
+      }
+      mergeTarget.addEventListener('change', syncMergeControls);
+      mergeSubmit = u.el('button', 'button primary small', ctx.t('合并所选标签'));
+      mergeSubmit.type = 'submit';
+      mergeSubmit.id = 'tag-merge-submit';
+      mergeSubmit.disabled = true;
+      mergeRow.append(targetLabel, mergeTarget, mergeSubmit);
+      mergeHint = u.el('p', 'muted form-hint pg-tag-merge-hint');
+      mergeHint.id = 'tag-merge-hint';
+      mergeHint.setAttribute('role', 'status');
+      mergeForm.append(mergeRow, mergeHint);
+      u.submit(mergeForm, async () => {
+        const targetId = mergeTarget.value;
+        const sourceIds = [...selectedIds].filter((id) => id !== targetId);
+        if (!targetId || !sourceIds.length) {
+          throw new Error(ctx.t('请选择至少一个源标签和不同的目标标签。'));
+        }
+        const merged = await request('/api/tags/merge', {
+          method: 'POST',
+          body: { source_ids: sourceIds, target_id: targetId },
+        });
+        if (!active()) return;
+        ctx.notify(`${ctx.t('已合并')} ${Number(merged.merged_count || sourceIds.length)} ${ctx.t('个标签')}，${ctx.t('更新图片索引')} ${Number(merged.affected_images || 0)}`);
+        await metadata('tags');
+      }, syncMergeControls);
+      card.append(mergeForm);
+      syncMergeControls();
+    }
+
+    const headings = isTags ? ['', '名称', '描述', '公开图片数', '操作'] : ['名称', '描述', '公开图片数', '操作'];
+    const table = u.table(headings);
+    if (isTags) {
+      const firstTh = table.wrapper.querySelector('thead th');
+      if (firstTh) {
+        firstTh.className = 'pg-tag-check-col';
+        selectAll = u.el('input');
+        selectAll.type = 'checkbox';
+        selectAll.id = 'tag-select-all';
+        selectAll.setAttribute('aria-label', ctx.t('全选标签'));
+        selectAll.addEventListener('change', () => {
+          selectedIds.clear();
+          if (selectAll.checked) items.forEach((entry) => selectedIds.add(entry.id));
+          tagCheckboxes.forEach((cb) => { cb.checked = selectedIds.has(cb.dataset.tagId); });
+          syncMergeControls();
+        });
+        firstTh.append(selectAll);
+      }
+    }
+
+    for (const item of items) {
+      const row = u.el('tr');
+      row.dataset.tagId = item.id;
+      const actions = u.el('div', 'action-row manage-actions');
       actions.append(u.button('编辑', () => editMetadata(item)), u.button('删除', async () => {
         if (!confirm('确定删除此' + label + '？图片本身会保留。')) return;
         await safely(async () => {
@@ -626,11 +768,27 @@ export async function mountManagement(ctx, view, route = location.pathname) {
           if (active()) { ctx.notify(label + '已删除'); await metadata(type); }
         });
       }, 'danger small'));
-      const link = type === 'tags' && !item.image_count ? u.el('span', '', item.name) : ctx.routeLink(item.name, '/' + (type === 'tags' ? 'tag' : 'category') + '/' + item.id);
-      row.append(u.cell(link), u.cell(item.description), u.cell(item.image_count), u.cell(actions)); table.body.append(row);
+      const link = isTags && !item.image_count ? u.el('span', '', item.name) : ctx.routeLink(item.name, '/' + (isTags ? 'tag' : 'category') + '/' + item.id);
+      if (isTags) {
+        const cb = u.el('input', 'tag-select-checkbox');
+        cb.type = 'checkbox';
+        cb.dataset.tagId = item.id;
+        cb.setAttribute('aria-label', `${ctx.t('选择标签')}：${item.name}`);
+        cb.addEventListener('change', () => {
+          if (cb.checked) selectedIds.add(item.id);
+          else selectedIds.delete(item.id);
+          syncMergeControls();
+        });
+        tagCheckboxes.push(cb);
+        const checkTd = u.cell(cb);
+        checkTd.className = 'pg-tag-check-col';
+        row.append(checkTd);
+      }
+      row.append(u.cell(link), u.cell(item.description), u.cell(item.image_count), u.cell(actions));
+      table.body.append(row);
     }
     card.append(table.wrapper);
-    if (!result.items.length) card.append(u.el('p', 'muted', '还没有' + label + '。'));
+    if (!items.length) card.append(u.el('p', 'muted', '还没有' + label + '。'));
     content.replaceChildren(card);
     function editMetadata(item) {
       editor.replaceChildren(u.el('h3', '', (item ? '编辑' : '创建') + label));

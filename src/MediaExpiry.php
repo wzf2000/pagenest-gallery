@@ -22,9 +22,12 @@ final class MediaExpiry
         $q->execute([$now, $now, $now, $now]);
         $counts = $q->fetch() ?: [];
         $expired = (int) ($counts['total'] ?? 0);
+        $purgedSessions = UserSessions::purgeExpired($this->app->db, $now, false);
+        $purgedWatermarkCache = ShareWatermark::purgeExpiredCache($this->app->config['var_dir'], false);
         $report = ['ok' => true, 'mode' => $execute ? 'execute' : 'dry-run', 'expired' => $expired,
             'expired_media' => (int) ($counts['media_due'] ?? 0), 'expired_trash' => (int) ($counts['trash_due'] ?? 0),
             'selected' => min($limit, $expired), 'deleted_images' => 0, 'purged_trash_images' => 0, 'queued_objects' => 0,
+            'purged_sessions' => $purgedSessions, 'purged_watermark_cache' => $purgedWatermarkCache,
             'failed_images' => 0, 'cleanup' => null, 'business_writes_performed' => false];
         if (!$execute) return $report;
         $lockPath = $this->app->config['var_dir'] . '/media-expiry.lock';
@@ -75,7 +78,11 @@ final class MediaExpiry
             // Object failures do not restore a deleted/expired image. Its
             // queue record retains the pinned profile and is safely retried.
             if ($cleanupLimit > 0) $report['cleanup'] = (new StorageManager($this->app))->runCleanup($cleanupLimit);
-            if (($report['cleanup']['removed'] ?? 0) > 0 || ($report['cleanup']['failed'] ?? 0) > 0) $report['business_writes_performed'] = true;
+            $report['purged_sessions'] = UserSessions::purgeExpired($this->app->db, $now, true);
+            $report['purged_watermark_cache'] = ShareWatermark::purgeExpiredCache($this->app->config['var_dir'], true);
+            if (($report['cleanup']['removed'] ?? 0) > 0 || ($report['cleanup']['failed'] ?? 0) > 0 || $report['purged_sessions'] > 0 || $report['purged_watermark_cache'] > 0) {
+                $report['business_writes_performed'] = true;
+            }
             $report['ok'] = $report['failed_images'] === 0 && (($report['cleanup']['failed'] ?? 0) === 0);
             return $report;
         } finally {

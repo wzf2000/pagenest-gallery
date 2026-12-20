@@ -10,7 +10,7 @@ use PDO;
 final class Webhooks
 {
     public const PROVIDERS = ['custom', 'feishu', 'telegram', 'discord'];
-    public const EVENTS = ['image.uploaded', 'image.deleted', 'image.moderated', 'share.created', 'quota.warning'];
+    public const EVENTS = ['image.uploaded', 'image.deleted', 'image.moderated', 'share.created', 'share.proofing_updated', 'quota.warning'];
     public const TEST_EVENT = 'webhook.test';
     public const MAX_ATTEMPTS = 5;
     private const TIMEOUT_SECONDS = 10;

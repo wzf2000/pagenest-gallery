@@ -68,9 +68,9 @@ Atomically flip `current` back to the previous retained code release and reload 
 ./scripts/deploy.sh --rollback --confirm-production
 ```
 
-### 5. Upgrading Existing `schema 7` / `schema 8` / `schema 9` Databases to `schema 10` (`v3.7`)
+### 5. Upgrading Existing `schema 7` / `schema 8` / `schema 9` / `schema 10` Databases to `schema 11` (`v3.1.0`)
 
-Before switching production traffic (or right after deploying the release before opening public requests), back up and migrate the SQLite database explicitly with `APP_VAR_DIR` pointing to the private runtime directory (`bin/migrate.php` handles `schema 7 → 8 → 9 → 10`, `8 → 9 → 10`, and `9 → 10` atomically):
+Before switching production traffic (or right after deploying the release before opening public requests), back up and migrate the SQLite database explicitly with `APP_VAR_DIR` pointing to the private runtime directory (`bin/migrate.php` handles `schema 7 → 8 → 9 → 10 → 11`, `8 → 9 → 10 → 11`, `9 → 10 → 11`, and `10 → 11` atomically):
 
 ```sh
 # 1. Inspect current schema version and integrity (read-only)
@@ -133,7 +133,7 @@ APP_VAR_DIR=/srv/new-gallery/private/runtime \
 
 Install the maintenance unit templates from `deploy/systemd/` as needed:
 
-- **Core Maintenance (`gallery-img-maintain.timer`)**: runs `bin/media-expiry.php --execute` (including soft-delete Recycle Bin purge) and `bin/storage-cleanup.php` + `bin/uploads-cleanup.php`.
+- **Core Maintenance (`gallery-img-maintain.timer`)**: runs `bin/media-expiry.php --execute` (including soft-delete Recycle Bin purge, expired/30-day-revoked `user_sessions` purge, and >14-day `var_dir/cache/wm/` watermark cache cleanup) and `bin/storage-cleanup.php` + `bin/uploads-cleanup.php`.
 - **Async Webhooks (`deploy/systemd/gallery-img-webhook.{service,timer}.example`)**: runs `bin/webhook-deliver.php --limit=50` every 30s when `webhooks` is enabled.
 - **Optional AI Vision & OCR (`deploy/systemd/gallery-img-ai.{service,timer}.example`)**: runs `bin/ai-worker.php --limit=10` every 30s (exits immediately as a no-op unless `ai_tagging => true`).
 
@@ -148,8 +148,10 @@ sudo systemctl enable --now gallery-img-webhook.timer
 sudo systemctl enable --now gallery-img-ai.timer
 ```
 
-### 9. Reverse-Proxy Notes for Waves E–G Features
+### 9. Reverse-Proxy Notes for Waves E–J Features
 
 - **Embed Widgets (`embed_widgets => true`)**: Do not override `X-Frame-Options` globally in Nginx with `add_header ... always;` if you want `/embed/album/:id` and `/embed/s/:token` to remain iframe-embeddable. PageNest already emits `X-Frame-Options: DENY` and `frame-ancestors 'none'` on every other route and every error response, and emits `frame-ancestors *` strictly on `200 OK` `/embed/*` responses.
 - **Public Atom Feeds (`rss_feeds => true`)**: `/feed.xml` and `/user/:username/feed.xml` emit `Cache-Control: public, max-age=60` and weak `ETag` headers for conditional `304 Not Modified` responses. Disable via `APP_FEATURES='{"rss_feeds":false}'`; private-site mode (`APP_SITE_PRIVATE=1`) automatically returns `404` and omits HTML auto-discovery tags.
 - **Privacy GPS Map (`photo_map => true`)**: `/map` uses strictly embedded self-hosted SVG continent paths (zero external tile hosts) and requires zero CSP relaxations. `users.store_location` defaults to `0` (OFF) for every account.
+- **Write-Only Drop Links (`drop_links => true`)**: `/drop/:token` accepts guest uploads bounded by `max_upload_bytes` and per-drop byte/file quotas. Ensure reverse-proxy `client_max_body_size` matches your configured upload ceiling.
+- **Dynamic Share Watermarks (`watermarks => true`)**: Watermarked `/s/:token/media/:id/medium` requests are rendered via PHP GD (with built-in bitmap fallback requiring zero system fonts) and cached atomically under `<APP_VAR_DIR>/cache/wm/` (bounded at 250 files / 128 MiB). Optional system CJK TTF fonts improve CJK watermark rendering; no external services or buckets need public ACLs.

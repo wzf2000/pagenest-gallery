@@ -271,9 +271,9 @@ All `/api/manage/ai*` routes and `/api/images/:id/ai-analyze` return `403` when 
 
 - `imageView()` adds `captured_at`, `ai_caption`, and `ocr_text` (and `GET /api/images/:id` adds `ai_job` for owner/admin when `ai_tagging` is enabled).
 
-### Schema 8 / 9 / 10 CLI Workers (`bin/`)
+### Schema 8 / 9 / 10 / 11 CLI Workers (`bin/`)
 
-- `bin/migrate.php [--check | --backup-only | --execute] [--var=/abs/dir]` (supports `schema 7/8/9 → 10` verified backups and transactional upgrades)
+- `bin/migrate.php [--check | --backup-only | --execute] [--var=/abs/dir]` (supports `schema 7/8/9/10 → 11` verified backups and transactional upgrades)
 - `bin/rebuild-search-index.php [--dry-run | --execute] [--var=/abs/dir]`
 - `bin/rebuild-derivatives.php [--dry-run | --execute] [--limit=50] [--var=/abs/dir]` (Wave A legacy PNG → WebP derivative backfill)
 - `bin/backfill-visual-index.php [--dry-run | --execute] [--limit=200] [--var=/abs/dir]` (Wave C GD dHash + 5-color palette backfill)
@@ -336,3 +336,33 @@ All `/api/manage/ai*` routes and `/api/images/:id/ai-analyze` return `403` when 
   - Emits `Content-Type: application/atom+xml; charset=utf-8`, `Cache-Control: public, max-age=60`, weak `ETag` supporting `If-None-Match` (`304 Not Modified`), `ENT_XML1` escaping with illegal XML control-character stripping, and `<link rel="enclosure">` pointing to `medium` previews.
   - `GET /api/users/:username` adds additive `feed_url` (`"/user/<username>/feed.xml"` when publicly discoverable, otherwise `null`). Public HTML shells inject `<link rel="alternate" type="application/atom+xml" title="..." href="/feed.xml">` only when `rss_feeds` is enabled and `APP_SITE_PRIVATE=0`.
 - **Multi-Format Batch Link Exporter (`public/assets/ui/bulk-export-links.js`)**: Pure client-side `<dialog id="bulk-links-dialog">` launched from `#bulk-toolbar` (`#bulk-export-links-btn`), exporting selected items as Direct URL, Markdown, HTML `<img>` (`loading="lazy"`, safe attribute escaping), BBCode, pretty JSON, or RFC 4180 CSV across `original` / `medium` / `thumb` / `viewer` URL variants with copy and `.txt`/`.json`/`.csv` download.
+
+## Post-v3.0.0 Waves H–J Additions (`schema 10` → `schema 11`, `v3.1.0`)
+
+### Wave H (`v3.8`, `schema 10`, Zero DDL) — Diagnostics, Tag Hygiene & Upload Preflight
+- **System Diagnostics (`/manage/diagnostics`)**: Admin browser-only `GET /api/manage/diagnostics` (PHP runtime/extensions, codec probes, SQLite DB/`-wal`/`-shm` sizes, `var_dir` free disk, queue depths across `storage_cleanup`, `webhook_deliveries`, `ai_jobs`, `account_mail_outbox`, `upload_jobs`) and `POST /api/manage/diagnostics/check` (read-only `PRAGMA quick_check` + `StatsRepair::inspect()`, `AuditLog`: `diagnostics.check`).
+- **Tag Merge & Orphan Pruning**: Admin transactional `POST /api/tags/merge` (`{source_ids[], target_id}` -> merges `image_tags`, `album_tags`, `user_tags`, runs `SearchIndex::syncMany()`, records `tag.merge`) and `POST /api/tags/prune-unused` (records `tag.prune_unused`).
+- **Zero-Byte Upload Preflight**: Rate-limited `POST /api/uploads/preflight` (`{hashes:[{sha256,size}]}`, max 50) returns owned matching image IDs so duplicate uploads skip transfer; `ChunkUploads::create()` honors configured `max_upload_bytes` (capped at `256 MiB`).
+
+### Wave I (`v3.9`, `schema 11`) — Client Proofing, Write-Only Drop Links & Share Insights
+- **Unified `schema 11` (`schema/011-v39/001-proofing-drops-sessions.sql`, `Gallery\Schema11`)**: Adds `share_links.{allow_proofing,proofing_max_picks,watermark_mode,watermark_text}`, `share_proofing_picks`, `drop_links`, `share_daily_stats`, and `user_sessions`.
+- **Client Proofing (`client_proofing => true`)**:
+  - `POST /api/s/:token/proofing` (anonymous visitor session + signed HttpOnly cookie + CSRF + rate limit): `{image_id, picked?, rating?: 0..5, comment?, client_label?}`; emits webhook `share.proofing_updated`.
+  - Owner endpoints: `GET /api/shares/:id/proofing`, `POST /api/shares/:id/proofing/save-album`, `POST /api/shares/:id/proofing/zip` (`zip_export => true`).
+- **Collaborative Write-Only Drop Links (`drop_links => true`)**:
+  - Owner endpoints: `GET/POST /api/drops`, `PATCH/DELETE /api/drops/:id`.
+  - Public write-only endpoints (`noindex`, `no-referrer`, zero read access to album contents): `GET /api/drop/:token`, `POST /api/drop/:token/unlock`, `POST /api/drop/:token/upload` (enforces caps, quota, rate limits, default `require_moderation = 1`).
+- **Zero-Tracker Daily Share Insights**: `GET /api/shares/:id/insights?days=7..90` returns UTC daily aggregate `views`/`downloads` (zero IPs/fingerprints).
+
+### Wave J (`v4.0`, `schema 11`, Zero New DDL) — Active Sessions & Non-Destructive Share Watermarks
+- **Active Sessions & Device Control (`Gallery\UserSessions`, `Gallery\Modules\SessionsModule`)**:
+  - All endpoints require `accounts => true`, browser session auth (Bearer API keys rejected with `400`), and CSRF on mutations (`403`).
+  - `GET /api/account/sessions`: lists active non-expired, non-revoked sessions ordered by `is_current DESC, last_seen_at DESC` with `id, device_label, os, browser, ip_address, user_agent, created_at, last_seen_at, expires_at, is_current` (never exposes `session_hash`), plus `active_api_keys_count`.
+  - `DELETE /api/account/sessions/:id`: revokes one owned session (`404` for other users or missing; logs out caller if revoking self); `AuditLog`: `session.revoke`.
+  - `POST /api/account/sessions/revoke-others`: revokes all other active sessions without resetting password or signing out caller -> `{ok, revoked_count}`; `AuditLog`: `session.revoke_others`.
+  - `POST /api/account/api-keys/revoke-all`: deletes all API keys owned by caller -> `{ok, revoked_count}`; `AuditLog`: `api_key.revoke_all`.
+  - `bin/media-expiry.php` (`MediaExpiry::run()`) reports and purges expired or >30-day revoked `user_sessions` (`purged_sessions`) and >14-day watermark cache files (`purged_watermark_cache`).
+- **Non-Destructive Per-Share Watermarks (`Gallery\ShareWatermark`)**:
+  - `POST /api/shares` and `PATCH /api/shares/:id` accept `watermark_mode` (`none|corner|tiled`; invalid -> `422`; non-`none` when `watermarks` is disabled -> `403`) and `watermark_text` (trimmed `<= 48` chars; longer -> `422`).
+  - `GET /api/shares` returns `watermark_mode` and `watermark_text`; `GET /api/s/:token` returns `share.watermark_mode` without leaking internal paths.
+  - `GET|HEAD /s/:token/media/:id/medium` dynamically applies `corner` or `tiled` GD watermark strictly for static `JPEG`/`PNG`/`WebP` images (videos and GIFs pass through), skips OSS/S3 presigned redirects, stores bounded cache in `var_dir/cache/wm/` (max 250 files / 128 MiB), emits `ETag` + `If-None-Match` (`304 Not Modified`) with `Cache-Control: private, no-cache, must-revalidate` and `X-Content-Type-Options: nosniff`, and never mutates stored `original`/`medium`/`thumb` files.

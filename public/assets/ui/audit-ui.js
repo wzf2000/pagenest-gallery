@@ -39,6 +39,9 @@ const ACTION_LABELS = {
   'webhook.update': '更新 Webhook',
   'webhook.delete': '删除 Webhook',
   'webhook.test': '测试发送 Webhook',
+  'diagnostics.check': '系统完整性与统计自检',
+  'tag.merge': '合并标签',
+  'tag.prune_unused': '清理未使用标签',
 };
 
 function actionTone(action) {

@@ -1,0 +1,636 @@
+@charset "UTF-8";
+
+/* PageNest Gallery — Wave I (v3.9): Client Proofing, Drop Links & Share Insights */
+
+/* Tabs on /shares overview */
+.pg-shares-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface-soft);
+  width: fit-content;
+  max-width: 100%;
+}
+.pg-shares-tab {
+  min-height: 32px;
+  padding: 5px 14px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pg-ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color var(--pg-duration) var(--pg-ease), background-color var(--pg-duration) var(--pg-ease), border-color var(--pg-duration) var(--pg-ease);
+}
+.pg-shares-tab:hover {
+  color: var(--pg-ink);
+  background: var(--pg-surface-raised);
+}
+.pg-shares-tab.is-active {
+  color: var(--pg-accent);
+  border-color: color-mix(in oklab, var(--pg-accent) 32%, var(--pg-line));
+  background: var(--pg-surface);
+  font-weight: 600;
+}
+
+/* Proofing options inside share create/edit forms */
+.pg-share-proofing-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--pg-line);
+}
+.pg-share-proofing-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--pg-ink-secondary);
+}
+.pg-share-proofing-limit input[type="number"] {
+  width: 92px;
+  padding: 5px 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Wave J (v4.0): Non-destructive share watermark controls */
+.pg-share-watermark-row {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--pg-line);
+}
+.pg-share-watermark-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 14px;
+  align-items: end;
+}
+.pg-share-watermark-hint {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* Zero-tracker 30-day inline SVG sparkline */
+.pg-share-sparkline-wrap {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface-soft);
+  min-width: 0;
+}
+.pg-share-sparkline-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 11px;
+  color: var(--pg-ink-muted);
+}
+.pg-share-sparkline-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.pg-spark-legend-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pg-spark-legend-dot::before {
+  content: "";
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--pg-accent);
+}
+.pg-spark-legend-dot.is-downloads::before {
+  background: var(--pg-secondary);
+}
+.pg-share-sparkline {
+  display: block;
+  width: 100%;
+  height: 40px;
+  overflow: visible;
+}
+.pg-spark-baseline {
+  stroke: var(--pg-line-strong);
+  stroke-width: 1;
+}
+.pg-spark-views-area {
+  fill: color-mix(in oklab, var(--pg-accent) 16%, transparent);
+}
+.pg-spark-views-line {
+  fill: none;
+  stroke: var(--pg-accent);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pg-spark-dl-line {
+  fill: none;
+  stroke: var(--pg-secondary);
+  stroke-width: 1.4;
+  stroke-dasharray: 3 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Visitor Proofing Toolbar on /s/:token */
+.pg-proof-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border: 1px solid color-mix(in oklab, var(--pg-accent) 28%, var(--pg-line));
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-accent-tint);
+}
+.pg-proof-toolbar-left,
+.pg-proof-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.pg-proof-counter {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--pg-ink);
+  font-variant-numeric: tabular-nums;
+}
+.pg-proof-label-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--pg-ink-secondary);
+}
+.pg-proof-label-input {
+  width: 180px;
+  max-width: 100%;
+  padding: 5px 10px;
+  font-size: 13px;
+}
+
+/* Per-tile proofing controls */
+.pg-share-tile.is-picked {
+  outline: 2px solid var(--pg-accent);
+  outline-offset: -2px;
+}
+.pg-proof-tile-bar {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+  padding: 6px 8px;
+  background: linear-gradient(to top, rgba(16, 22, 19, 0.86), rgba(16, 22, 19, 0.56) 72%, transparent);
+  color: var(--pg-stage-ink);
+}
+.pg-proof-heart-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  border-radius: 99px;
+  background: rgba(18, 21, 19, 0.62);
+  color: var(--pg-stage-ink);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+.pg-proof-heart-btn:hover {
+  border-color: var(--pg-stage-ink);
+}
+.pg-proof-heart-btn.is-picked {
+  background: var(--pg-accent);
+  border-color: var(--pg-accent);
+  color: var(--pg-accent-ink);
+}
+.pg-proof-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+.pg-proof-star {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  min-height: 24px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: rgba(238, 242, 239, 0.45);
+  font-size: 14px;
+  line-height: 1;
+}
+.pg-proof-star.is-active {
+  color: #E8C068;
+}
+.pg-proof-star:hover {
+  color: #F4D58D;
+}
+.pg-proof-note-toggle {
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+  background: rgba(18, 21, 19, 0.56);
+  color: var(--pg-stage-ink);
+  font-size: 11px;
+}
+.pg-proof-note-toggle.has-note {
+  border-color: var(--pg-accent);
+  color: var(--pg-accent-dark);
+}
+.pg-proof-note-popover {
+  position: absolute;
+  inset: auto 6px 40px 6px;
+  z-index: 6;
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface);
+  color: var(--pg-ink);
+  box-shadow: var(--pg-shadow-float);
+}
+.pg-proof-note-popover input {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+.pg-proof-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Proofing panel inside Share Lightbox footer */
+.pg-proof-lb-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.pg-proof-lb-panel .pg-proof-star {
+  color: rgba(238, 242, 239, 0.42);
+  font-size: 16px;
+}
+.pg-proof-lb-panel .pg-proof-star.is-active {
+  color: #E8C068;
+}
+.pg-proof-lb-comment {
+  flex: 1 1 180px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-color: rgba(238, 242, 239, 0.28);
+  background: var(--pg-stage-surface);
+  color: var(--pg-stage-ink);
+  font-size: 12px;
+}
+.pg-proof-lb-comment::placeholder {
+  color: var(--pg-stage-muted);
+}
+
+/* Owner Proofing Review Drawer / Dialog */
+.pg-proof-drawer {
+  width: min(860px, calc(100vw - 24px));
+  max-width: 100%;
+  max-height: calc(100dvh - 32px);
+}
+.pg-proof-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.pg-proof-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+.pg-proof-filters select {
+  width: auto;
+  min-width: 140px;
+}
+.pg-proof-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.pg-proof-save-form {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  margin-bottom: 14px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface-soft);
+}
+.pg-proof-save-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.pg-proof-list {
+  display: grid;
+  gap: 10px;
+}
+.pg-proof-item {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface);
+  min-width: 0;
+}
+.pg-proof-item-thumb {
+  width: 76px;
+  height: 76px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--pg-line);
+  background: var(--pg-surface-soft);
+}
+.pg-proof-item-body {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.pg-proof-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.pg-proof-entries {
+  display: grid;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--pg-line);
+  font-size: 12px;
+  color: var(--pg-ink-secondary);
+}
+.pg-proof-entry-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  overflow-wrap: anywhere;
+}
+.pg-album-proofing-badge {
+  border-color: color-mix(in oklab, var(--pg-accent) 45%, var(--pg-line));
+  color: var(--pg-accent);
+  background: var(--pg-accent-tint);
+}
+
+/* Drop Links owner management panel */
+.pg-drop-create-form {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface-soft);
+}
+.pg-drop-list {
+  display: grid;
+  gap: 12px;
+}
+.pg-drop-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface);
+  min-width: 0;
+}
+.pg-drop-card.is-revoked {
+  opacity: 0.82;
+  background: var(--pg-surface-soft);
+}
+.pg-drop-progress-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.pg-drop-meter {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--pg-ink-secondary);
+}
+.pg-drop-meter-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.pg-progress {
+  width: 100%;
+  height: 7px;
+  border: 0;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--pg-surface-raised);
+  appearance: none;
+}
+.pg-progress::-webkit-progress-bar {
+  background: var(--pg-surface-raised);
+  border-radius: 99px;
+}
+.pg-progress::-webkit-progress-value {
+  background: var(--pg-accent);
+  border-radius: 99px;
+}
+.pg-progress::-moz-progress-bar {
+  background: var(--pg-accent);
+  border-radius: 99px;
+}
+
+/* Standalone /drop/:token Guest Upload Portal (Zero Sidebar, Zero Gallery Links) */
+body.page-drop-portal #top-bar,
+body.page-drop-portal #site-menu,
+body.page-drop-portal #site-menu-backdrop,
+body.page-drop-portal #site-banner-top,
+body.page-drop-portal #site-banner-bottom,
+body.page-drop-portal #site-footer {
+  display: none !important;
+}
+body.page-drop-portal #view {
+  margin: 0 !important;
+  padding: 28px 16px 48px !important;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: var(--pg-bg);
+}
+.pg-drop-portal {
+  width: min(580px, 100%);
+  min-width: 0;
+}
+.pg-drop-card-public {
+  display: grid;
+  gap: 16px;
+  padding: 28px 24px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-lg);
+  background: var(--pg-surface);
+  box-shadow: var(--pg-shadow-float);
+}
+.pg-drop-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--pg-ink-muted);
+}
+.pg-drop-public-head {
+  display: grid;
+  gap: 6px;
+}
+.pg-drop-public-head h1 {
+  font-size: 22px;
+  line-height: 1.3;
+}
+.pg-drop-public-desc {
+  color: var(--pg-ink-secondary);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pg-drop-quota {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface-soft);
+}
+.pg-drop-zone {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 26px 16px;
+  border: 1.5px dashed var(--pg-line-strong);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-surface-soft);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--pg-duration) var(--pg-ease), background-color var(--pg-duration) var(--pg-ease);
+}
+.pg-drop-zone:hover,
+.pg-drop-zone.is-dragover {
+  border-color: var(--pg-accent);
+  background: var(--pg-accent-tint);
+}
+.pg-drop-file-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.pg-drop-queue,
+.pg-drop-receipt {
+  display: grid;
+  gap: 6px;
+}
+.pg-drop-queue-item,
+.pg-drop-receipt-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface-soft);
+  font-size: 12px;
+  min-width: 0;
+}
+.pg-drop-receipt-item {
+  border-color: color-mix(in oklab, var(--pg-success) 35%, var(--pg-line));
+  background: var(--pg-success-soft);
+}
+.pg-drop-file-name {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  .pg-proof-summary-grid,
+  .pg-proof-save-grid,
+  .pg-drop-progress-grid {
+    grid-template-columns: 1fr;
+  }
+  .pg-proof-item {
+    grid-template-columns: 58px minmax(0, 1fr);
+  }
+  .pg-proof-item-thumb {
+    width: 58px;
+    height: 58px;
+  }
+  .pg-proof-toolbar-left,
+  .pg-proof-toolbar-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .pg-proof-label-input {
+    width: 145px;
+  }
+  .pg-drop-card-public {
+    padding: 20px 16px;
+  }
+  .pg-shares-tabs {
+    width: 100%;
+  }
+  .pg-shares-tab {
+    flex: 1;
+    text-align: center;
+  }
+}

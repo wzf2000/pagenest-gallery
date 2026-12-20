@@ -18,7 +18,15 @@ const FOLDER_MAX_DEPTH = 4;
 const ALBUM_TREE_MAX_DEPTH = 8;
 const FOLDER_MAX_AUTO_ALBUMS = 20;
 const FOLDER_MAX_SCAN_ENTRIES = 200;
+const PREFLIGHT_MAX_HASH_BYTES = 64 * 1024 * 1024;
+const QUEUE_DRAG_MIME = 'application/x-pg-queue-index';
 const IGNORED_SYSTEM_FILES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
+
+async function computeFileSha256(file) {
+  const buffer = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
 
 function isIgnoredSystemFile(name) {
   const base = String(name || '').trim();
@@ -143,6 +151,7 @@ export function createUploadFlow({
   let dropOverlay = null;
   let globalListenersBound = false;
   let folderAutoAlbumsTouched = false;
+  let dragQueueIndex = null;
 
   function getRelativePath(file) {
     if (!file) return '';
@@ -248,6 +257,7 @@ export function createUploadFlow({
   }
 
   function hasFileDrag(event) {
+    if (dragQueueIndex !== null) return false;
     const types = [...(event.dataTransfer?.types || [])];
     return types.includes('Files');
   }
@@ -984,7 +994,7 @@ export function createUploadFlow({
               </div>
             </div>
           </section>
-          <div id="upload-queue-summary" class="upload-queue-summary" hidden><span class="upload-batch-count"></span><button class="button secondary small" id="upload-add-more" type="button">＋ 继续添加</button></div>
+          <div id="upload-queue-summary" class="upload-queue-summary" hidden><span class="upload-batch-count"></span><div class="upload-queue-summary-actions">${state.user && globalThis.crypto?.subtle ? `<label class="upload-dedupe-check"><input type="checkbox" id="upload-preflight-dedupe"><span>${t('跳过重复文件（去重）')}</span></label>` : ''}<button class="button secondary small" id="upload-add-more" type="button">＋ 继续添加</button></div></div>
           ${state.user && state.features.albums ? `<div id="upload-folder-options" class="upload-folder-options" hidden><label class="upload-folder-check"><input type="checkbox" id="upload-folder-albums"><span>${t('按文件夹结构自动创建相册')}</span></label><span id="upload-folder-summary" class="muted"></span></div>` : ''}
           <ul id="upload-list" class="upload-queue"></ul>
           <details id="upload-options" class="upload-options" hidden>
@@ -1183,6 +1193,21 @@ export function createUploadFlow({
     }
   }
 
+  function moveQueueItem(fromIndex, toIndex, focusButtonClass = null) {
+    if (state.uploadBusy) return;
+    const len = state.uploadFiles.length;
+    if (fromIndex < 0 || fromIndex >= len || toIndex < 0 || toIndex >= len || fromIndex === toIndex) return;
+    const [moved] = state.uploadFiles.splice(fromIndex, 1);
+    state.uploadFiles.splice(toIndex, 0, moved);
+    renderUploadFiles();
+    if (focusButtonClass) {
+      const targetCard = $$('#upload-list .upload-queue-item')[toIndex];
+      const preferred = targetCard?.querySelector(`.${focusButtonClass}:not(:disabled)`);
+      const fallback = targetCard?.querySelector('.upload-move-up:not(:disabled), .upload-move-down:not(:disabled)');
+      (preferred || fallback)?.focus({ preventScroll: true });
+    }
+  }
+
   function renderUploadFiles() {
     const list = $('#upload-list');
     if (!list) return;
@@ -1200,7 +1225,47 @@ export function createUploadFlow({
       const entry = state.uploadCompressMap?.get(file);
       const effective = entry?.file || file;
       const item = el('li', 'upload-queue-item');
+      item.dataset.queueIndex = String(index);
+      item.draggable = !state.uploadBusy && state.uploadFiles.length > 1;
       if (entry?.unsupported) item.classList.add('is-unsupported');
+      if (item.draggable) {
+        item.addEventListener('dragstart', (event) => {
+          if (state.uploadBusy || event.target.closest('button, input, select, textarea, a')) {
+            event.preventDefault();
+            return;
+          }
+          dragQueueIndex = index;
+          item.classList.add('is-drag-source');
+          try {
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData(QUEUE_DRAG_MIME, String(index));
+          } catch {}
+        });
+        item.addEventListener('dragover', (event) => {
+          if (dragQueueIndex === null || dragQueueIndex === index) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+          item.classList.add('is-drag-over');
+        });
+        item.addEventListener('dragleave', () => {
+          item.classList.remove('is-drag-over');
+        });
+        item.addEventListener('drop', (event) => {
+          if (dragQueueIndex === null) return;
+          event.preventDefault();
+          event.stopPropagation();
+          item.classList.remove('is-drag-over');
+          const from = dragQueueIndex;
+          dragQueueIndex = null;
+          if (from !== index) moveQueueItem(from, index);
+        });
+        item.addEventListener('dragend', () => {
+          dragQueueIndex = null;
+          item.classList.remove('is-drag-source');
+          $$('#upload-list .upload-queue-item.is-drag-over').forEach((n) => n.classList.remove('is-drag-over'));
+        });
+      }
       const preview = el('div', 'preview');
       preview.append(el('span', 'upload-file-index', String(index + 1).padStart(2, '0')));
       const chunkBadge = el('span', 'upload-chunk-badge', t('分片续传'));
@@ -1285,6 +1350,17 @@ export function createUploadFlow({
       cardProgress.hidden = true;
       cardProgress.append(el('div', 'upload-card-progress-fill'));
 
+      const reorderControls = el('div', 'upload-reorder-controls');
+      const moveUp = makeButton('↑', 'ghost small upload-move-up', () => moveQueueItem(index, index - 1, 'upload-move-up'));
+      moveUp.title = t('上移');
+      moveUp.setAttribute('aria-label', `${t('上移')}：${file.name}`);
+      moveUp.disabled = state.uploadBusy || index === 0;
+      const moveDown = makeButton('↓', 'ghost small upload-move-down', () => moveQueueItem(index, index + 1, 'upload-move-down'));
+      moveDown.title = t('下移');
+      moveDown.setAttribute('aria-label', `${t('下移')}：${file.name}`);
+      moveDown.disabled = state.uploadBusy || index === state.uploadFiles.length - 1;
+      reorderControls.append(moveUp, moveDown);
+
       const remove = makeButton('移除', 'ghost small remove', () => {
         const restoreFocus = document.activeElement === remove;
         state.uploadFiles.splice(index, 1);
@@ -1296,7 +1372,9 @@ export function createUploadFlow({
       });
       remove.setAttribute('aria-label', `移除文件：${file.name}`);
       remove.disabled = state.uploadBusy;
-      item.append(preview, info, cardProgress, remove);
+      const footerActions = el('div', 'upload-queue-controls');
+      footerActions.append(reorderControls, remove);
+      item.append(preview, info, cardProgress, footerActions);
       list.append(item);
     });
     refreshUploadStatus();
@@ -1548,6 +1626,83 @@ export function createUploadFlow({
 
     let succeededOrigFiles = new Set();
     try {
+      const preflightEnabled = Boolean(
+        state.user
+        && globalThis.crypto?.subtle
+        && $('#upload-preflight-dedupe', form)?.checked,
+      );
+      const reusedByIndex = new Map();
+      const pendingIndices = [];
+      const queueCards = $$('#upload-list .upload-queue-item', form);
+
+      if (preflightEnabled) {
+        setProgressPhase(form, 'checking', 0, t('正在计算文件指纹并执行秒传预检…'));
+        const hashEntries = [];
+        for (let idx = 0; idx < preparedFiles.length; idx++) {
+          const candidate = preparedFiles[idx];
+          if (candidate.size >= 1 && candidate.size <= PREFLIGHT_MAX_HASH_BYTES) {
+            const sha256 = await computeFileSha256(candidate);
+            hashEntries.push({ idx, sha256, size: candidate.size });
+          }
+        }
+        const matchByHash = {};
+        for (let offset = 0; offset < hashEntries.length; offset += 50) {
+          const batch = hashEntries.slice(offset, offset + 50);
+          const preflightRes = await api('/api/uploads/preflight', {
+            method: 'POST',
+            body: { hashes: batch.map((e) => ({ sha256: e.sha256, size: e.size })) },
+          });
+          Object.assign(matchByHash, preflightRes?.matches || {});
+        }
+        const hashByIndex = new Map(hashEntries.map((e) => [e.idx, e.sha256]));
+        for (let idx = 0; idx < preparedFiles.length; idx++) {
+          const hash = hashByIndex.get(idx);
+          const matched = hash ? matchByHash[hash] : null;
+          if (matched && matched.id) {
+            reusedByIndex.set(idx, { ...matched, duplicate_reused: true, preflight_reused: true });
+            const card = queueCards[idx];
+            if (card) {
+              card.classList.add('is-preflight-skipped');
+              card.classList.remove('is-transferring', 'is-processing');
+              const statusNode = $('.upload-card-status', card);
+              if (statusNode) statusNode.textContent = t('秒传复用（已存在 · 节省 100% 流量）');
+              const cardBar = $('.upload-card-progress', card);
+              if (cardBar) cardBar.hidden = true;
+            }
+          } else {
+            pendingIndices.push(idx);
+          }
+        }
+      } else {
+        for (let idx = 0; idx < preparedFiles.length; idx++) pendingIndices.push(idx);
+      }
+
+      if (pendingIndices.length === 0 && reusedByIndex.size > 0) {
+        const orderedReused = state.uploadFiles
+          .map((_, idx) => reusedByIndex.get(idx))
+          .filter(Boolean);
+        $('.progress-fill', progress).style.width = '100%';
+        progress.setAttribute('aria-valuenow', '100');
+        progress.setAttribute('aria-valuetext', t('秒传复用完成'));
+        progress.classList.remove('is-processing');
+        persistDefaultsFromForm(form);
+        state.uploadResults = orderedReused;
+        state.uploadFiles = [];
+        folderAutoAlbumsTouched = false;
+        renderUploadFiles();
+        renderUploadResults({ items: orderedReused, delete_tokens: {} });
+        state.uploadRefreshPending = true;
+        setProgressPhase(form, 'complete', 100, `${t('秒传复用完成 · 零字节上传')} (${orderedReused.length})`);
+        notify(`${t('秒传复用')} ${orderedReused.length} ${t('个文件，已跳过重复传输')}`);
+        return;
+      }
+
+      const activeOrigFiles = pendingIndices.map((idx) => state.uploadFiles[idx]);
+      const activePreparedFiles = pendingIndices.map((idx) => preparedFiles[idx]);
+      const activeUseFolderAlbums = Boolean(
+        useFolderAlbums && activeOrigFiles.some((f) => getFolderSegments(f).length > 0),
+      );
+
       let announced = -1;
       const updateProgressUI = (value) => {
         const percent = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
@@ -1578,7 +1733,7 @@ export function createUploadFlow({
 
       let result;
       let createdAlbumCount = 0;
-      if (useFolderAlbums) {
+      if (activeUseFolderAlbums) {
         setProgressPhase(form, 'checking', 0, t('正在创建嵌套相册…'));
         const { items: ownedAlbums } = await api('/api/albums?scope=mine', { cache: false });
         const byId = new Map();
@@ -1593,13 +1748,13 @@ export function createUploadFlow({
         const vis = $('#upload-visibility', form)?.value || 'public';
 
         const groups = new Map();
-        state.uploadFiles.forEach((origFile, idx) => {
+        activeOrigFiles.forEach((origFile, idx) => {
           const segs = getFolderSegments(origFile).slice(0, maxRelDepth);
           const key = segs.join('\0');
           if (!groups.has(key)) groups.set(key, { segs, origFiles: [], files: [], albumId: baseAlbumId });
           const g = groups.get(key);
           g.origFiles.push(origFile);
-          g.files.push(preparedFiles[idx]);
+          g.files.push(activePreparedFiles[idx]);
         });
 
         for (const group of groups.values()) {
@@ -1629,7 +1784,7 @@ export function createUploadFlow({
         const allItems = [];
         const allTokens = {};
         let uploadedCount = 0;
-        const totalFiles = preparedFiles.length;
+        const totalFiles = activePreparedFiles.length;
         for (const group of groups.values()) {
           const batchData = buildBatchData(group.files, group.albumId);
           const onGroupProgress = (groupPct) => {
@@ -1652,9 +1807,9 @@ export function createUploadFlow({
         }
         result = { items: allItems, delete_tokens: allTokens };
       } else {
-        const batchData = buildBatchData(preparedFiles);
-        const file = preparedFiles[0];
-        const chunked = preparedFiles.length === 1 && canResumeUpload(state, file);
+        const batchData = buildBatchData(activePreparedFiles);
+        const file = activePreparedFiles[0];
+        const chunked = activePreparedFiles.length === 1 && canResumeUpload(state, file);
         if (!chunked) {
           const captchaToken = await requestUploadCaptchaToken();
           if (captchaToken) batchData.set('captcha_token', captchaToken);
@@ -1662,6 +1817,18 @@ export function createUploadFlow({
         result = chunked
           ? await resumableUpload(chunkContext(file), file, batchData, updateProgressUI)
           : await xhrUpload(batchData, updateProgressUI);
+      }
+
+      if (reusedByIndex.size > 0) {
+        const uploadedItems = result.items || [];
+        let cursor = 0;
+        const ordered = [];
+        for (let idx = 0; idx < state.uploadFiles.length; idx++) {
+          if (reusedByIndex.has(idx)) ordered.push(reusedByIndex.get(idx));
+          else if (cursor < uploadedItems.length) ordered.push(uploadedItems[cursor++]);
+        }
+        while (cursor < uploadedItems.length) ordered.push(uploadedItems[cursor++]);
+        result = { items: ordered, delete_tokens: result.delete_tokens || {} };
       }
 
       progress.setAttribute('aria-valuenow', '100');
@@ -1853,7 +2020,8 @@ export function createUploadFlow({
       if (image.moderation_status && image.moderation_status !== 'approved') {
         info.append(el('p', 'muted form-hint upload-moderation-status', image.moderation_status === 'pending' ? '待审核 · 审核通过后才会公开' : '未通过审核'));
       }
-      if (image.duplicate_reused) info.append(el('p', 'muted form-hint', '已找到相同的本人图片，复用原记录。'));
+      if (image.preflight_reused) info.append(el('p', 'muted form-hint upload-preflight-badge', t('秒传复用（已存在 · 节省 100% 流量）')));
+      else if (image.duplicate_reused) info.append(el('p', 'muted form-hint', '已找到相同的本人图片，复用原记录。'));
       item.append(preview, info);
 
       if (!pendingGuest) {

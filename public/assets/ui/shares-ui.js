@@ -55,6 +55,81 @@ function createBadge(ctx, text, tone = '') {
   return ctx.el('span', tone ? `pg-badge is-${tone}` : 'pg-badge', text);
 }
 
+function createSparklineSvg(ctx, series) {
+  const { el, t } = ctx;
+  const rows = Array.isArray(series) ? series : [];
+  if (!rows.length) return null;
+  const totalViews = rows.reduce((acc, r) => acc + Number(r?.views || 0), 0);
+  const totalDownloads = rows.reduce((acc, r) => acc + Number(r?.downloads || 0), 0);
+  const maxVal = Math.max(1, ...rows.map((r) => Math.max(Number(r?.views || 0), Number(r?.downloads || 0))));
+  const width = 240;
+  const height = 38;
+  const padY = 3;
+  const usableH = height - padY * 2;
+  const stepX = rows.length > 1 ? width / (rows.length - 1) : width;
+
+  const viewPts = rows.map((r, i) => {
+    const x = (i * stepX).toFixed(1);
+    const y = (height - padY - (Number(r?.views || 0) / maxVal) * usableH).toFixed(1);
+    return `${x},${y}`;
+  });
+  const dlPts = rows.map((r, i) => {
+    const x = (i * stepX).toFixed(1);
+    const y = (height - padY - (Number(r?.downloads || 0) / maxVal) * usableH).toFixed(1);
+    return `${x},${y}`;
+  });
+  const areaPts = [`0,${height - padY}`, ...viewPts, `${width},${height - padY}`].join(' ');
+
+  const wrap = el('div', 'pg-share-sparkline-wrap');
+  const head = el('div', 'pg-share-sparkline-head');
+  head.append(el('span', '', t('近 30 天趋势')));
+  const legend = el('span', 'pg-share-sparkline-legend');
+  legend.append(
+    el('span', 'pg-spark-legend-dot', `${totalViews} ${t('浏览')}`),
+    el('span', 'pg-spark-legend-dot is-downloads', `${totalDownloads} ${t('下载')}`)
+  );
+  head.append(legend);
+
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  svg.setAttribute('class', 'pg-share-sparkline');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('role', 'img');
+  const aria = `${t('近 30 天趋势')}: ${totalViews} ${t('浏览')}, ${totalDownloads} ${t('下载')}`;
+  svg.setAttribute('aria-label', aria);
+
+  const titleNode = document.createElementNS(svgNS, 'title');
+  titleNode.textContent = `${aria} (${rows[0]?.day || ''} – ${rows[rows.length - 1]?.day || ''})`;
+  svg.append(titleNode);
+
+  const baseline = document.createElementNS(svgNS, 'line');
+  baseline.setAttribute('class', 'pg-spark-baseline');
+  baseline.setAttribute('x1', '0');
+  baseline.setAttribute('y1', String(height - padY));
+  baseline.setAttribute('x2', String(width));
+  baseline.setAttribute('y2', String(height - padY));
+  svg.append(baseline);
+
+  const area = document.createElementNS(svgNS, 'polygon');
+  area.setAttribute('class', 'pg-spark-views-area');
+  area.setAttribute('points', areaPts);
+  svg.append(area);
+
+  const vLine = document.createElementNS(svgNS, 'polyline');
+  vLine.setAttribute('class', 'pg-spark-views-line');
+  vLine.setAttribute('points', viewPts.join(' '));
+  svg.append(vLine);
+
+  const dLine = document.createElementNS(svgNS, 'polyline');
+  dLine.setAttribute('class', 'pg-spark-dl-line');
+  dLine.setAttribute('points', dlPts.join(' '));
+  svg.append(dLine);
+
+  wrap.append(head, svg);
+  return wrap;
+}
+
 function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
   const { el, t, api, notify } = ctx;
   const form = el('form', 'pg-share-create-form');
@@ -106,6 +181,38 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
 
   row.append(labelField, expiryField, passField);
 
+  const canProof = ctx.state?.features?.client_proofing !== false;
+  let proofCheck = null;
+  let proofMaxInput = null;
+  let proofRow = null;
+  if (canProof) {
+    proofRow = el('div', 'pg-share-proofing-row');
+    const proofLabel = el('label', 'settings-checkbox check-option');
+    proofCheck = el('input');
+    proofCheck.type = 'checkbox';
+    proofCheck.id = 'share-allow-proofing';
+    proofCheck.name = 'allow_proofing';
+    proofLabel.append(proofCheck, el('span', '', t('允许客户选片')));
+
+    const limitWrap = el('label', 'pg-share-proofing-limit');
+    limitWrap.htmlFor = 'share-proofing-max';
+    limitWrap.append(el('span', '', t('最多可选张数（0 = 不限）')));
+    proofMaxInput = el('input');
+    proofMaxInput.id = 'share-proofing-max';
+    proofMaxInput.name = 'proofing_max_picks';
+    proofMaxInput.type = 'number';
+    proofMaxInput.min = '0';
+    proofMaxInput.max = '500';
+    proofMaxInput.value = '0';
+    proofMaxInput.disabled = true;
+    limitWrap.append(proofMaxInput);
+
+    proofCheck.addEventListener('change', () => {
+      proofMaxInput.disabled = !proofCheck.checked;
+    });
+    proofRow.append(proofLabel, limitWrap);
+  }
+
   const optionsRow = el('div', 'pg-share-options-row');
   const dlLabel = el('label', 'settings-checkbox check-option');
   const dlCheck = el('input');
@@ -115,6 +222,55 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
   dlCheck.checked = true;
   dlLabel.append(dlCheck, el('span', '', t('允许访客下载原图')));
 
+  const canWatermark = ctx.state?.features?.watermarks !== false;
+  let wmRow = null;
+  let wmModeSelect = null;
+  let wmTextInput = null;
+  let wmTextWrap = null;
+  if (canWatermark) {
+    wmRow = el('div', 'pg-share-watermark-row');
+    const wmFields = el('div', 'pg-share-watermark-grid');
+    const wmModeField = el('div', 'field');
+    const wmModeLbl = el('label', '', t('预览水印模式'));
+    wmModeLbl.htmlFor = 'share-watermark-mode';
+    wmModeSelect = el('select');
+    wmModeSelect.id = 'share-watermark-mode';
+    wmModeSelect.name = 'watermark_mode';
+    for (const [value, text] of [
+      ['none', t('无水印')],
+      ['corner', t('右下角角标')],
+      ['tiled', t('斜向平铺防盗图')],
+    ]) {
+      const opt = el('option', '', text);
+      opt.value = value;
+      wmModeSelect.append(opt);
+    }
+    wmModeField.append(wmModeLbl, wmModeSelect);
+
+    wmTextWrap = el('div', 'field');
+    wmTextWrap.hidden = true;
+    const wmTextLbl = el('label', '', t('自定义水印文字（最多 48 字，留空默认使用站点名称）'));
+    wmTextLbl.htmlFor = 'share-watermark-text';
+    wmTextInput = el('input');
+    wmTextInput.id = 'share-watermark-text';
+    wmTextInput.name = 'watermark_text';
+    wmTextInput.type = 'text';
+    wmTextInput.maxLength = 48;
+    wmTextInput.disabled = true;
+    wmTextInput.placeholder = t('留空默认使用站点名称');
+    wmTextWrap.append(wmTextLbl, wmTextInput);
+
+    wmFields.append(wmModeField, wmTextWrap);
+    const wmHint = el('p', 'muted pg-share-watermark-hint', t('建议配合「禁止原图下载」用于客户选片防盗图。'));
+    wmRow.append(wmFields, wmHint);
+
+    wmModeSelect.addEventListener('change', () => {
+      const active = wmModeSelect.value !== 'none';
+      wmTextWrap.hidden = !active;
+      wmTextInput.disabled = !active;
+    });
+  }
+
   const submitBtn = el('button', 'button primary', t('创建分享链接'));
   submitBtn.type = 'submit';
   optionsRow.append(dlLabel, submitBtn);
@@ -123,7 +279,7 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
   errBox.dataset.error = '';
   errBox.hidden = true;
 
-  form.append(row, optionsRow, errBox);
+  form.append(row, ...(proofRow ? [proofRow] : []), ...(wmRow ? [wmRow] : []), optionsRow, errBox);
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -137,6 +293,14 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
         label: labelInput.value.trim(),
         allow_download: dlCheck.checked,
       };
+      if (proofCheck) {
+        payload.allow_proofing = proofCheck.checked;
+        payload.proofing_max_picks = Math.max(0, Math.min(500, Number.parseInt(proofMaxInput.value, 10) || 0));
+      }
+      if (wmModeSelect) {
+        payload.watermark_mode = wmModeSelect.value;
+        payload.watermark_text = wmTextInput.value.trim();
+      }
       if (expirySelect.value) payload.expires_in = expirySelect.value;
       if (passInput.value !== '') payload.password = passInput.value;
       const res = await api('/api/shares', { method: 'POST', body: payload });
@@ -144,6 +308,17 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
       passInput.value = '';
       expirySelect.value = '';
       dlCheck.checked = true;
+      if (proofCheck) {
+        proofCheck.checked = false;
+        proofMaxInput.value = '0';
+        proofMaxInput.disabled = true;
+      }
+      if (wmModeSelect) {
+        wmModeSelect.value = 'none';
+        wmTextInput.value = '';
+        wmTextInput.disabled = true;
+        wmTextWrap.hidden = true;
+      }
       notify?.(t('已创建新分享链接'));
       onCreated?.(res.share);
     } catch (error) {
@@ -296,6 +471,15 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
   badges.append(createBadge(ctx, status.label, status.tone));
   if (item.has_password) badges.append(createBadge(ctx, t('需密码'), 'accent'));
   badges.append(createBadge(ctx, item.allow_download ? t('允许下载') : t('禁止下载'), item.allow_download ? 'neutral' : 'warn'));
+  if (item.allow_proofing) {
+    const pCount = Number(item.proofing_picked_images || 0);
+    badges.append(createBadge(ctx, pCount > 0 ? `${t('选片')} · ${pCount}` : t('允许选片'), 'accent'));
+  }
+  if (item.watermark_mode === 'corner') {
+    badges.append(createBadge(ctx, t('角标水印'), 'accent'));
+  } else if (item.watermark_mode === 'tiled') {
+    badges.append(createBadge(ctx, t('平铺水印'), 'warn'));
+  }
   heading.append(titleEl, badges);
 
   const metaLine = el('div', 'pg-share-meta muted');
@@ -385,6 +569,33 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
   eDlWrap.append(eDlCheck, el('span', '', t('允许访客下载原图')));
   editChecks.append(eDlWrap);
 
+  let eProofCheck = null;
+  let eProofMaxInput = null;
+  if (ctx.state?.features?.client_proofing !== false) {
+    const eProofWrap = el('label', 'settings-checkbox check-option');
+    eProofCheck = el('input');
+    eProofCheck.type = 'checkbox';
+    eProofCheck.name = 'allow_proofing';
+    eProofCheck.checked = Boolean(item.allow_proofing);
+    eProofWrap.append(eProofCheck, el('span', '', t('允许客户选片')));
+    editChecks.append(eProofWrap);
+
+    const eProofMaxWrap = el('label', 'pg-share-proofing-limit');
+    eProofMaxWrap.append(el('span', '', t('最多可选张数')));
+    eProofMaxInput = el('input');
+    eProofMaxInput.type = 'number';
+    eProofMaxInput.name = 'proofing_max_picks';
+    eProofMaxInput.min = '0';
+    eProofMaxInput.max = '500';
+    eProofMaxInput.value = String(item.proofing_max_picks || 0);
+    eProofMaxInput.disabled = !eProofCheck.checked;
+    eProofCheck.addEventListener('change', () => {
+      eProofMaxInput.disabled = !eProofCheck.checked;
+    });
+    eProofMaxWrap.append(eProofMaxInput);
+    editChecks.append(eProofMaxWrap);
+  }
+
   let clearPassCheck = null;
   if (item.has_password) {
     const clearWrap = el('label', 'settings-checkbox check-option');
@@ -399,6 +610,50 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
   editErr.dataset.error = '';
   editErr.hidden = true;
 
+  let eWmModeSelect = null;
+  let eWmTextInput = null;
+  let eWmRow = null;
+  if (ctx.state?.features?.watermarks !== false) {
+    eWmRow = el('div', 'pg-share-watermark-row');
+    const eWmFields = el('div', 'pg-share-watermark-grid');
+    const eWmModeWrap = el('div', 'field');
+    const eWmModeLbl = el('label', '', t('预览水印模式'));
+    eWmModeSelect = el('select');
+    eWmModeSelect.name = 'watermark_mode';
+    for (const [value, text] of [
+      ['none', t('无水印')],
+      ['corner', t('右下角角标')],
+      ['tiled', t('斜向平铺防盗图')],
+    ]) {
+      const opt = el('option', '', text);
+      opt.value = value;
+      if ((item.watermark_mode || 'none') === value) opt.selected = true;
+      eWmModeSelect.append(opt);
+    }
+    eWmModeWrap.append(eWmModeLbl, eWmModeSelect);
+
+    const eWmTextWrap = el('div', 'field');
+    const active = eWmModeSelect.value !== 'none';
+    eWmTextWrap.hidden = !active;
+    const eWmTextLbl = el('label', '', t('自定义水印文字（最多 48 字，留空默认使用站点名称）'));
+    eWmTextInput = el('input');
+    eWmTextInput.type = 'text';
+    eWmTextInput.name = 'watermark_text';
+    eWmTextInput.maxLength = 48;
+    eWmTextInput.value = item.watermark_text || '';
+    eWmTextInput.disabled = !active;
+    eWmTextInput.placeholder = t('留空默认使用站点名称');
+    eWmTextWrap.append(eWmTextLbl, eWmTextInput);
+
+    eWmModeSelect.addEventListener('change', () => {
+      const nextActive = eWmModeSelect.value !== 'none';
+      eWmTextWrap.hidden = !nextActive;
+      eWmTextInput.disabled = !nextActive;
+    });
+    eWmFields.append(eWmModeWrap, eWmTextWrap);
+    eWmRow.append(eWmFields);
+  }
+
   const editActions = el('div', 'pg-share-edit-actions');
   const saveEditBtn = el('button', 'button primary small', t('保存设置'));
   saveEditBtn.type = 'submit';
@@ -406,7 +661,7 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
     editForm.hidden = true;
   });
   editActions.append(saveEditBtn, cancelEditBtn);
-  editForm.append(editGrid, editChecks, editErr, editActions);
+  editForm.append(editGrid, editChecks, ...(eWmRow ? [eWmRow] : []), editErr, editActions);
 
   editForm.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -418,6 +673,14 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
         label: eLabelInput.value.trim(),
         allow_download: eDlCheck.checked,
       };
+      if (eProofCheck) {
+        body.allow_proofing = eProofCheck.checked;
+        body.proofing_max_picks = Math.max(0, Math.min(500, Number.parseInt(eProofMaxInput.value, 10) || 0));
+      }
+      if (eWmModeSelect) {
+        body.watermark_mode = eWmModeSelect.value;
+        body.watermark_text = eWmTextInput.value.trim();
+      }
       if (eExpSelect.value !== 'keep') {
         body.expires_in = eExpSelect.value;
       }
@@ -437,6 +700,14 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
   });
 
   const actions = el('div', 'pg-share-card-actions');
+  if (ctx.state?.features?.client_proofing !== false && (item.allow_proofing || Number(item.proofing_picks_count || 0) > 0)) {
+    const pCount = Number(item.proofing_picked_images || 0);
+    const reviewBtn = makeButton(pCount > 0 ? `${t('审核选片')} (${pCount})` : t('审核选片'), 'secondary small', () => {
+      openProofingReviewDialog(ctx, item);
+    });
+    reviewBtn.dataset.action = 'review-proofing';
+    actions.append(reviewBtn);
+  }
   let embedPanel = null;
   const canEmbed = ctx.state?.features?.embed_widgets !== false && item.active && !item.has_password && item.token;
   if (canEmbed) {
@@ -495,8 +766,252 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
   deleteBtn.dataset.action = 'delete';
 
   actions.append(editToggleBtn, toggleRevokeBtn, deleteBtn);
-  card.append(top, urlRow, actions, ...(embedPanel ? [embedPanel] : []), editForm);
+  const sparkline = createSparklineSvg(ctx, item.insights_30d);
+  card.append(top, ...(sparkline ? [sparkline] : []), urlRow, actions, ...(embedPanel ? [embedPanel] : []), editForm);
   return card;
+}
+
+export async function openProofingReviewDialog(ctx, shareItem) {
+  const { el, t, api, notify, copyText, makeButton, routeLink } = ctx;
+  document.getElementById('proofing-review-dialog')?.remove();
+  const dialog = el('dialog', 'modal-card modal-wide pg-proof-drawer');
+  dialog.id = 'proofing-review-dialog';
+
+  const header = el('div', 'modal-header');
+  header.append(el('h2', '', `${t('选片审核')} · ${shareItem.label || shareItem.target?.title || shareItem.id}`), createCloseButton(t('关闭')));
+  const body = el('div', 'modal-body');
+
+  const summaryGrid = el('div', 'pg-proof-summary-grid');
+  const filterRow = el('div', 'pg-proof-filters');
+  const clientSelect = el('select');
+  clientSelect.id = 'proofing-filter-client';
+  clientSelect.setAttribute('aria-label', t('按客户筛选'));
+  const allClientOpt = el('option', '', t('全部客户'));
+  allClientOpt.value = '';
+  clientSelect.append(allClientOpt);
+
+  const ratingSelect = el('select');
+  ratingSelect.id = 'proofing-filter-rating';
+  ratingSelect.setAttribute('aria-label', t('最低星级'));
+  for (const [val, text] of [['', t('全部星级')], ['1', '1★+'], ['2', '2★+'], ['3', '3★+'], ['4', '4★+'], ['5', '5★']]) {
+    const opt = el('option', '', text);
+    opt.value = val;
+    ratingSelect.append(opt);
+  }
+
+  const pickedLabel = el('label', 'settings-checkbox check-option');
+  const pickedCheck = el('input');
+  pickedCheck.type = 'checkbox';
+  pickedCheck.id = 'proofing-filter-picked';
+  pickedCheck.checked = true;
+  pickedLabel.append(pickedCheck, el('span', '', t('仅看已选')));
+
+  filterRow.append(clientSelect, ratingSelect, pickedLabel);
+
+  const actionBar = el('div', 'pg-proof-action-bar');
+  const copyNamesBtn = makeButton(t('复制选中文件名'), 'secondary small', () => {
+    if (!lastData?.filenames?.length) {
+      notify?.(t('当前没有可复制的文件名'), 'error');
+      return;
+    }
+    copyText?.(lastData.filenames.join('\n'));
+  });
+  copyNamesBtn.id = 'proofing-copy-filenames';
+
+  const zipBtn = makeButton(t('导出已选 ZIP'), 'secondary small', async () => {
+    if (zipBtn.disabled) return;
+    zipBtn.disabled = true;
+    const oldText = zipBtn.textContent;
+    zipBtn.textContent = t('正在打包…');
+    try {
+      const res = await fetch(`/api/shares/${encodeURIComponent(shareItem.id)}/proofing/zip`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': ctx.state?.csrf || '',
+        },
+        body: JSON.stringify({
+          picked_only: pickedCheck.checked,
+          min_rating: ratingSelect.value ? Number(ratingSelect.value) : 0,
+          client_key: clientSelect.value || '',
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.error?.message || err?.error || `${t('打包导出失败')}（${res.status}）`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'proofing-picks.zip';
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      notify?.(t('ZIP 归档已开始下载'));
+    } catch (error) {
+      notify?.(error.message || t('打包导出失败'), 'error');
+    } finally {
+      zipBtn.disabled = false;
+      zipBtn.textContent = oldText;
+    }
+  });
+  zipBtn.id = 'proofing-export-zip';
+  if (!ctx.state?.features?.zip_export) zipBtn.hidden = true;
+
+  const saveForm = el('form', 'pg-proof-save-form');
+  saveForm.hidden = true;
+  const saveGrid = el('div', 'pg-proof-save-grid');
+  const titleInput = el('input');
+  titleInput.placeholder = t('新相册名称（可选）');
+  titleInput.maxLength = 200;
+  const modeSelect = el('select');
+  if (ctx.state?.features?.smart_albums && ctx.state?.features?.tags && ctx.state?.features?.search) {
+    const o1 = el('option', '', t('创建智能相册（不移动原图）'));
+    o1.value = 'smart_album';
+    modeSelect.append(o1);
+  }
+  const o2 = el('option', '', t('创建子相册并移入已选图片'));
+  o2.value = 'move';
+  modeSelect.append(o2);
+  saveGrid.append(titleInput, modeSelect);
+  const saveResult = el('div', 'pg-share-created-banner');
+  saveResult.hidden = true;
+  const saveActions = el('div', 'pg-share-edit-actions');
+  const saveSubmit = el('button', 'button primary small', t('确认归档'));
+  saveSubmit.type = 'submit';
+  saveActions.append(saveSubmit, makeButton(t('取消'), 'ghost small', () => { saveForm.hidden = true; }));
+  saveForm.append(saveGrid, saveActions, saveResult);
+
+  const toggleSaveBtn = makeButton(t('归档选片'), 'primary small', () => {
+    saveForm.hidden = !saveForm.hidden;
+    if (!saveForm.hidden) titleInput.focus();
+  });
+  toggleSaveBtn.id = 'proofing-save-album-toggle';
+  actionBar.append(copyNamesBtn, zipBtn, toggleSaveBtn);
+
+  const listWrap = el('div', 'pg-proof-list');
+  listWrap.id = 'proofing-review-list';
+  listWrap.append(el('p', 'muted', t('正在加载选片汇总…')));
+
+  body.append(summaryGrid, filterRow, actionBar, saveForm, listWrap);
+  dialog.append(header, body);
+  document.body.append(dialog);
+
+  let lastData = null;
+  let clientsInitialized = false;
+
+  saveForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (saveSubmit.disabled) return;
+    saveSubmit.disabled = true;
+    saveResult.hidden = true;
+    try {
+      const res = await api(`/api/shares/${encodeURIComponent(shareItem.id)}/proofing/save-album`, {
+        method: 'POST',
+        body: {
+          title: titleInput.value.trim(),
+          mode: modeSelect.value,
+          picked_only: pickedCheck.checked,
+          min_rating: ratingSelect.value ? Number(ratingSelect.value) : 0,
+          client_key: clientSelect.value || '',
+        },
+      });
+      const created = res.smart_album || res.album;
+      saveResult.hidden = false;
+      saveResult.replaceChildren(
+        el('strong', '', `${t('已归档')} ${created?.image_count || 0} ${t('张图片')}`),
+        created?.url ? routeLink(created.title || t('打开新相册'), created.url, 'button secondary small') : el('span', '', created?.title || '')
+      );
+      notify?.(t('选片结果已归档'));
+    } catch (error) {
+      notify?.(error.message || t('归档失败'), 'error');
+    } finally {
+      saveSubmit.disabled = false;
+    }
+  });
+
+  async function loadSummary() {
+    const qs = new URLSearchParams();
+    if (pickedCheck.checked) qs.set('picked', '1');
+    if (ratingSelect.value) qs.set('min_rating', ratingSelect.value);
+    if (clientSelect.value) qs.set('client_key', clientSelect.value);
+    try {
+      const data = await api(`/api/shares/${encodeURIComponent(shareItem.id)}/proofing?${qs.toString()}`);
+      lastData = data;
+      const sum = data.summary || {};
+      summaryGrid.replaceChildren(
+        buildStatCard(ctx, String(sum.total_picks || 0), t('累计选片')),
+        buildStatCard(ctx, String(sum.unique_picked_images || 0), t('已选图片数')),
+        buildStatCard(ctx, String(sum.unique_clients || 0), t('参与客户数'))
+      );
+      if (!clientsInitialized) {
+        clientsInitialized = true;
+        for (const c of Array.isArray(data.clients) ? data.clients : []) {
+          const opt = el('option', '', `${c.client_label || t('匿名客户')} (${c.picked_count})`);
+          opt.value = c.client_key;
+          clientSelect.append(opt);
+        }
+      }
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (!items.length) {
+        listWrap.replaceChildren(el('p', 'muted pg-share-empty-hint', t('当前筛选条件下暂无选片记录。')));
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const row of items) {
+        const card = el('div', 'pg-proof-item');
+        const img = el('img', 'pg-proof-item-thumb');
+        img.src = row.thumb_url || row.medium_url || '';
+        img.alt = row.title || row.filename || '';
+        img.loading = 'lazy';
+
+        const right = el('div', 'pg-proof-item-body');
+        const topLine = el('div', 'pg-proof-item-head');
+        const badgeRow = el('div', 'pg-share-badges');
+        badgeRow.append(createBadge(ctx, `♥ ${row.picks_count || 0}`, 'accent'));
+        if (row.avg_rating > 0) badgeRow.append(createBadge(ctx, `★ ${row.avg_rating}`, 'neutral'));
+        topLine.append(el('strong', '', row.filename || row.title || row.image_id), badgeRow);
+        right.append(topLine);
+        if (Array.isArray(row.entries) && row.entries.length > 0) {
+          const entries = el('div', 'pg-proof-entries');
+          for (const entry of row.entries) {
+            const line = el('div', 'pg-proof-entry-row');
+            const who = entry.client_label || t('匿名客户');
+            const stars = entry.rating > 0 ? '★'.repeat(entry.rating) : '';
+            line.append(
+              el('strong', '', who),
+              ...(entry.picked ? [el('span', '', '♥')] : []),
+              ...(stars ? [el('span', '', stars)] : []),
+              ...(entry.comment ? [el('span', '', entry.comment)] : [])
+            );
+            entries.append(line);
+          }
+          right.append(entries);
+        }
+        card.append(img, right);
+        frag.append(card);
+      }
+      listWrap.replaceChildren(frag);
+    } catch (error) {
+      listWrap.replaceChildren(el('div', 'error-box', error.message || t('无法加载选片汇总')));
+    }
+  }
+
+  clientSelect.addEventListener('change', loadSummary);
+  ratingSelect.addEventListener('change', loadSummary);
+  pickedCheck.addEventListener('change', loadSummary);
+
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  header.querySelector('[data-close]').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.showModal();
+  await loadSummary();
 }
 
 export async function openShareManagerDialog(ctx, { targetType, targetId, title = '', visibility = 'private', passwordProtected = false } = {}) {
@@ -674,8 +1189,60 @@ export async function renderSharesOverview(ctx, container, version, { standalone
   listWrap.id = 'shares-overview-list';
   listWrap.append(el('p', 'muted', t('正在加载分享链接…')));
 
-  root.append(head, statsRow, filterBar, listWrap);
-  container.replaceChildren(root);
+  const canDrops = Boolean(state.features.drop_links && state.features.uploads && state.features.albums);
+  const initialTab = canDrops && new URLSearchParams(location.search).get('tab') === 'drops' ? 'drops' : 'shares';
+  let activeTab = initialTab;
+  const sharesSection = el('div', 'pg-shares-list');
+  sharesSection.append(statsRow, filterBar, listWrap);
+  const dropsSection = el('div', 'pg-shares-list');
+  dropsSection.hidden = true;
+  let dropsLoaded = false;
+
+  let tabBar = null;
+  if (canDrops) {
+    tabBar = el('div', 'pg-shares-tabs');
+    tabBar.id = 'shares-tabs';
+    tabBar.setAttribute('role', 'tablist');
+    const sharesTabBtn = el('button', 'pg-shares-tab', t('分享链接'));
+    sharesTabBtn.type = 'button';
+    sharesTabBtn.id = 'tab-shares';
+    sharesTabBtn.dataset.tab = 'shares';
+    sharesTabBtn.setAttribute('role', 'tab');
+
+    const dropsTabBtn = el('button', 'pg-shares-tab', t('收集链接'));
+    dropsTabBtn.type = 'button';
+    dropsTabBtn.id = 'tab-drops';
+    dropsTabBtn.dataset.tab = 'drops';
+    dropsTabBtn.setAttribute('role', 'tab');
+
+    const switchTab = async (nextTab) => {
+      activeTab = nextTab;
+      sharesTabBtn.classList.toggle('is-active', nextTab === 'shares');
+      dropsTabBtn.classList.toggle('is-active', nextTab === 'drops');
+      sharesTabBtn.setAttribute('aria-selected', String(nextTab === 'shares'));
+      dropsTabBtn.setAttribute('aria-selected', String(nextTab === 'drops'));
+      sharesSection.hidden = nextTab !== 'shares';
+      dropsSection.hidden = nextTab !== 'drops';
+      if (nextTab === 'drops' && !dropsLoaded) {
+        dropsLoaded = true;
+        try {
+          const { renderDropLinksPanel } = await import('./drops-ui.js');
+          if (active()) await renderDropLinksPanel(ctx, dropsSection, { active });
+        } catch (error) {
+          if (active()) dropsSection.replaceChildren(el('div', 'error-box', error?.message || t('无法加载收集链接')));
+        }
+      }
+    };
+    sharesTabBtn.addEventListener('click', () => switchTab('shares'));
+    dropsTabBtn.addEventListener('click', () => switchTab('drops'));
+    tabBar.append(sharesTabBtn, dropsTabBtn);
+    root.append(head, tabBar, sharesSection, dropsSection);
+    container.replaceChildren(root);
+    switchTab(initialTab);
+  } else {
+    root.append(head, sharesSection);
+    container.replaceChildren(root);
+  }
 
   let items = [];
 
@@ -758,7 +1325,7 @@ function buildStatCard(ctx, value, label) {
   return card;
 }
 
-function openShareLightbox(ctx, items, startIndex, allowDownload) {
+function openShareLightbox(ctx, items, startIndex, allowDownload, proofingConfig = null) {
   const { el, t, bytes } = ctx;
   if (!items.length) return;
 
@@ -933,6 +1500,78 @@ function openShareLightbox(ctx, items, startIndex, allowDownload) {
     if (item.captured_at) parts.push(`${t('拍摄')} ${formatDateTime(item.captured_at, ctx)}`);
     meta.textContent = parts.join(' · ');
 
+    const proofNodes = [];
+    if (proofingConfig?.enabled) {
+      const pick = item.proofing || { picked: false, rating: 0, comment: '' };
+      const panel = el('div', 'pg-proof-lb-panel');
+      const heartBtn = el('button', `pg-proof-heart-btn${pick.picked ? ' is-picked' : ''}`, pick.picked ? `♥ ${t('已选')}` : `♡ ${t('选片')}`);
+      heartBtn.type = 'button';
+      heartBtn.id = 'share-lb-proof-heart';
+      heartBtn.setAttribute('aria-pressed', String(Boolean(pick.picked)));
+      heartBtn.addEventListener('click', async () => {
+        heartBtn.disabled = true;
+        try {
+          const updated = await proofingConfig.onSave(item.id, { picked: !Boolean(item.proofing?.picked) });
+          if (updated) {
+            const p = item.proofing || updated;
+            heartBtn.classList.toggle('is-picked', Boolean(p.picked));
+            heartBtn.setAttribute('aria-pressed', String(Boolean(p.picked)));
+            heartBtn.textContent = p.picked ? `♥ ${t('已选')}` : `♡ ${t('选片')}`;
+          }
+        } finally {
+          heartBtn.disabled = false;
+        }
+      });
+
+      const starsWrap = el('div', 'pg-proof-stars');
+      starsWrap.setAttribute('role', 'group');
+      starsWrap.setAttribute('aria-label', t('评分'));
+      const renderStars = (val) => {
+        for (const btn of starsWrap.querySelectorAll('button')) {
+          const sv = Number(btn.dataset.star || 0);
+          btn.classList.toggle('is-active', sv <= val);
+          btn.setAttribute('aria-pressed', String(sv === val));
+        }
+      };
+      for (let s = 1; s <= 5; s++) {
+        const starBtn = el('button', `pg-proof-star${s <= (pick.rating || 0) ? ' is-active' : ''}`, '★');
+        starBtn.type = 'button';
+        starBtn.dataset.star = String(s);
+        starBtn.setAttribute('aria-label', `${s} ${t('星')}`);
+        starBtn.setAttribute('aria-pressed', String(s === (pick.rating || 0)));
+        starBtn.addEventListener('click', async () => {
+          const cur = Number(item.proofing?.rating || 0);
+          const next = cur === s ? 0 : s;
+          const updated = await proofingConfig.onSave(item.id, { rating: next });
+          if (updated) renderStars(Number(item.proofing?.rating || 0));
+        });
+        starsWrap.append(starBtn);
+      }
+
+      const commentInput = el('input', 'pg-proof-lb-comment');
+      commentInput.type = 'text';
+      commentInput.id = 'share-lb-proof-comment';
+      commentInput.maxLength = 300;
+      commentInput.value = pick.comment || '';
+      commentInput.placeholder = t('添加修图备注（回车保存）');
+      const saveComment = async () => {
+        const res = await proofingConfig.onSave(item.id, { comment: commentInput.value.trim() });
+        if (res) commentInput.value = item.proofing?.comment || '';
+      };
+      const saveBtn = el('button', 'button secondary small', t('保存备注'));
+      saveBtn.type = 'button';
+      saveBtn.addEventListener('click', saveComment);
+      commentInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveComment();
+        }
+      });
+
+      panel.append(heartBtn, starsWrap, commentInput, saveBtn);
+      proofNodes.push(panel);
+    }
+
     if (allowDownload && item.download_url) {
       const dl = el('a', 'button primary small', t('下载原图'));
       dl.id = 'share-lightbox-download';
@@ -942,9 +1581,9 @@ function openShareLightbox(ctx, items, startIndex, allowDownload) {
       raw.href = item.url;
       raw.target = '_blank';
       raw.rel = 'noopener';
-      actionWrap.replaceChildren(raw, dl);
+      actionWrap.replaceChildren(...proofNodes, raw, dl);
     } else {
-      actionWrap.replaceChildren(createBadge(ctx, t('禁止下载原图'), 'warn'));
+      actionWrap.replaceChildren(...proofNodes, createBadge(ctx, t('禁止下载原图'), 'warn'));
     }
   }
 
@@ -1068,6 +1707,7 @@ function openShareLightbox(ctx, items, startIndex, allowDownload) {
     renderCurrent();
   });
   const onKey = (event) => {
+    if (event.target instanceof Element && event.target.closest('input, textarea, select')) return;
     if (event.key === 'ArrowLeft' && items.length > 1) {
       event.preventDefault();
       prevBtn.click();
@@ -1194,6 +1834,63 @@ export async function renderShareVisitorView(ctx, view, token, version) {
     const share = payload.share || {};
     const allowDownload = Boolean(share.allow_download);
     const items = Array.isArray(payload.items) ? payload.items : [];
+    const proofingEnabled = Boolean(share.allow_proofing && payload.proofing?.enabled && state.features?.client_proofing !== false);
+    const proofingState = {
+      enabled: proofingEnabled,
+      maxPicks: Number(payload.proofing?.max_picks || share.proofing_max_picks || 0),
+      pickedCount: Number(payload.proofing?.picked_count || 0),
+      clientLabel: String(payload.proofing?.client_label || ''),
+      filterOnlyPicked: false,
+    };
+    let counterNode = null;
+    let labelInputNode = null;
+    let renderGridFn = null;
+
+    const formatCounterText = () => proofingState.maxPicks > 0
+      ? `${t('已选')} ${proofingState.pickedCount} / ${proofingState.maxPicks}`
+      : `${t('已选')} ${proofingState.pickedCount}`;
+
+    const syncProofingHeader = () => {
+      if (counterNode) counterNode.textContent = formatCounterText();
+    };
+
+    const savePick = async (imageId, patch) => {
+      const targetItem = items.find((i) => i.id === imageId);
+      if (!targetItem) return null;
+      const body = { image_id: imageId, ...patch };
+      if (labelInputNode) {
+        const lbl = labelInputNode.value.trim();
+        if (lbl !== proofingState.clientLabel) {
+          body.client_label = lbl;
+        }
+      }
+      try {
+        const res = await api(`/api/s/${encodeURIComponent(token)}/proofing`, {
+          method: 'POST',
+          body,
+        });
+        targetItem.proofing = {
+          picked: Boolean(res.pick?.picked),
+          rating: Number(res.pick?.rating || 0),
+          comment: String(res.pick?.comment || ''),
+        };
+        if (typeof res.picked_count === 'number') proofingState.pickedCount = res.picked_count;
+        if (typeof res.pick?.client_label === 'string') proofingState.clientLabel = res.pick.client_label;
+        syncProofingHeader();
+        ctx.notify?.(
+          Object.prototype.hasOwnProperty.call(patch, 'picked')
+            ? (targetItem.proofing.picked ? t('已加入选片') : t('已取消选片'))
+            : t('选片评分或备注已保存')
+        );
+        return res;
+      } catch (error) {
+        ctx.notify?.(error.message || t('选片保存失败'), 'error');
+        return null;
+      }
+    };
+
+    const proofingConfig = proofingEnabled ? { enabled: true, onSave: savePick } : null;
+
     const targetTitle = share.target_type === 'album'
       ? (payload.album?.title || share.label || t('分享相册'))
       : (payload.target?.title || payload.target?.filename || share.label || t('分享图片'));
@@ -1207,6 +1904,9 @@ export async function renderShareVisitorView(ctx, view, token, version) {
     pillRow.append(createBadge(ctx, share.target_type === 'album' ? t('相册分享') : t('图片分享'), 'accent'));
     if (share.label) pillRow.append(createBadge(ctx, share.label, 'neutral'));
     if (!allowDownload) pillRow.append(createBadge(ctx, t('禁止下载原图'), 'warn'));
+    if (share.watermark_mode === 'corner') pillRow.append(createBadge(ctx, t('角标水印'), 'neutral'));
+    if (share.watermark_mode === 'tiled') pillRow.append(createBadge(ctx, t('平铺水印'), 'neutral'));
+    if (proofingEnabled) pillRow.append(createBadge(ctx, t('支持客户选片'), 'accent'));
     if (share.expires_at) pillRow.append(createBadge(ctx, `${t('有效期至')} ${formatDateTime(share.expires_at, ctx)}`, 'neutral'));
 
     const h1 = el('h1', 'pg-share-showcase-title', targetTitle);
@@ -1216,6 +1916,142 @@ export async function renderShareVisitorView(ctx, view, token, version) {
     }
 
     const actions = el('div', 'pg-share-showcase-actions');
+
+    const buildProofingToolbar = (includeFilter) => {
+      const bar = el('div', 'pg-proof-toolbar');
+      bar.id = 'share-proofing-toolbar';
+      const left = el('div', 'pg-proof-toolbar-left');
+      counterNode = el('span', 'pg-proof-counter', formatCounterText());
+      counterNode.id = 'share-proofing-count';
+      left.append(counterNode);
+      if (includeFilter) {
+        const filterBtn = makeButton(t('仅看已选'), 'secondary small', () => {
+          proofingState.filterOnlyPicked = !proofingState.filterOnlyPicked;
+          filterBtn.classList.toggle('active', proofingState.filterOnlyPicked);
+          filterBtn.setAttribute('aria-pressed', String(proofingState.filterOnlyPicked));
+          renderGridFn?.();
+        });
+        filterBtn.id = 'share-proofing-filter-picked';
+        filterBtn.setAttribute('aria-pressed', 'false');
+        left.append(filterBtn);
+      }
+      const right = el('div', 'pg-proof-toolbar-right');
+      const lblWrap = el('label', 'pg-proof-label-wrap');
+      lblWrap.htmlFor = 'share-proofing-client-label';
+      lblWrap.append(el('span', '', t('您的称呼')));
+      labelInputNode = el('input', 'pg-proof-label-input');
+      labelInputNode.id = 'share-proofing-client-label';
+      labelInputNode.type = 'text';
+      labelInputNode.maxLength = 60;
+      labelInputNode.value = proofingState.clientLabel;
+      labelInputNode.placeholder = t('可选，方便摄影师区分');
+      lblWrap.append(labelInputNode);
+      right.append(lblWrap);
+      bar.append(left, right);
+      return bar;
+    };
+
+    const buildTileProofBar = (item, card) => {
+      if (!item.proofing) item.proofing = { picked: false, rating: 0, comment: '' };
+      const bar = el('div', 'pg-proof-tile-bar');
+      bar.addEventListener('click', (e) => e.stopPropagation());
+
+      const heartBtn = el('button', `pg-proof-heart-btn${item.proofing.picked ? ' is-picked' : ''}`, item.proofing.picked ? '♥' : '♡');
+      heartBtn.type = 'button';
+      heartBtn.setAttribute('aria-label', item.proofing.picked ? t('取消选片') : t('加入选片'));
+      heartBtn.setAttribute('aria-pressed', String(Boolean(item.proofing.picked)));
+      heartBtn.addEventListener('click', async () => {
+        heartBtn.disabled = true;
+        try {
+          const updated = await savePick(item.id, { picked: !Boolean(item.proofing?.picked) });
+          if (updated) {
+            const p = Boolean(item.proofing?.picked);
+            card.classList.toggle('is-picked', p);
+            heartBtn.classList.toggle('is-picked', p);
+            heartBtn.setAttribute('aria-pressed', String(p));
+            heartBtn.setAttribute('aria-label', p ? t('取消选片') : t('加入选片'));
+            heartBtn.textContent = p ? '♥' : '♡';
+            if (proofingState.filterOnlyPicked && !p) renderGridFn?.();
+          }
+        } finally {
+          heartBtn.disabled = false;
+        }
+      });
+
+      const stars = el('div', 'pg-proof-stars');
+      const syncStars = () => {
+        const val = Number(item.proofing?.rating || 0);
+        for (const btn of stars.querySelectorAll('button')) {
+          const sv = Number(btn.dataset.star || 0);
+          btn.classList.toggle('is-active', sv <= val);
+          btn.setAttribute('aria-pressed', String(sv === val));
+        }
+      };
+      for (let s = 1; s <= 5; s++) {
+        const sb = el('button', `pg-proof-star${s <= (item.proofing.rating || 0) ? ' is-active' : ''}`, '★');
+        sb.type = 'button';
+        sb.dataset.star = String(s);
+        sb.setAttribute('aria-label', `${s} ${t('星')}`);
+        sb.setAttribute('aria-pressed', String(s === (item.proofing.rating || 0)));
+        sb.addEventListener('click', async () => {
+          const next = Number(item.proofing?.rating || 0) === s ? 0 : s;
+          const updated = await savePick(item.id, { rating: next });
+          if (updated) syncStars();
+        });
+        stars.append(sb);
+      }
+
+      const noteBtn = el('button', `pg-proof-note-toggle${item.proofing.comment ? ' has-note' : ''}`, item.proofing.comment ? t('已备注') : t('备注'));
+      noteBtn.type = 'button';
+      const pop = el('div', 'pg-proof-note-popover');
+      pop.hidden = true;
+      pop.addEventListener('click', (e) => e.stopPropagation());
+      const noteInput = el('input');
+      noteInput.type = 'text';
+      noteInput.maxLength = 300;
+      noteInput.value = item.proofing.comment || '';
+      noteInput.placeholder = t('简短修图备注');
+      const noteActions = el('div', 'pg-proof-note-actions');
+      const noteCancel = el('button', 'button ghost small', t('取消'));
+      noteCancel.type = 'button';
+      noteCancel.addEventListener('click', () => { pop.hidden = true; });
+      const noteSave = el('button', 'button primary small', t('保存'));
+      noteSave.type = 'button';
+      const commitNote = async () => {
+        noteSave.disabled = true;
+        try {
+          const updated = await savePick(item.id, { comment: noteInput.value.trim() });
+          if (updated) {
+            const hasNote = Boolean(item.proofing?.comment);
+            noteBtn.classList.toggle('has-note', hasNote);
+            noteBtn.textContent = hasNote ? t('已备注') : t('备注');
+            pop.hidden = true;
+          }
+        } finally {
+          noteSave.disabled = false;
+        }
+      };
+      noteSave.addEventListener('click', commitNote);
+      noteInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitNote();
+        }
+      });
+      noteActions.append(noteCancel, noteSave);
+      pop.append(noteInput, noteActions);
+      noteBtn.addEventListener('click', () => {
+        pop.hidden = !pop.hidden;
+        if (!pop.hidden) {
+          noteInput.value = item.proofing?.comment || '';
+          noteInput.focus();
+        }
+      });
+
+      bar.append(heartBtn, stars, noteBtn);
+      card.append(pop);
+      return bar;
+    };
 
     if (share.target_type === 'image') {
       const item = items[0];
@@ -1233,6 +2069,7 @@ export async function renderShareVisitorView(ctx, view, token, version) {
       }
 
       container.append(head);
+      if (proofingEnabled) container.append(buildProofingToolbar(false));
 
       if (!item) {
         container.append(emptyState(t('图片暂不可用'), '', 'image'));
@@ -1263,7 +2100,7 @@ export async function renderShareVisitorView(ctx, view, token, version) {
           img.draggable = false;
           img.addEventListener('contextmenu', (e) => e.preventDefault());
         }
-        img.addEventListener('click', () => openShareLightbox(ctx, [item], 0, allowDownload));
+        img.addEventListener('click', () => openShareLightbox(ctx, [item], 0, allowDownload, proofingConfig));
         stage.append(img);
       }
 
@@ -1370,6 +2207,7 @@ export async function renderShareVisitorView(ctx, view, token, version) {
 
     head.append(titleBlock, actions);
     container.append(head);
+    if (proofingEnabled) container.append(buildProofingToolbar(true));
 
     if (!items.length) {
       container.append(emptyState(t('相册暂无可展示图片'), t('该相册可能尚未添加公开图片。'), 'image'));
@@ -1381,43 +2219,58 @@ export async function renderShareVisitorView(ctx, view, token, version) {
     grid.id = 'share-album-grid';
     grid.dataset.view = viewMode;
     grid.galleryCards = [];
+    const emptyPickedHint = el('p', 'muted pg-share-empty-hint', t('还没有勾选任何图片，点击图片上的 ♥ 开始选片。'));
+    emptyPickedHint.hidden = true;
 
-    items.forEach((item, idx) => {
-      const card = el('article', 'image-card pg-share-tile');
-      card.galleryImage = item;
+    renderGridFn = () => {
+      const visibleItems = proofingState.filterOnlyPicked
+        ? items.filter((it) => Boolean(it.proofing?.picked))
+        : items;
+      emptyPickedHint.hidden = !(proofingState.filterOnlyPicked && visibleItems.length === 0);
+      grid.galleryCards = [];
+      const frag = document.createDocumentFragment();
+      visibleItems.forEach((item, idx) => {
+        const card = el('article', `image-card pg-share-tile${item.proofing?.picked ? ' is-picked' : ''}`);
+        card.dataset.imageId = item.id;
+        card.galleryImage = item;
 
-      const link = el('a', 'image-card-link');
-      link.href = item.url;
-      link.setAttribute('aria-label', item.title || item.filename || t('查看图片'));
-      link.addEventListener('click', (event) => {
-        event.preventDefault();
-        openShareLightbox(ctx, items, idx, allowDownload);
+        const link = el('a', 'image-card-link');
+        link.href = item.url;
+        link.setAttribute('aria-label', item.title || item.filename || t('查看图片'));
+        link.addEventListener('click', (event) => {
+          event.preventDefault();
+          openShareLightbox(ctx, visibleItems, idx, allowDownload, proofingConfig);
+        });
+
+        const img = el('img');
+        img.loading = 'lazy';
+        img.alt = item.title || item.filename || '';
+        img.src = item.thumb_url || item.medium_url || item.url;
+        if (!allowDownload) {
+          img.draggable = false;
+          img.addEventListener('contextmenu', (e) => e.preventDefault());
+        }
+        link.append(img);
+        card.append(link);
+
+        if (isVideoItem(item)) {
+          card.append(el('span', 'pg-share-tile-badge', t('视频')));
+        }
+        if (proofingEnabled) {
+          card.append(buildTileProofBar(item, card));
+        } else if (item.title) {
+          const overlay = el('div', 'image-overlay');
+          overlay.append(el('strong', 'image-card-title', item.title));
+          card.append(overlay);
+        }
+        grid.galleryCards.push(card);
+        frag.append(card);
       });
+      grid.replaceChildren(frag);
+      gridController?.layout?.(grid, { updatePreviews: true });
+    };
 
-      const img = el('img');
-      img.loading = 'lazy';
-      img.alt = item.title || item.filename || '';
-      img.src = item.thumb_url || item.medium_url || item.url;
-      if (!allowDownload) {
-        img.draggable = false;
-        img.addEventListener('contextmenu', (e) => e.preventDefault());
-      }
-      link.append(img);
-      card.append(link);
-
-      if (isVideoItem(item)) {
-        card.append(el('span', 'pg-share-tile-badge', t('视频')));
-      }
-      if (item.title) {
-        const overlay = el('div', 'image-overlay');
-        overlay.append(el('strong', 'image-card-title', item.title));
-        card.append(overlay);
-      }
-      grid.galleryCards.push(card);
-      grid.append(card);
-    });
-
-    container.append(grid);
+    container.append(emptyPickedHint, grid);
 
     if ((payload.pages || 1) > 1) {
       const pager = el('nav', 'pagination pg-share-pager');
@@ -1451,7 +2304,7 @@ export async function renderShareVisitorView(ctx, view, token, version) {
         }
       },
     });
-    gridController.layout(grid, { updatePreviews: true });
+    renderGridFn();
   }
 
   async function loadShare(pageNum) {

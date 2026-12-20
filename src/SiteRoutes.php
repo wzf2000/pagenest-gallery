@@ -9,7 +9,7 @@ final class SiteRoutes
     private static ?\WeakMap $cache = null;
     private const KINDS = ['image', 'album', 'user'];
     private const RESERVED = ['api','auth','assets','media','profile-media','brand-assets','upload','uploads','upload-plugin',
-        'login','signup','logout','account','settings','manage','mine','albums','smart-albums','smart-album','timeline','map','trash','shares','s','modules','explore','search','tag','tags',
+        'login','signup','logout','account','settings','manage','mine','albums','smart-albums','smart-album','timeline','map','trash','shares','s','drop','modules','explore','search','tag','tags',
         'category','categories','page','pages','plugin','json','api-v1','oembed','consent','favicon.ico','robots.txt','feed.xml',
         'image','album','user','embed','system','admin','health','metrics','favicon'];
 

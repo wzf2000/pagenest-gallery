@@ -127,10 +127,10 @@ def main() -> None:
         code, check_before = run_migrate(var_dir, '--check')
         assert code == 0 and check_before['ok'] is True, (code, check_before)
         assert check_before['current_version'] == 7
-        assert check_before['target_version'] == 10
+        assert check_before['target_version'] == 11
         assert check_before['needs_migration'] is True
         assert check_before['integrity_check'] == 'ok'
-        assert len(check_before['migration_files']) == 7
+        assert len(check_before['migration_files']) == 8
         with sqlite3.connect(db_path) as db:
             assert db.execute('PRAGMA user_version').fetchone()[0] == 7
 
@@ -146,12 +146,12 @@ def main() -> None:
             assert bdb.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
             assert bdb.execute('SELECT COUNT(*) FROM images').fetchone()[0] == 1
 
-        # 3. Default execute auto-backups & upgrades transactionally to TARGET_VERSION (10).
+        # 3. Default execute auto-backups & upgrades transactionally to TARGET_VERSION (11).
         code, mig = run_migrate(var_dir)
         assert code == 0 and mig['ok'] is True, mig
         assert mig['previous_version'] == 7
-        assert mig['current_version'] == 10
-        assert mig['target_version'] == 10
+        assert mig['current_version'] == 11
+        assert mig['target_version'] == 11
         assert mig['migrated'] is True
         assert mig['integrity_check'] == 'ok'
         assert mig['foreign_key_errors'] == 0
@@ -159,7 +159,7 @@ def main() -> None:
 
         # 4. Verify all schema 8 objects and preserved data.
         with sqlite3.connect(db_path) as db:
-            assert db.execute('PRAGMA user_version').fetchone()[0] == 10
+            assert db.execute('PRAGMA user_version').fetchone()[0] == 11
             assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
             assert db.execute('PRAGMA foreign_key_check').fetchall() == []
 
@@ -187,7 +187,7 @@ def main() -> None:
 
         # 5. Re-running migrate and --check are idempotent.
         code, mig2 = run_migrate(var_dir)
-        assert code == 0 and mig2['migrated'] is False and mig2['current_version'] == 10
+        assert code == 0 and mig2['migrated'] is False and mig2['current_version'] == 11
         code, check_after = run_migrate(var_dir, '--check')
         assert code == 0 and check_after['needs_migration'] is False
 

@@ -109,3 +109,33 @@ Built directly on top of the completed `v3.0.0` five-phase foundation (`feat/v3-
    - Bulk export selected image URLs as Direct URL, Markdown, HTML `<img>`, BBCode, JSON, or CSV with live preview, 1-click copy, and `.txt`/`.csv` download.
 3. **Full Documentation, Bilingual Release Notes & 12-Suite E2E Verification**:
    - Sync `AGENTS.md` (`schema 10`), `CHANGELOG.md`, `README.md`, `README_zh-CN.md`, `docs/API-CONTRACT.md`, `docs/DEPLOYMENT.md`, `docs/RELEASE-v3.0.0.md` and pass full Staging CI + all 12 Playwright browser suites with 0 errors.
+
+---
+
+## Post-v3.0.0 Next Generation (Waves H – J)
+
+### Wave H (`feat/v3.8-ops-upload`, `schema 10`, Zero DDL) — Ops Diagnostics, Tag Hygiene & Zero-Byte Upload Ergonomics
+1. **System Health & Queue Diagnostics (`/manage/diagnostics`)**:
+   - Admin browser-only `GET /api/manage/diagnostics` reporting PHP runtime & required extensions (`pdo_sqlite`, `gd`, `curl`, `openssl`, `fileinfo`, `intl`, `exif`), codec/binary probes (`MediaCapabilities::detect()` + `VideoService::available()`), SQLite DB / `-wal` / `-shm` sizes, `var_dir` free disk space, and live pending/failed counts + oldest job timestamp across `storage_cleanup`, `webhook_deliveries`, `ai_jobs`, `account_mail_outbox`, and `upload_jobs`.
+   - On-demand `POST /api/manage/diagnostics/check` running read-only `PRAGMA quick_check` + `StatsRepair::inspect()`.
+2. **Tag Merge & Bulk Orphan Pruning (`POST /api/tags/merge`, `POST /api/tags/prune-unused`)**:
+   - Admin transactional `BEGIN IMMEDIATE` merge of `source_ids[] -> target_id` across `image_tags`, `album_tags`, `user_tags` (`INSERT OR IGNORE` + delete sources + `SearchIndex::syncMany()` FTS5 re-sync + `AuditLog`), plus one-click orphan pruning in Admin taxonomy UI.
+3. **Zero-Byte Pre-Flight Dedupe & Upload Queue Polish**:
+   - `POST /api/uploads/preflight` accepting `{ hashes: [{ sha256, size }] }` (max 50, rate-limited) for authenticated users; returns matching owned image IDs so `upload-flow.js` skips uploading duplicate bytes when deduplication is enabled.
+   - Lift `ChunkUploads::create()`'s hardcoded `10 MiB` cap to respect configured `max_upload_bytes` (safely bounded at `256 MiB`) so large videos resume cleanly, plus drag/button reorder for upload queue items.
+
+### Wave I (`feat/v3.9-proofing-drops`, `schema 11`) — Client Proofing ("选片"), Collaborative Drop Links (`/drop/:token`) & Zero-Tracker Share Insights
+- **Unified `schema 11` migration** (`schema/011-v39/`, transactional `schema 7..10 -> 11`) adding `share_links` proofing/watermark columns, `share_proofing_picks`, `drop_links`, `share_daily_stats`, and `user_sessions` upfront so Wave I & Wave J share one clean schema bump.
+1. **Opt-In Client Proofing on `/s/:token`** (`client_proofing => true`):
+   - Per-share proofing toggle (`allow_proofing`, `proofing_max_picks`); visitors (signed HttpOnly cookie + optional client label, no account needed, CSRF + rate-limited) pick/heart images, rate 1–5 stars, and add retouch notes (`POST /api/s/:token/proofing`).
+   - Owner Proofing Review Drawer in `/shares` & Album header: filter picked/stars, inspect notes, copy picked filenames, save picks to a new sub-album, or stream picked ZIP via `ZipStreamer`, plus webhook event `share.proofing_updated`.
+2. **Collaborative Upload Drop Links (`/drop/:token`, `drop_links => true`)**:
+   - Write-only revocable guest upload portal bound to one owner album (`noindex`, `no-referrer`, zero read access to existing album media), enforcing expiry, optional password, `max_files`, `max_bytes_total`, owner `StorageQuota`, strict rate limits, and default `require_moderation = 1`.
+3. **Zero-Tracker Daily Share Insights**:
+   - Privacy-first daily aggregate counters (`views`, `downloads` — zero IPs/fingerprints) rendered as inline SVG 30-day sparklines in `/shares`.
+
+### Wave J (`feat/v4.0-sessions-watermarks`, `schema 11`) — Active Session Control & Non-Destructive Per-Share Watermarks
+1. **Active Sessions & Device Control (`/settings/sessions`)**:
+   - Tracks logins in `user_sessions` (throttled `last_seen_at` updates once per 5 min), listing active devices (parsed OS/Browser, IP, last active, "Current" badge) with **Revoke session**, **Sign out all other devices**, and **Revoke all API keys**, plus auto-purge in `bin/media-expiry.php`.
+2. **Non-Destructive Per-Share Watermarks & Tiled Diagonal Mode**:
+   - Supports `watermark_mode` (`none` | `corner` | `tiled`) and optional short custom text (`<= 48` chars) on `share_links`, rendered on-the-fly via pure PHP GD strictly on `/s/:token/media/:id/medium` with bounded cache under `var_dir/cache/wm/` (never mutating stored originals/derivatives!), paired with `allow_download = 0` for airtight client proof protection.

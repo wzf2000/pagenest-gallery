@@ -207,6 +207,7 @@ final class AccountRecovery
         foreach (['api_keys','account_tokens'] as $table) {
             $query=$this->app->db->prepare('DELETE FROM '.$table.' WHERE user_id=?');$query->execute([$id]);
         }
+        UserSessions::revokeAllForUser($this->app->db, $id, $this->app->now());
     }
 
     private function clearOwnSession(string $id): void

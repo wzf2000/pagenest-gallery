@@ -9,6 +9,7 @@ use Gallery\AuthSession;
 use Gallery\HttpError;
 use Gallery\AccountRecovery;
 use Gallery\ShareLinks;
+use Gallery\UserSessions;
 use PDOException;
 
 final class AuthModule
@@ -228,6 +229,7 @@ final class AuthModule
                 $query->execute([$row['id']]);
             }
             $this->app->db->prepare('DELETE FROM account_tokens WHERE user_id=?')->execute([$row['id']]);
+            UserSessions::revokeAllForUser($this->app->db, (string) $row['id'], $this->app->now());
             $query = $this->app->db->prepare('DELETE FROM rate_limits WHERE bucket = ?');
             $query->execute(['password-user-ip:' . hash('sha256', $identity)]);
             AuditLog::record($this->app, 'auth.password_change', 'user', $row['id'], ['revoked_keys' => $revokeKeys], $row);
@@ -262,6 +264,7 @@ final class AuthModule
 
     private function logout(): never
     {
+        UserSessions::revokeCurrent($this->app);
         $_SESSION = [];
         if (!session_regenerate_id(true)) {
             throw new \RuntimeException('Unable to rotate browser session.');
@@ -292,10 +295,20 @@ final class AuthModule
         }
         if ((bool) $row['password_enabled']) throw new HttpError(409, '本站密码已设置，请使用修改密码入口');
         $version = (int) $row['session_version'] + 1;
-        $query = $this->app->db->prepare('UPDATE users SET password_hash=?,password_enabled=1,session_version=? WHERE id=? AND password_enabled=0 AND session_version=?');
-        $query->execute([$this->hashPassword($password), $version, $user['id'], $row['session_version']]);
-        if ($query->rowCount() !== 1) throw new HttpError(409, '账号已变化，请重新验证身份');
-        $this->app->db->prepare('DELETE FROM account_tokens WHERE user_id=?')->execute([$row['id']]);
+        $this->app->db->beginTransaction();
+        try {
+            $query = $this->app->db->prepare('UPDATE users SET password_hash=?,password_enabled=1,session_version=? WHERE id=? AND password_enabled=0 AND session_version=?');
+            $query->execute([$this->hashPassword($password), $version, $user['id'], $row['session_version']]);
+            if ($query->rowCount() !== 1) throw new HttpError(409, '账号已变化，请重新验证身份');
+            $this->app->db->prepare('DELETE FROM account_tokens WHERE user_id=?')->execute([$row['id']]);
+            UserSessions::revokeAllForUser($this->app->db, (string) $row['id'], $this->app->now());
+            $this->app->db->commit();
+        } catch (\Throwable $error) {
+            if ($this->app->db->inTransaction()) {
+                $this->app->db->rollBack();
+            }
+            throw $error;
+        }
         $this->establishSession($row, $version);
         $this->app->json(['user' => $this->publicUser($row), 'csrf' => $_SESSION['csrf'], 'has_password' => true]);
     }

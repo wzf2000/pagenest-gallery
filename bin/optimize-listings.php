@@ -13,7 +13,7 @@ try {
     $execute=array_key_exists('execute',$options);
     $db=new PDO($execute?'sqlite:'.$file:'sqlite:file:'.$file.'?mode=ro',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
     $schemaVersion=(int)$db->query('PRAGMA user_version')->fetchColumn();
-    if (!in_array($schemaVersion, [7, 8, 9, 10], true)) throw new RuntimeException();
+    if (!in_array($schemaVersion, [7, 8, 9, 10, 11], true)) throw new RuntimeException();
     $db->exec('PRAGMA busy_timeout=5000');
     $before=$db->query("SELECT name FROM sqlite_master WHERE type='index'")->fetchAll(PDO::FETCH_COLUMN);
     $missing=array_values(array_diff(array_keys(Gallery\ListingIndexes::DEFINITIONS),$before));

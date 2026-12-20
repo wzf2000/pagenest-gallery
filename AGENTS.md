@@ -2,7 +2,7 @@
 
 ## Overview
 
-This repository is the single source of truth for **PageNest Gallery**, a standalone PHP 8.2 + SQLite (`schema 10`) + native ESM image/media gallery.
+This repository is the single source of truth for **PageNest Gallery**, a standalone PHP 8.2 + SQLite (`schema 11`) + native ESM image/media gallery.
 
 If a local gitignored `ops/AGENTS.local.md` file exists in your workspace, read it before performing any remote staging or production deployment actions—it contains host-specific operational details that intentionally stay out of Git.
 
@@ -19,12 +19,20 @@ If a local gitignored `ops/AGENTS.local.md` file exists in your workspace, read 
    - `/embed/album/:id` and `/embed/s/:token` (`embed_widgets => true`) relax `X-Frame-Options` and emit `frame-ancestors *` strictly ONLY on `200 OK` responses for public/unlisted password-free albums and shares; every other route and every error response retains `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
    - Privacy-first GPS boundary (`schema 10`): `users.store_location` defaults to `0` (OFF); `images.gps_lat` and `images.gps_lng` are parsed only when `store_location=true` and `exif_mode='preserve'`, never written to `exif_json`, and never exposed outside owner-authenticated private endpoints (`/api/map/points`).
    - Public Atom 1.0 feeds (`rss_feeds => true`): `GET /feed.xml` and `GET /user/:username/feed.xml` return `403` when disabled and `404` when `APP_SITE_PRIVATE=1` or the target user is private/blocked/inactive. Output is strictly anonymous/session-independent (only `public`, `approved`, non-sensitive, non-deleted, non-expired, and public password-free album items; zero GPS/EXIF).
+   - System Diagnostics & Taxonomy Hygiene (Wave H): `GET /api/manage/diagnostics` and `POST /api/manage/diagnostics/check` are strictly admin browser-only (`PRAGMA quick_check` read-only + `StatsRepair::inspect()`); `POST /api/tags/merge` and `POST /api/tags/prune-unused` run inside `BEGIN IMMEDIATE` transactions with immediate `SearchIndex::syncMany()` updates and `AuditLog` entries. `POST /api/uploads/preflight` (rate-limited, max 50 hashes) only reports matching owned image IDs.
+   - Client Proofing, Drop Links & Share Insights (Wave I, `schema 11`):
+     - `client_proofing => true`: anonymous visitors pick/rate/comment via signed HttpOnly cookie + CSRF + rate limits without exposing picks from other clients; webhook event `share.proofing_updated`.
+     - `drop_links => true`: `/drop/:token` is strictly write-only (`noindex`, `no-referrer`, zero read access to existing album contents), enforcing expiry, optional password, file/byte caps, owner `StorageQuota`, rate limits, and default `require_moderation = 1`.
+     - `share_daily_stats` records zero-tracker aggregate UTC daily `views`/`downloads` counts only (zero IPs or fingerprints).
+   - Active Browser Sessions & Non-Destructive Per-Share Watermarks (Wave J, `schema 11`):
+     - `user_sessions` stores HMAC-SHA256 hashes of PHP session IDs only (never plaintext IDs), throttles `last_seen_at` updates to once per 5 minutes, revokes immediately on logout / single revoke / `revoke-others` / `session_version` bump, and purges expired or >30-day revoked rows via `bin/media-expiry.php`.
+     - Per-share `watermark_mode` (`none|corner|tiled`) and `watermark_text` (`<= 48` chars) render dynamically via pure PHP GD strictly on `/s/:token/media/:id/medium` (JPEG/PNG/WebP; videos and GIFs pass through) with bounded cache under `var_dir/cache/wm/` (14-day expiry via `bin/media-expiry.php`). Stored original and derivative bytes/SHA-256 are never mutated, and watermarked responses never redirect to S3/OSS presigned URLs.
 3. **Static Assets & Symlink Security**:
    - `src/AssetDelivery.php` deliberately rejects symlinks inside `public/assets/`. Do **not** weaken this check.
    - Build immutable hashed releases via `php bin/build-assets.php` during deployment/CI (never inside web requests). Preserve previous asset release directories on servers so cached HTML pages continue to resolve older ES module graphs.
 4. **Database Schema Discipline & CLI Workers**:
-   - Current schema version is `schema 10`. Never run DDL on normal HTTP requests; keep schema migrations explicit, transactional, and reversible via verified backups (`bin/migrate.php` supports `schema 7/8/9 → 10`: `--backup-only` → `--execute` → `bin/rebuild-search-index.php` → `bin/backfill-visual-index.php`).
-   - Heavy background and operational work runs strictly in bounded CLI workers, never blocking HTTP requests: `bin/media-expiry.php` (trash expiry/cleanup), `bin/rebuild-search-index.php` (FTS5 rebuild & `captured_at` backfill), `bin/rebuild-derivatives.php` (WebP derivative conversion), `bin/backfill-visual-index.php` (GD dHash & 5-color palette backfill), `bin/storage-migrate.php` (resumable cross-profile storage migration), `bin/export-archive.php` & `bin/import-archive.php` (portable zero-lock-in Takeout export/import), `bin/webhook-deliver.php` (async webhook delivery), and `bin/ai-worker.php` (optional AI Vision/OCR analysis).
+   - Current schema version is `schema 11`. Never run DDL on normal HTTP requests; keep schema migrations explicit, transactional, and reversible via verified backups (`bin/migrate.php` supports `schema 7/8/9/10 → 11`: `--backup-only` → `--execute` → `bin/rebuild-search-index.php` → `bin/backfill-visual-index.php`).
+   - Heavy background and operational work runs strictly in bounded CLI workers, never blocking HTTP requests: `bin/media-expiry.php` (trash expiry/cleanup + expired session & watermark cache purge), `bin/rebuild-search-index.php` (FTS5 rebuild & `captured_at` backfill), `bin/rebuild-derivatives.php` (WebP derivative conversion), `bin/backfill-visual-index.php` (GD dHash & 5-color palette backfill), `bin/storage-migrate.php` (resumable cross-profile storage migration), `bin/export-archive.php` & `bin/import-archive.php` (portable zero-lock-in Takeout export/import), `bin/webhook-deliver.php` (async webhook delivery), and `bin/ai-worker.php` (optional AI Vision/OCR analysis).
    - Never restore an older database snapshot over newer production writes without reconciling new uploads first.
 5. **Feature Flags & Security Defaults**:
    - Feature switches in `config/features.php` / `APP_FEATURES` must gate both backend endpoints and frontend UI.
