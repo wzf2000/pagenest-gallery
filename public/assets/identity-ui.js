@@ -1,4 +1,6 @@
 // Browser account connections and authenticator settings. No provider secrets enter this module.
+import { renderPasskeysCard } from './ui/passkeys-ui.js';
+
 function active(ctx, body, version, actor = ctx.state.user?.id) {
   return body.isConnected && version === ctx.state.routeVersion && actor === ctx.state.user?.id;
 }
@@ -18,6 +20,12 @@ async function github(ctx, mode) {
   const result = await ctx.api('/api/auth/github/start', { method: 'POST', body: { mode, next: '/settings/connections' } });
   if (ctx.redirectGitHub) { ctx.redirectGitHub(result.url); return; }
   const url = new URL(result.url); if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.pathname !== '/login/oauth/authorize') throw new Error('GitHub 授权地址无效');
+  location.assign(url.href);
+}
+async function oidcStart(ctx, mode) {
+  const result = await ctx.api('/api/auth/oidc/start', { method: 'POST', body: { mode, next: '/settings/connections' } });
+  const url = new URL(result.url, location.origin);
+  if (!['https:', 'http:'].includes(url.protocol)) throw new Error('OIDC 授权地址无效');
   location.assign(url.href);
 }
 function showRecovery(ctx, container, codes) {
@@ -44,6 +52,37 @@ export async function renderConnections(ctx, body, version) {
     }); link.id = info.connected ? 'github-reauth' : 'github-connect'; actions.append(link); section.append(actions);
   }
   body.append(section);
+  const oidcInfo = connections.oidc || {};
+  if (oidcInfo.enabled && oidcInfo.configured) {
+    const oidcName = oidcInfo.name || 'SSO';
+    const oidcCard = ctx.el('section', 'pg-settings-card connections-card account-settings-form'); oidcCard.id = 'oidc-connection';
+    oidcCard.append(ctx.el('h2', '', `${oidcName} 登录`));
+    const oidcStatus = ctx.el('p', 'connection-status'); oidcStatus.id = 'oidc-connection-status';
+    oidcStatus.textContent = oidcInfo.connected ? `已关联 ${oidcName}：${oidcInfo.login}` : `尚未关联 ${oidcName}。`;
+    oidcCard.append(oidcStatus);
+    const oidcError = errorBox(ctx, oidcCard);
+    if (!oidcInfo.connected) {
+      const actions = ctx.el('div', 'connection-actions');
+      const connectBtn = ctx.makeButton(`关联 ${oidcName}`, 'primary', async () => {
+        connectBtn.disabled = true; oidcError.hidden = true;
+        try { await oidcStart(ctx, 'link'); } catch (error) { if (oidcCard.isConnected) { oidcError.textContent = error.message; oidcError.hidden = false; connectBtn.disabled = false; } }
+      }); connectBtn.id = 'oidc-connect'; actions.append(connectBtn); oidcCard.append(actions);
+    } else if (connections.has_password) {
+      const unlinkForm = formFrame(ctx, 'oidc-disconnect-form');
+      unlinkForm.append(ctx.el('h3', '', `取消 ${oidcName} 关联`), ctx.el('p', 'muted', '取消后仍可使用本站密码登录。'));
+      const pw = field(ctx, unlinkForm, '当前本站密码', 'current_password', { type: 'password', autocomplete: 'current-password' });
+      const uErr = errorBox(ctx, unlinkForm);
+      const uBtn = submit(ctx, unlinkForm, '取消关联', 'oidc-disconnect'); uBtn.className = 'button danger';
+      oidcCard.append(unlinkForm);
+      unlinkForm.addEventListener('submit', async (event) => {
+        event.preventDefault(); if (!unlinkForm.reportValidity() || !active(ctx, body, version, actor)) return; uErr.hidden = true; ctx.setBusy(unlinkForm, true);
+        try { await ctx.api('/api/account/connections/oidc', { method: 'DELETE', body: { current_password: pw.value } }); if (!active(ctx, body, version, actor)) return; ctx.notify(`${oidcName} 关联已取消`); await renderConnections(ctx, body, version); }
+        catch (caught) { if (unlinkForm.isConnected) ctx.errorArea(unlinkForm, caught); }
+        finally { if (unlinkForm.isConnected) ctx.setBusy(unlinkForm, false); }
+      });
+    }
+    body.append(oidcCard);
+  }
   if (!connections.has_password) {
     const form = formFrame(ctx, 'local-password-set-form'); form.append(ctx.el('h2', '', '设置本站密码'), ctx.el('p', 'muted', '请先重新验证已关联的 GitHub 身份，再设置本站密码。设置后可使用密码登录和验证器功能。'));
     const password = field(ctx, form, '新密码', 'password', { type: 'password', autocomplete: 'new-password' }); password.minLength = 12;
@@ -73,9 +112,20 @@ export async function renderConnections(ctx, body, version) {
 }
 export async function renderSecurity(ctx, body, version) {
   const actor = ctx.state.user?.id; body.replaceChildren(ctx.el('div', 'loading', '正在读取安全设置…'));
-  const [status, connections] = await Promise.all([ctx.api('/api/account/two-factor', { signal: ctx.state.routeController?.signal }), ctx.api('/api/account/connections', { signal: ctx.state.routeController?.signal })]);
+  const hasTwoFactor = Boolean(ctx.state.features.two_factor);
+  const hasPasskeys = Boolean(ctx.state.features.passkeys);
+  const [status, connections] = await Promise.all([
+    hasTwoFactor ? ctx.api('/api/account/two-factor', { signal: ctx.state.routeController?.signal }) : Promise.resolve(null),
+    hasTwoFactor ? ctx.api('/api/account/connections', { signal: ctx.state.routeController?.signal }) : Promise.resolve(null),
+  ]);
   if (!active(ctx, body, version, actor)) return;
-  body.replaceChildren(); const section = ctx.el('section', 'pg-settings-card security-settings-form'); section.id = 'two-factor-settings'; section.dataset.enabled = String(status.enabled);
+  body.replaceChildren();
+  if (hasPasskeys) {
+    await renderPasskeysCard(ctx, body, version, actor);
+    if (!active(ctx, body, version, actor)) return;
+  }
+  if (!hasTwoFactor || !status || !connections) return;
+  const section = ctx.el('section', 'pg-settings-card security-settings-form'); section.id = 'two-factor-settings'; section.dataset.enabled = String(status.enabled);
   section.append(ctx.el('h2', '', '验证器双重验证'));
   const message = ctx.el('p', 'security-status', status.enabled ? `已启用验证器；剩余 ${status.recovery_codes_remaining} 个恢复码。` : '尚未启用。启用后，密码和 GitHub 登录都需要再输入验证器代码。'); message.id = 'two-factor-status'; section.append(message); body.append(section);
   if (!connections.has_password) { section.append(ctx.el('p', 'notice', '请先设置本站密码，再配置验证器。'), ctx.routeLink('前往关联账号设置', '/settings/connections', 'button secondary')); return; }

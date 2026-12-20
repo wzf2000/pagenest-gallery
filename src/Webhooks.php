@@ -10,7 +10,7 @@ use PDO;
 final class Webhooks
 {
     public const PROVIDERS = ['custom', 'feishu', 'telegram', 'discord'];
-    public const EVENTS = ['image.uploaded', 'image.deleted', 'image.moderated', 'share.created', 'share.proofing_updated', 'quota.warning'];
+    public const EVENTS = ['image.uploaded', 'image.deleted', 'image.moderated', 'share.created', 'share.proofing_updated', 'share.limit_reached', 'quota.warning', 'auth.passkey_added', 'invite.redeemed'];
     public const TEST_EVENT = 'webhook.test';
     public const MAX_ATTEMPTS = 5;
     private const TIMEOUT_SECONDS = 10;
@@ -762,7 +762,7 @@ final class Webhooks
             $card = [
                 'header' => [
                     'title' => ['tag' => 'plain_text', 'content' => $summary['title']],
-                    'template' => in_array($event, ['image.deleted', 'quota.warning'], true) ? 'orange' : 'green',
+                    'template' => in_array($event, ['image.deleted', 'quota.warning', 'share.limit_reached'], true) ? 'orange' : 'green',
                 ],
                 'elements' => [
                     [
@@ -799,7 +799,7 @@ final class Webhooks
         }
 
         if ($provider === 'discord') {
-            $color = in_array($event, ['image.deleted', 'quota.warning'], true) ? 12138540 : 3496008;
+            $color = in_array($event, ['image.deleted', 'quota.warning', 'share.limit_reached'], true) ? 12138540 : 3496008;
             $payload = [
                 'content' => $summary['title'],
                 'embeds' => [[

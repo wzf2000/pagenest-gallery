@@ -313,10 +313,14 @@ body.page-auth #top-left-toggle:hover {
 }
 
 .auth-provider-login {
+  display: grid;
+  gap: 10px;
   margin-top: 4px;
 }
 .auth-provider-login .button,
-.auth-github-button {
+.auth-github-button,
+.auth-passkey-button,
+.auth-oidc-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -325,7 +329,13 @@ body.page-auth #top-left-toggle:hover {
   min-height: 42px;
   font-weight: 500;
 }
-.auth-github-button svg { width: 18px; height: 18px; }
+.auth-github-button svg,
+.auth-passkey-button svg,
+.auth-oidc-button svg { width: 18px; height: 18px; }
+.auth-closed-notice {
+  margin-top: 12px;
+  font-size: 13px;
+}
 
 .auth-card .error-box,
 .auth-card .success-box {

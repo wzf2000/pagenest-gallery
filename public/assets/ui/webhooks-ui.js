@@ -13,7 +13,11 @@ const EVENT_LABELS = {
   'image.deleted': '图片彻底删除',
   'image.moderated': '内容审核变更',
   'share.created': '创建分享链接',
+  'share.proofing_updated': '客户选片已更新',
+  'share.limit_reached': '分享达到次数上限',
   'quota.warning': '存储配额告警',
+  'auth.passkey_added': '新增通行密钥',
+  'invite.redeemed': '邀请码被核销',
   'webhook.test': 'Webhook 测试事件',
 };
 
@@ -143,7 +147,7 @@ export async function renderWebhooksAdmin(ctx, content, version) {
   const eventsField = el('div', 'field');
   eventsField.append(el('span', 'pg-field-label', t('订阅事件')));
   const eventsWrap = el('div', 'pg-webhook-events-grid');
-  const availableEvents = ['image.uploaded', 'image.deleted', 'image.moderated', 'share.created', 'quota.warning'];
+  const availableEvents = ['image.uploaded', 'image.deleted', 'image.moderated', 'share.created', 'share.proofing_updated', 'share.limit_reached', 'quota.warning', 'auth.passkey_added', 'invite.redeemed'];
   const eventChecks = new Map();
   for (const ev of availableEvents) {
     const lbl = el('label', 'settings-checkbox check-option');

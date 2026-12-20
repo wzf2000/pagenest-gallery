@@ -68,9 +68,9 @@ Atomically flip `current` back to the previous retained code release and reload 
 ./scripts/deploy.sh --rollback --confirm-production
 ```
 
-### 5. Upgrading Existing `schema 7` / `schema 8` / `schema 9` / `schema 10` Databases to `schema 11` (`v3.1.0`)
+### 5. Upgrading Existing `schema 7`–`11` Databases to `schema 12` (`v3.2.0`)
 
-Before switching production traffic (or right after deploying the release before opening public requests), back up and migrate the SQLite database explicitly with `APP_VAR_DIR` pointing to the private runtime directory (`bin/migrate.php` handles `schema 7 → 8 → 9 → 10 → 11`, `8 → 9 → 10 → 11`, `9 → 10 → 11`, and `10 → 11` atomically):
+Before switching production traffic (or right after deploying the release before opening public requests), back up and migrate the SQLite database explicitly with `APP_VAR_DIR` pointing to the private runtime directory (`bin/migrate.php` handles `schema 7/8/9/10/11 → 12` atomically):
 
 ```sh
 # 1. Inspect current schema version and integrity (read-only)
@@ -156,3 +156,5 @@ sudo systemctl enable --now gallery-img-ai.timer
 - **Write-Only Drop Links (`drop_links => true`)**: `/drop/:token` accepts guest uploads bounded by `max_upload_bytes` and per-drop byte/file quotas. Ensure reverse-proxy `client_max_body_size` matches your configured upload ceiling.
 - **Dynamic Share Watermarks (`watermarks => true`)**: Watermarked `/s/:token/media/:id/medium` requests are rendered via PHP GD (with built-in bitmap fallback requiring zero system fonts) and cached atomically under `<APP_VAR_DIR>/cache/wm/` (bounded at 250 files / 128 MiB). Optional system CJK TTF fonts improve CJK watermark rendering; no external services or buckets need public ACLs.
 - **Zero-Downtime Online Hot SQLite Backups (`bin/backup.php`)**: Run `php bin/backup.php --var=/abs/var_dir --out=/abs/backups --keep=7 --dry-run` to preview, then `--execute` to create a WAL-consistent `VACUUM INTO` snapshot (`pagenest-db-YYYYMMDD-HHMMSS.sqlite`), verify `PRAGMA quick_check`, write a matching `.sha256` checksum, and prune older snapshots beyond `--keep`. `--out` must never point inside `public/`. Admins can also trigger a rate-limited on-demand download from `/manage/diagnostics` (`POST /api/manage/diagnostics/backup`).
+- **Generic OIDC SSO (`oidc_login => false` by default)**: Configure `oidc` inside `config/local.php` or via `APP_OIDC_NAME`, `APP_OIDC_AUTHORIZE_URL`, `APP_OIDC_TOKEN_URL`, `APP_OIDC_USERINFO_URL`, `APP_OIDC_CLIENT_ID`, `APP_OIDC_CLIENT_SECRET`, and `APP_OIDC_SCOPES`, then enable `oidc_login` via `APP_FEATURES`. All OIDC endpoints must use HTTPS in production (`APP_OIDC_ALLOW_HTTP_LOOPBACK=1` is strictly for loopback testing).
+- **Passkeys / WebAuthn (`passkeys => true`)**: Browser WebAuthn requires a secure context (`https://` in production, or `http://localhost` / `http://127.0.0.1` in local development/testing) and `APP_BASE_URL` matching the exact browser origin (scheme + host + non-default port).

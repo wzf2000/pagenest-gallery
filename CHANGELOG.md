@@ -2,7 +2,31 @@
 
 All notable changes to **PageNest Gallery** are documented in this file.
 
-## [Unreleased] — Wave K (`feat/v3.2-ux-ops-sync`, `schema 11`, Zero DDL)
+## [3.2.0] - 2026-12-20 (Consolidated Post-v3.1.0 Waves K–M — `schema 12`)
+
+> Consolidates Post-v3.1.0 **Wave K** (zero-flash LQIP, animated GIF hover-play, `lens:` EXIF search, queue retry, audit export, hot SQLite backup, `pagenest sync` CLI), **Wave L** (unified `schema 12`, owner culling & Smart Album synergy, creator portfolio showcase, focal point, licensing, batch pattern rename & metadata export), and **Wave M** (`open`/`invite_only`/`closed` registration governance & invite codes, pure PHP 8.2 zero-dep Passkeys/WebAuthn, generic OIDC SSO, burn-after-read share caps & security webhooks).
+
+### Wave M (`feat/v3.2-governance-passkeys`, `schema 12`, Zero New DDL)
+- **Registration Governance & Invite Codes (`src/InviteCodes.php`, `src/Modules/InvitesModule.php`, `public/assets/ui/invites-ui.js`, `/manage/invites`)**:
+  - Feature-gated (`invite_codes => true`) registration policy `auth.registration_mode` (`open` | `invite_only` | `closed`, default `'open'`) exposed in `/api/site` & `/api/auth/providers` and editable in `/manage/settings` (`AuditLog`: `settings.update`).
+  - Admin browser-only `/api/manage/invites` (`GET`, `POST`, `DELETE`) issues high-entropy 27-char codes (`PN-XXXX-XXXX-XXXX-XXXX-XXXX`), storing only SHA-256 `code_hash` + 8-char `code_prefix` (`AuditLog`: `invite.create` / `invite.revoke`) and showing plaintext once with copyable `/signup?invite=...` link.
+  - Atomic `BEGIN IMMEDIATE` redemption in `AuthModule::register()` applies `default_quota_bytes` to `users.quota_bytes` (`AuditLog`: `invite.redeem`, Webhook: `invite.redeemed`). Enforces `closed`/`invite_only` across both local registration and `OAuthModule` auto-registration branches while allowing already-linked OAuth users to sign in normally.
+- **Pure PHP 8.2 Zero-Dep Passkeys / WebAuthn (`src/WebAuthn.php`, `src/Modules/PasskeyModule.php`, `public/assets/ui/passkeys-ui.js`)**:
+  - Feature-gated (`passkeys => true`) strictly bounded RFC 8949 minimal CBOR decoder (max 64 KiB, depth 8, 64 elements) and COSE → ASN.1 DER/PEM encoder for ES256 (`-7`) & RS256 (`-257`) using built-in `openssl_verify()`.
+  - Supports up to 10 named credentials per user on `/settings/security` (`/api/account/passkeys*`, `AuditLog`: `auth.passkey_added` / `auth.passkey_removed`, Webhook: `auth.passkey_added`) and passwordless login on `/login` (`/api/auth/passkey/options`, `/api/auth/passkey/verify`, `AuditLog`: `auth.passkey_login`, recording `user_sessions`).
+- **Generic OIDC SSO, Burn-After-Read Share Caps & Security Webhooks (`src/OidcCredentials.php`, `src/OidcClient.php`, `src/Modules/OAuthModule.php`, `src/ShareLinks.php`, `src/Webhooks.php`)**:
+  - Default-OFF generic OIDC provider (`oidc_login => false`) configured via `config/local.php` `['oidc']` or `APP_OIDC_*` env vars, reusing `oauth_accounts` (`provider='oidc'`) with PKCE S256 and strict HTTPS validation outside explicit loopback testing.
+  - Added `max_views` (`1` = burn-after-read) and `max_downloads` (`0..100000`) to `POST /api/shares` & `PATCH /api/shares/:id` with atomic checks; view caps consume strictly on `GET /api/s/:token` (`page=1`) so first-open previews stay intact while subsequent opens return `410`; download caps enforce atomically on `/original` downloads & `/api/s/:token/zip`.
+  - Extended `Webhooks::EVENTS` and `/manage/webhooks` with `auth.passkey_added`, `invite.redeemed`, `share.limit_reached` (and synced `share.proofing_updated` checkbox).
+- **Tests & Docs**: Added `tests/webauthn.php`, `tests/v43-governance-passkeys.py` (registered in `scripts/run-ci-tests.sh`), `tests/ux-v43-browser.mjs` (CDP virtual WebAuthn authenticator), and bilingual `docs/RELEASE-v3.2.0.md`.
+
+### Wave L (`feat/v3.2-culling-portfolio`, Unified `schema 12`)
+- **Unified `schema 12` Migration (`schema/012-v42/001-culling-portfolio-governance.sql`, `src/Schema12.php`, `bin/migrate.php`)**: Transactional `schema 7..11 → 12` upgrade bundling Wave L & Wave M additive columns/tables upfront (`images.rating/cull_flag/license`, `albums.is_featured/cover_focal_x/cover_focal_y`, `users.portfolio_layout/social_links_json`, `share_links.max_views/max_downloads/download_count`, `invite_codes`, `user_passkeys`).
+- **Owner Culling & Smart Album Synergy**: Strictly private `rating` (`0–5`) and `cull_flag` (`none|pick|reject`), Lightbox shortcuts (`1`–`5`, `y`, `x`, `u`), quick triage bar, "Move Rejected to Trash", and `rating:`/`flag:` `SearchQuery` operators.
+- **Creator Portfolio Showcase, Focal Point & Licensing**: Featured albums hero (`albums.is_featured`), up to 5 HTTPS `social_links`, `portfolio_layout` (`justified|grid|editorial`), album cover focal point (`cover_focal_x/y`), and `license` allowlist emitted in Lightbox, `/s/:token`, and Atom `<rights>`.
+- **Batch Pattern Rename & Metadata Export**: `action: 'rename'` (`{n}`, `{n:03}`, `{date}`, `{title}`, `{camera}`) with FTS5 sync and Metadata CSV/JSON tab in `#bulk-links-dialog` (with CSV formula neutralization).
+
+### Wave K (`feat/v3.2-ux-ops-sync`, `schema 11`, Zero DDL)
 
 ### Zero-Flash LQIP, Animated Poster Toggle, Admin Ops Resilience & Incremental Sync CLI
 - **Zero-Flash Dominant-Color / Palette Placeholders (`public/assets/app.js`, `public/assets/search-ui.js`, `public/assets/styles/gallery.css`)**:

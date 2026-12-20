@@ -2432,3 +2432,114 @@ canvas.brand-watermark-preview {
     grid-column: 1 / -1;
   }
 }
+
+/* Wave M: Invite Codes Governance & Passkeys / WebAuthn */
+.pg-invites-admin,
+.pg-passkeys-card {
+  display: grid;
+  gap: 16px;
+}
+.pg-invites-head,
+.pg-invites-list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pg-invites-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.pg-invite-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.pg-invite-created {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in oklab, var(--pg-accent) 40%, var(--pg-line));
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-accent-tint);
+}
+.pg-invite-created-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pg-invite-code-plain {
+  padding: 6px 10px;
+  border: 1px solid var(--pg-line-strong);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-surface);
+  font-family: var(--pg-font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  user-select: all;
+}
+.pg-passkey-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.pg-passkey-name-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.pg-passkeys-items {
+  display: grid;
+  gap: 10px;
+}
+.pg-passkey-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-bg);
+}
+.pg-passkey-info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.pg-passkey-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pg-passkey-meta {
+  font-size: 12px;
+}
+.pg-passkey-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pg-passkey-rename-input {
+  width: 180px;
+  max-width: 100%;
+}
+.pg-share-caps-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--pg-line);
+}

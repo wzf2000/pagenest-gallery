@@ -136,8 +136,8 @@ final class AccessConsent
     {
         if (in_array($path, ['/consent','/api/consent','/api/health','/api/site','/api/features','/api/session','/api/keys','/login','/signup',
             '/manifest.webmanifest','/sw.js',
-            '/manage','/manage/consent','/manage/settings','/manage/assets','/manage/storage','/manage/maintenance',
-            '/api/language','/api/cookie-consent','/api/manage/network','/api/manage/abuse','/api/manage/presentation-routes','/api/manage/presentation','/api/manage/consent','/api/manage/settings','/api/manage/storage','/api/manage/maintenance',
+            '/manage','/manage/consent','/manage/settings','/manage/invites','/manage/assets','/manage/storage','/manage/maintenance',
+            '/api/language','/api/cookie-consent','/api/manage/network','/api/manage/abuse','/api/manage/presentation-routes','/api/manage/presentation','/api/manage/consent','/api/manage/settings','/api/manage/invites','/api/manage/storage','/api/manage/maintenance',
             '/api/manage/brand-assets','/api/manage/brand-assets/watermark','/api/manage/watermark'], true)) return true;
         foreach (['/assets/','/brand-assets/','/auth/','/api/auth/','/account/','/api/account/','/api/keys/','/settings/'] as $prefix) {
             if (str_starts_with($path, $prefix)) return true;

@@ -505,6 +505,7 @@ function authIcon(name) {
     key: ['M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4'],
     eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z'],
     eyeOff: ['M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.4 0-10-7-10-7a18.45 18.45 0 0 1 5.06-5.94', 'M9.9 4.24A9.12 9.12 0 0 1 12 4c6.4 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19', 'M1 1l22 22'],
+    globe: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z', 'M2 12h20', 'M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z'],
   };
   for (const d of strokes[name] || strokes.login) {
     const path = document.createElementNS(svg.namespaceURI, 'path');
@@ -521,8 +522,18 @@ function authLink(text, path, className = '') {
 async function renderAuthPage(mode = 'login') {
   if (mode === 'forgot') return renderAccountMail(uiContext(), $('#view'), 'forgot', state.routeVersion);
   mode = ['login', 'register'].includes(mode) ? mode : 'login';
-  const authVersion = state.routeVersion; let mailStatus = null;
-  if (mode === 'register') { try { mailStatus = await api('/api/auth/mail-status', { signal: state.routeController?.signal }); } catch (error) { if (error.name === 'AbortError') throw error; } if (authVersion !== state.routeVersion) return; }
+  const authVersion = state.routeVersion; let mailStatus = null; let freshProviders = state.providers;
+  if (mode === 'register') {
+    const [mailRes, provRes] = await Promise.all([
+      api('/api/auth/mail-status', { signal: state.routeController?.signal }).catch((error) => { if (error.name === 'AbortError') throw error; return null; }),
+      api('/api/auth/providers', { signal: state.routeController?.signal }).catch((error) => { if (error.name === 'AbortError') throw error; return null; }),
+    ]);
+    if (authVersion !== state.routeVersion) return;
+    mailStatus = mailRes;
+    if (provRes) { state.providers = provRes; freshProviders = provRes; }
+  }
+  const registrationMode = freshProviders?.registration_mode || state.site?.registration_mode || 'open';
+  const inviteParam = new URLSearchParams(location.search).get('invite') || '';
   document.body.classList.add('page-auth');
   shellNav.sync();
   const siteName = state.site?.name || 'PageNest Gallery';
@@ -554,7 +565,12 @@ async function renderAuthPage(mode = 'login') {
     subtitle.append(document.createTextNode(t('没有账户？现在 ')), authLink('注册', '/signup' + nextQuery), document.createTextNode('。'));
   } else if (mode === 'register') {
     subtitle.append(document.createTextNode(t('已经有账户了？现在 ')), authLink('登录', '/login' + nextQuery), document.createTextNode('。'));
-    const note = el('span', 'auth-registration-note', mailStatus?.registration_confirmation ? '注册后请到邮箱确认账号，再登录本站。' : '注册后即可使用本站。'); subtitle.append(el('br'), note);
+    const regNote = registrationMode === 'closed'
+      ? '站点当前已暂停新用户注册。'
+      : registrationMode === 'invite_only'
+        ? '本站仅限邀请码注册，请填写管理员签发的邀请码。'
+        : mailStatus?.registration_confirmation ? '注册后请到邮箱确认账号，再登录本站。' : '注册后即可使用本站。';
+    const note = el('span', 'auth-registration-note', t(regNote)); subtitle.append(el('br'), note);
   } else subtitle.textContent = '输入您的用户名或者电子邮箱地址以找回账户。';
   card.append(subtitle);
   let authChallenge = null, authChallengeError = null, authChallengeReady = Promise.resolve(null), authChallengeAttempt = 0, authSubmitting = false;
@@ -596,6 +612,10 @@ async function renderAuthPage(mode = 'login') {
     if (mode === 'register') Object.assign(userAttributes, { minlength: 3, pattern: '[A-Za-z0-9_\\-]+' });
     addInput('username', 'text', mode === 'login' ? '用户名或电子邮件地址' : '用户名', userAttributes);
     if (mode === 'register') addInput('email', 'email', '电子邮件地址', { required: true, autocomplete: 'email', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false', enterkeyhint: 'next', maxlength: 254 });
+    if (mode === 'register' && registrationMode === 'invite_only') {
+      const inviteField = addInput('invite_code', 'text', '邀请码', { required: true, autocomplete: 'off', autocorrect: 'off', autocapitalize: 'characters', spellcheck: 'false', enterkeyhint: 'next', maxlength: 128, placeholder: 'PN-XXXX-XXXX-XXXX-XXXX-XXXX' });
+      if (inviteParam) inviteField.input.value = inviteParam;
+    }
     const forgotLink = mode === 'login' ? authLink('忘记密码?', '/account/password-forgot' + nextQuery, 'auth-forgot-link') : null;
     const password = addInput('password', 'password', '密码', {
       required: true, autocomplete: mode === 'login' ? 'current-password' : 'new-password',
@@ -633,17 +653,61 @@ async function renderAuthPage(mode = 'login') {
       finally { authSubmitting = false; authChallenge?.reset(); if (form.isConnected) setBusy(form, false); }
     });
   }
-  card.append(form);
-  if (mode !== 'forgot' && state.features.accounts && state.providers.github?.enabled && state.providers.github?.configured) {
+  if (mode === 'register' && registrationMode === 'closed') {
+    const closedBox = el('p', 'notice auth-closed-notice', t('管理员已暂停开放新账号注册，如有疑问请联系站点管理员。'));
+    closedBox.id = 'auth-registration-closed';
+    card.append(closedBox);
+  } else {
+    card.append(form);
+  }
+  const hasPasskeyLogin = mode === 'login' && state.features.accounts && state.features.passkeys && typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined';
+  const hasGitHub = mode !== 'forgot' && state.features.accounts && state.providers.github?.enabled && state.providers.github?.configured && !(mode === 'register' && registrationMode === 'closed');
+  const hasOidc = mode !== 'forgot' && state.features.accounts && state.providers.oidc?.enabled && state.providers.oidc?.configured && !(mode === 'register' && registrationMode === 'closed');
+  if (hasPasskeyLogin || hasGitHub || hasOidc) {
     const divider = el('div', 'auth-divider'); divider.append(el('span', '', t('或'))); card.append(divider);
     const provider = el('div', 'auth-provider-login');
-    const github = makeButton('', 'secondary auth-github-button', async () => {
-      github.disabled = true;
-      try { const result = await api('/api/auth/github/start', { method: 'POST', body: { mode: 'login', next } }); redirectGitHub(result.url); }
-      catch (error) { if (form.isConnected) errorArea(form, error); github.disabled = false; }
-    }); github.id = 'auth-github';
-    github.append(authIcon('github'), el('span', '', t('使用 GitHub 登录')));
-    provider.append(github); card.append(provider);
+    if (hasPasskeyLogin) {
+      const passkeyBtn = makeButton('', 'secondary auth-passkey-button', async () => {
+        passkeyBtn.disabled = true;
+        const formErr = $('[data-error]', form); if (formErr) formErr.hidden = true;
+        try {
+          const { loginWithPasskey } = await import('./ui/passkeys-ui.js');
+          const result = await loginWithPasskey(uiContext(), { username: form.username?.value || '', next });
+          state.routeController?.abort(); resetLibraryState(); state.user = result.user; state.csrf = result.csrf; state.twoFactorPending = false; updateAccount();
+          await refreshMediaPreferences();
+          notify(t('登录成功')); navigate(safeReturnPath(result.next || next, '/'), { replace: true });
+        } catch (error) {
+          if (form.isConnected) errorArea(form, error);
+          passkeyBtn.disabled = false;
+        }
+      }); passkeyBtn.id = 'auth-passkey';
+      passkeyBtn.append(authIcon('key'), el('span', '', t('使用通行密钥登录')));
+      provider.append(passkeyBtn);
+    }
+    if (hasGitHub) {
+      const github = makeButton('', 'secondary auth-github-button', async () => {
+        github.disabled = true;
+        try { const result = await api('/api/auth/github/start', { method: 'POST', body: { mode: 'login', next } }); redirectGitHub(result.url); }
+        catch (error) { if (form.isConnected) errorArea(form, error); github.disabled = false; }
+      }); github.id = 'auth-github';
+      github.append(authIcon('github'), el('span', '', t('使用 GitHub 登录')));
+      provider.append(github);
+    }
+    if (hasOidc) {
+      const oidcName = state.providers.oidc?.name || 'SSO';
+      const oidcBtn = makeButton('', 'secondary auth-oidc-button', async () => {
+        oidcBtn.disabled = true;
+        try {
+          const result = await api('/api/auth/oidc/start', { method: 'POST', body: { mode: 'login', next } });
+          const target = new URL(result.url, location.origin);
+          if (!['https:', 'http:'].includes(target.protocol)) throw new Error('OIDC 授权地址无效。');
+          location.assign(target.href);
+        } catch (error) { if (form.isConnected) errorArea(form, error); oidcBtn.disabled = false; }
+      }); oidcBtn.id = 'auth-oidc';
+      oidcBtn.append(authIcon('globe'), el('span', '', `${t('使用')} ${oidcName} ${t('登录')}`));
+      provider.append(oidcBtn);
+    }
+    card.append(provider);
   }
   const oauthError = oauthErrorMessage(); if (oauthError) { const message = el('p', 'error-box auth-error', oauthError); message.setAttribute('role', 'alert'); card.append(message); }
   page.append(card);
@@ -1446,7 +1510,7 @@ async function renderRouteContent() {
   if (/^\/manage(?:\/[A-Za-z0-9_-]+)?$/.test(path)) {
     if (!state.user) { navigate('/login?next=' + encodeURIComponent(path), { replace: true }); return; }
     if (!state.features.management || !['admin', 'manager'].includes(state.user.role)) { renderDisabled('没有内容管理权限'); return; }
-    if (['/manage/storage', '/manage/audit', '/manage/diagnostics', '/manage/webhooks', '/manage/ai', '/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
+    if (['/manage/storage', '/manage/audit', '/manage/diagnostics', '/manage/invites', '/manage/webhooks', '/manage/ai', '/manage/branding', '/manage/pages', '/manage/pages-editor', '/manage/consent', '/manage/abuse', '/manage/network', '/manage/routes', '/manage/display'].includes(path)) {
       await renderSharedAdministration(path, version); return;
     }
     const { mountManagement } = await import('./management-ui.js'); if (version !== state.routeVersion) return;
@@ -1606,8 +1670,8 @@ function settingsFrame(mode) {
     { id: 'stats', label: '摄影统计', path: '/settings/stats', icon: 'chart' },
     { id: 'storage', label: '存储与配额', path: '/settings/storage', icon: 'database' },
   ];
-  if (state.features.github_login) prefItems.push({ id: 'connections', label: '关联账户', path: '/settings/connections', icon: 'link' });
-  if (state.features.two_factor) prefItems.push({ id: 'security', label: '安全', path: '/settings/security', icon: 'shield' });
+  if (state.features.github_login || state.features.oidc_login) prefItems.push({ id: 'connections', label: '关联账户', path: '/settings/connections', icon: 'link' });
+  if (state.features.two_factor || state.features.passkeys) prefItems.push({ id: 'security', label: '安全', path: '/settings/security', icon: 'shield' });
   if (state.features.accounts) prefItems.push({ id: 'sessions', label: '设备与会话', path: '/settings/sessions', icon: 'monitor' });
   if (state.features.api_keys) prefItems.push({ id: 'api', label: 'API 密钥', path: '/settings/api', icon: 'code' });
   if (state.features.share_links) prefItems.push({ id: 'shares', label: '分享管理', path: '/settings/shares', icon: 'link' });
@@ -3324,6 +3388,7 @@ function managementFrame(mode) {
       { id: 'diagnostics', label: '系统诊断', path: '/manage/diagnostics', icon: 'activity' },
       { id: 'branding', label: '品牌与水印', path: '/manage/branding', icon: 'brand' },
     ];
+    if (state.features.invite_codes) siteItems.splice(1, 0, { id: 'invites', label: '邀请码', path: '/manage/invites', icon: 'tag' });
     if (state.features.webhooks) siteItems.push({ id: 'webhooks', label: 'Webhook 通知', path: '/manage/webhooks', icon: 'activity' });
     if (state.features.ai_tagging) siteItems.push({ id: 'ai', label: 'AI 识图与 OCR', path: '/manage/ai', icon: 'sparkles' });
     if (state.features.custom_pages) siteItems.push({ id: 'pages', label: '页面', path: '/manage/pages', icon: 'file', activeWhen: ['pages-editor'] });
@@ -3355,6 +3420,7 @@ async function renderSharedAdministration(path, version) {
   if (mode === 'storage') { siteTitle(t('存储治理')); const { renderAdminStorage } = await import('./ui/storage-ui.js'); if (version === state.routeVersion) await renderAdminStorage(uiContext(), content, version); return; }
   if (mode === 'audit') { siteTitle(t('审计日志')); const { renderAuditAdmin } = await import('./ui/audit-ui.js'); if (version === state.routeVersion) await renderAuditAdmin(uiContext(), content, version); return; }
   if (mode === 'diagnostics') { siteTitle(t('系统诊断')); const { renderDiagnosticsAdmin } = await import('./ui/diagnostics-ui.js'); if (version === state.routeVersion) await renderDiagnosticsAdmin(uiContext(), content, version); return; }
+  if (mode === 'invites') { siteTitle(t('邀请码管理')); const { renderInvitesAdmin } = await import('./ui/invites-ui.js'); if (version === state.routeVersion) await renderInvitesAdmin(uiContext(), content, version); return; }
   if (mode === 'webhooks') { siteTitle(t('Webhook 通知')); const { renderWebhooksAdmin } = await import('./ui/webhooks-ui.js'); if (version === state.routeVersion) await renderWebhooksAdmin(uiContext(), content, version); return; }
   if (mode === 'ai') { siteTitle(t('AI 识图与 OCR')); const { renderAiAdmin } = await import('./ui/ai-ui.js'); if (version === state.routeVersion) await renderAiAdmin(uiContext(), content, version); return; }
   if (mode === 'abuse') { siteTitle(t('防滥用')); const { renderAbuseAdmin } = await import('./abuse-ui.js'); if (version === state.routeVersion) await renderAbuseAdmin(uiContext(), content, version); return; }
@@ -3424,8 +3490,16 @@ function redirectGitHub(value) {
 }
 function oauthErrorMessage() {
   const code = new URLSearchParams(location.search).get('oauth_error');
-  const messages = { cancelled: 'GitHub 授权已取消，可以重新尝试。', expired: 'GitHub 授权已过期，请重新登录。', email_conflict: '此邮箱已有本站账号，请先登录该账号，再从关联账户绑定 GitHub。', provider_error: '暂时无法完成 GitHub 授权，请稍后再试。', identity_conflict: '该 GitHub 账户已关联其他本站账号。' };
-  return code ? messages[code] || 'GitHub 授权未完成，请重新尝试。' : '';
+  const messages = {
+    cancelled: '第三方授权已取消，可以重新尝试。',
+    expired: '第三方授权已过期，请重新登录。',
+    email_conflict: '此邮箱已有本站账号，请先登录该账号，再从关联账户绑定第三方登录。',
+    provider_error: '暂时无法完成第三方授权，请稍后再试。',
+    identity_conflict: '该第三方账户已关联其他本站账号。',
+    registration_closed: '站点当前已暂停新用户注册；已关联的既有账号仍可正常登录。',
+    invite_required: '本站当前仅限邀请码注册，无法通过第三方登录自动创建新账号。',
+  };
+  return code ? messages[code] || '第三方授权未完成，请重新尝试。' : '';
 }
 function safeProfileMedia(value) {
   if (typeof value !== 'string') return null;

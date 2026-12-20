@@ -97,6 +97,7 @@ final class MediaPolicy
             'deduplicate_uploads' => (bool) ($base['deduplicate_uploads'] ?? false),
             'trash_retention_days' => max(1, min(3650, (int) ($base['trash_retention_days'] ?? 30))),
             'default_quota_bytes' => is_int($base['default_quota_bytes'] ?? null) && $base['default_quota_bytes'] >= 0 ? $base['default_quota_bytes'] : null,
+            'registration_mode' => InviteCodes::registrationMode($this->app),
             'max_upload_bytes' => $hard['max_upload_bytes'],
             'max_pixels' => $hard['max_pixels'],
             'max_batch' => $hard['max_batch'],
@@ -138,7 +139,7 @@ final class MediaPolicy
     {
         Roles::requireAdmin($this->app);
         $uploadFields = ['deduplicate_uploads', 'max_upload_bytes', 'max_pixels', 'max_batch', 'allowed_mimes'];
-        $governanceFields = ['trash_retention_days', 'default_quota_bytes'];
+        $governanceFields = ['trash_retention_days', 'default_quota_bytes', 'registration_mode'];
         if ($input === [] || array_diff(array_keys($input), array_merge(['moderate_uploads', 'uploads_per_minute', 'watermark_enabled', 'watermark_opacity', 'watermark_position', 'site'], $uploadFields, $governanceFields)) !== []) {
             throw new HttpError(422, '只可修改上传策略、治理配置或指定的站点展示字段');
         }
@@ -156,6 +157,9 @@ final class MediaPolicy
                 if ($value !== null && (!is_int($value) || $value < 0 || $value > StorageQuota::MAX_QUOTA_BYTES)) {
                     throw new HttpError(422, '默认存储配额需为不小于 0 的字节整数，或设为 null 表示不限制');
                 }
+            } elseif ($name === 'registration_mode') {
+                $this->app->requireFeature('accounts');
+                InviteCodes::validateMode($value);
             } elseif (in_array($name, $uploadFields, true)) {
                 $this->app->requireFeature('uploads');
                 if ($name === 'deduplicate_uploads') {
@@ -193,7 +197,9 @@ final class MediaPolicy
         try {
             $query = $this->app->db->prepare('INSERT INTO site_settings(name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value');
             foreach ($input as $name => $value) {
-                if ($name !== 'site') $query->execute([$name, json_encode($value, JSON_THROW_ON_ERROR)]);
+                if ($name === 'site') continue;
+                $settingKey = $name === 'registration_mode' ? 'auth.registration_mode' : $name;
+                $query->execute([$settingKey, json_encode($value, JSON_THROW_ON_ERROR)]);
             }
             foreach ($siteFields as $name => $value) $query->execute(['site.' . $name, json_encode($value, JSON_THROW_ON_ERROR)]);
             AuditLog::record($this->app, 'settings.update', 'site_settings', 'policy', [

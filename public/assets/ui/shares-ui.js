@@ -271,6 +271,32 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
     });
   }
 
+  const capsRow = el('div', 'pg-share-caps-row');
+  const maxViewsWrap = el('label', 'pg-share-proofing-limit');
+  maxViewsWrap.htmlFor = 'share-max-views';
+  maxViewsWrap.append(el('span', '', t('最大浏览次数（0 不限，1 = 阅后即焚）')));
+  const maxViewsInput = el('input');
+  maxViewsInput.id = 'share-max-views';
+  maxViewsInput.name = 'max_views';
+  maxViewsInput.type = 'number';
+  maxViewsInput.min = '0';
+  maxViewsInput.max = '100000';
+  maxViewsInput.value = '0';
+  maxViewsWrap.append(maxViewsInput);
+
+  const maxDownloadsWrap = el('label', 'pg-share-proofing-limit');
+  maxDownloadsWrap.htmlFor = 'share-max-downloads';
+  maxDownloadsWrap.append(el('span', '', t('最大下载次数（0 不限）')));
+  const maxDownloadsInput = el('input');
+  maxDownloadsInput.id = 'share-max-downloads';
+  maxDownloadsInput.name = 'max_downloads';
+  maxDownloadsInput.type = 'number';
+  maxDownloadsInput.min = '0';
+  maxDownloadsInput.max = '100000';
+  maxDownloadsInput.value = '0';
+  maxDownloadsWrap.append(maxDownloadsInput);
+  capsRow.append(maxViewsWrap, maxDownloadsWrap);
+
   const submitBtn = el('button', 'button primary', t('创建分享链接'));
   submitBtn.type = 'submit';
   optionsRow.append(dlLabel, submitBtn);
@@ -279,7 +305,7 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
   errBox.dataset.error = '';
   errBox.hidden = true;
 
-  form.append(row, ...(proofRow ? [proofRow] : []), ...(wmRow ? [wmRow] : []), optionsRow, errBox);
+  form.append(row, capsRow, ...(proofRow ? [proofRow] : []), ...(wmRow ? [wmRow] : []), optionsRow, errBox);
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -292,6 +318,8 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
         target_id: targetId,
         label: labelInput.value.trim(),
         allow_download: dlCheck.checked,
+        max_views: Math.max(0, Math.min(100000, Number.parseInt(maxViewsInput.value, 10) || 0)),
+        max_downloads: Math.max(0, Math.min(100000, Number.parseInt(maxDownloadsInput.value, 10) || 0)),
       };
       if (proofCheck) {
         payload.allow_proofing = proofCheck.checked;
@@ -307,6 +335,8 @@ function buildCreateShareForm(ctx, { targetType, targetId, onCreated }) {
       labelInput.value = '';
       passInput.value = '';
       expirySelect.value = '';
+      maxViewsInput.value = '0';
+      maxDownloadsInput.value = '0';
       dlCheck.checked = true;
       if (proofCheck) {
         proofCheck.checked = false;
@@ -480,6 +510,16 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
   } else if (item.watermark_mode === 'tiled') {
     badges.append(createBadge(ctx, t('平铺水印'), 'warn'));
   }
+  const maxViewsNum = Number(item.max_views || 0);
+  if (maxViewsNum === 1) {
+    badges.append(createBadge(ctx, t('阅后即焚'), Number(item.view_count || 0) >= 1 ? 'danger' : 'warn'));
+  } else if (maxViewsNum > 1) {
+    badges.append(createBadge(ctx, `${item.view_count ?? 0}/${maxViewsNum} ${t('次浏览')}`, Number(item.view_count || 0) >= maxViewsNum ? 'danger' : 'neutral'));
+  }
+  const maxDownloadsNum = Number(item.max_downloads || 0);
+  if (maxDownloadsNum > 0) {
+    badges.append(createBadge(ctx, `${item.download_count ?? 0}/${maxDownloadsNum} ${t('次下载')}`, Number(item.download_count || 0) >= maxDownloadsNum ? 'danger' : 'neutral'));
+  }
   heading.append(titleEl, badges);
 
   const metaLine = el('div', 'pg-share-meta muted');
@@ -568,6 +608,28 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
   eDlCheck.checked = Boolean(item.allow_download);
   eDlWrap.append(eDlCheck, el('span', '', t('允许访客下载原图')));
   editChecks.append(eDlWrap);
+
+  const eMaxViewsWrap = el('label', 'pg-share-proofing-limit');
+  eMaxViewsWrap.append(el('span', '', t('最大浏览次数')));
+  const eMaxViewsInput = el('input');
+  eMaxViewsInput.type = 'number';
+  eMaxViewsInput.name = 'max_views';
+  eMaxViewsInput.min = '0';
+  eMaxViewsInput.max = '100000';
+  eMaxViewsInput.value = String(item.max_views || 0);
+  eMaxViewsWrap.append(eMaxViewsInput);
+  editChecks.append(eMaxViewsWrap);
+
+  const eMaxDlWrap = el('label', 'pg-share-proofing-limit');
+  eMaxDlWrap.append(el('span', '', t('最大下载次数')));
+  const eMaxDlInput = el('input');
+  eMaxDlInput.type = 'number';
+  eMaxDlInput.name = 'max_downloads';
+  eMaxDlInput.min = '0';
+  eMaxDlInput.max = '100000';
+  eMaxDlInput.value = String(item.max_downloads || 0);
+  eMaxDlWrap.append(eMaxDlInput);
+  editChecks.append(eMaxDlWrap);
 
   let eProofCheck = null;
   let eProofMaxInput = null;
@@ -672,6 +734,8 @@ function renderShareCard(ctx, item, { showTarget = false, onUpdated, onDeleted }
       const body = {
         label: eLabelInput.value.trim(),
         allow_download: eDlCheck.checked,
+        max_views: Math.max(0, Math.min(100000, Number.parseInt(eMaxViewsInput.value, 10) || 0)),
+        max_downloads: Math.max(0, Math.min(100000, Number.parseInt(eMaxDlInput.value, 10) || 0)),
       };
       if (eProofCheck) {
         body.allow_proofing = eProofCheck.checked;
@@ -1919,6 +1983,7 @@ export async function renderShareVisitorView(ctx, view, token, version) {
     if (!allowDownload) pillRow.append(createBadge(ctx, t('禁止下载原图'), 'warn'));
     if (share.watermark_mode === 'corner') pillRow.append(createBadge(ctx, t('角标水印'), 'neutral'));
     if (share.watermark_mode === 'tiled') pillRow.append(createBadge(ctx, t('平铺水印'), 'neutral'));
+    if (Number(share.max_views || 0) === 1) pillRow.append(createBadge(ctx, t('阅后即焚'), 'warn'));
     if (proofingEnabled) pillRow.append(createBadge(ctx, t('支持客户选片'), 'accent'));
     if (share.expires_at) pillRow.append(createBadge(ctx, `${t('有效期至')} ${formatDateTime(share.expires_at, ctx)}`, 'neutral'));
 

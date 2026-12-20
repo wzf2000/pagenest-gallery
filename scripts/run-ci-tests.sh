@@ -51,6 +51,7 @@ PHP_TESTS=(
   tests/pro-captcha9.php
   tests/ux12-media-cache.php
   tests/ux12-preview-widths.php
+  tests/webauthn.php
 )
 for t in "${PHP_TESTS[@]}"; do
   echo "  -> $t"
@@ -92,6 +93,7 @@ PY_TESTS=(
   tests/v40-sessions-watermarks.py
   tests/v41-ux-ops-sync.py
   tests/v42-culling-portfolio.py
+  tests/v43-governance-passkeys.py
 )
 if [[ "$MODE" == "--full" ]]; then
   PY_TESTS+=(

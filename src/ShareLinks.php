@@ -72,7 +72,7 @@ final class ShareLinks
 
     public function create(array $user, array $input): array
     {
-        $allowed = ['target_type', 'target_id', 'label', 'expires_at', 'expires_in', 'password', 'allow_download', 'allow_proofing', 'proofing_max_picks', 'watermark_mode', 'watermark_text'];
+        $allowed = ['target_type', 'target_id', 'label', 'expires_at', 'expires_in', 'password', 'allow_download', 'allow_proofing', 'proofing_max_picks', 'watermark_mode', 'watermark_text', 'max_views', 'max_downloads'];
         if ($input === [] || array_diff(array_keys($input), $allowed) !== []) {
             throw new HttpError(422, '分享链接参数无效');
         }
@@ -106,6 +106,12 @@ final class ShareLinks
         $watermarkText = array_key_exists('watermark_text', $input)
             ? ShareWatermark::validateText($input['watermark_text'])
             : '';
+        $maxViews = array_key_exists('max_views', $input)
+            ? $this->validateShareCap($input['max_views'], '最大浏览次数')
+            : 0;
+        $maxDownloads = array_key_exists('max_downloads', $input)
+            ? $this->validateShareCap($input['max_downloads'], '最大下载次数')
+            : 0;
         $expiresAt = self::parseExpiry($input);
 
         $passwordHash = null;
@@ -126,8 +132,8 @@ final class ShareLinks
             }
 
             $stmt = $this->app->db->prepare(
-                'INSERT INTO share_links (id, token, user_id, target_type, target_id, label, password_hash, allow_download, allow_proofing, proofing_max_picks, watermark_mode, watermark_text, expires_at, revoked_at, view_count, last_viewed_at, created_at) '
-                . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?)'
+                'INSERT INTO share_links (id, token, user_id, target_type, target_id, label, password_hash, allow_download, allow_proofing, proofing_max_picks, watermark_mode, watermark_text, max_views, max_downloads, download_count, expires_at, revoked_at, view_count, last_viewed_at, created_at) '
+                . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, 0, NULL, ?)'
             );
             $stmt->execute([
                 $id,
@@ -142,6 +148,8 @@ final class ShareLinks
                 $proofingMaxPicks,
                 $watermarkMode,
                 $watermarkText,
+                $maxViews,
+                $maxDownloads,
                 $expiresAt,
                 $now,
             ]);
@@ -183,7 +191,7 @@ final class ShareLinks
 
     public function update(array $user, string $id, array $input): array
     {
-        $allowed = ['label', 'expires_at', 'expires_in', 'allow_download', 'allow_proofing', 'proofing_max_picks', 'watermark_mode', 'watermark_text', 'password', 'clear_password', 'revoked'];
+        $allowed = ['label', 'expires_at', 'expires_in', 'allow_download', 'allow_proofing', 'proofing_max_picks', 'watermark_mode', 'watermark_text', 'max_views', 'max_downloads', 'password', 'clear_password', 'revoked'];
         if ($input === [] || array_diff(array_keys($input), $allowed) !== []) {
             throw new HttpError(422, '分享链接更新字段无效');
         }
@@ -219,6 +227,14 @@ final class ShareLinks
         if (array_key_exists('watermark_text', $input)) {
             $sets[] = 'watermark_text = ?';
             $params[] = ShareWatermark::validateText($input['watermark_text']);
+        }
+        if (array_key_exists('max_views', $input)) {
+            $sets[] = 'max_views = ?';
+            $params[] = $this->validateShareCap($input['max_views'], '最大浏览次数');
+        }
+        if (array_key_exists('max_downloads', $input)) {
+            $sets[] = 'max_downloads = ?';
+            $params[] = $this->validateShareCap($input['max_downloads'], '最大下载次数');
         }
         if (array_key_exists('expires_at', $input) || array_key_exists('expires_in', $input)) {
             $sets[] = 'expires_at = ?';
@@ -350,13 +366,35 @@ final class ShareLinks
 
         if ($page === 1) {
             $now = $this->app->now();
+            $maxViews = (int) ($share['max_views'] ?? 0);
             $upd = $this->app->db->prepare(
-                'UPDATE share_links SET view_count = view_count + 1, last_viewed_at = ? WHERE id = ? AND revoked_at IS NULL'
+                'UPDATE share_links SET view_count = view_count + 1, last_viewed_at = ? '
+                . 'WHERE id = ? AND revoked_at IS NULL AND (max_views = 0 OR view_count < max_views)'
             );
             $upd->execute([$now, $share['id']]);
+            if ($upd->rowCount() !== 1) {
+                throw new HttpError(410, '此分享链接已达到浏览次数上限');
+            }
             $this->recordDailyStat((string) $share['id'], 'views');
-            $share['view_count'] = (int) $share['view_count'] + 1;
+            $cntStmt = $this->app->db->prepare('SELECT view_count FROM share_links WHERE id = ?');
+            $cntStmt->execute([$share['id']]);
+            $newViews = (int) $cntStmt->fetchColumn();
+            $cntStmt->closeCursor();
+            $share['view_count'] = $newViews;
             $share['last_viewed_at'] = $now;
+            if ($maxViews > 0 && $newViews === $maxViews) {
+                Webhooks::dispatch($this->app, 'share.limit_reached', [
+                    'share_id' => $share['id'],
+                    'target_type' => $share['target_type'],
+                    'target_id' => $share['target_id'],
+                    'label' => $share['label'],
+                    'limit_type' => 'views',
+                    'max_views' => $maxViews,
+                    'view_count' => $newViews,
+                    'user_id' => $share['user_id'],
+                    'reached_at' => $now,
+                ]);
+            }
         }
 
         $proofingEnabled = ($this->app->features['client_proofing'] ?? false) && (bool) (int) ($share['allow_proofing'] ?? 0);
@@ -407,6 +445,9 @@ final class ShareLinks
             'allow_proofing' => $proofingEnabled,
             'proofing_max_picks' => $proofingMaxPicks,
             'watermark_mode' => in_array($effectiveWmMode, ShareWatermark::MODES, true) ? $effectiveWmMode : 'none',
+            'max_views' => (int) ($share['max_views'] ?? 0),
+            'max_downloads' => (int) ($share['max_downloads'] ?? 0),
+            'download_count' => (int) ($share['download_count'] ?? 0),
             'expires_at' => $share['expires_at'],
             'view_count' => (int) $share['view_count'],
             'last_viewed_at' => $share['last_viewed_at'],
@@ -609,12 +650,48 @@ final class ShareLinks
         if (!$allowDownload && $variant === 'original' && !$isVideo) {
             throw new HttpError(403, '该分享链接已禁止访问原图');
         }
+        $maxDownloads = (int) ($share['max_downloads'] ?? 0);
+        if ($variant === 'original' && ($download || !$isVideo) && $maxDownloads > 0 && (int) ($share['download_count'] ?? 0) >= $maxDownloads) {
+            throw new HttpError(410, '此分享链接已达到下载次数上限');
+        }
 
         return [
             'share' => $share,
             'image' => $image,
             'allow_download' => $allowDownload,
         ];
+    }
+
+    public function consumeDownload(array $share): void
+    {
+        $maxDownloads = (int) ($share['max_downloads'] ?? 0);
+        $upd = $this->app->db->prepare(
+            'UPDATE share_links SET download_count = download_count + 1 '
+            . 'WHERE id = ? AND revoked_at IS NULL AND (max_downloads = 0 OR download_count < max_downloads)'
+        );
+        $upd->execute([$share['id']]);
+        if ($upd->rowCount() !== 1) {
+            throw new HttpError(410, '此分享链接已达到下载次数上限');
+        }
+        if ($maxDownloads > 0) {
+            $cntStmt = $this->app->db->prepare('SELECT download_count FROM share_links WHERE id = ?');
+            $cntStmt->execute([$share['id']]);
+            $newCount = (int) $cntStmt->fetchColumn();
+            $cntStmt->closeCursor();
+            if ($newCount === $maxDownloads) {
+                Webhooks::dispatch($this->app, 'share.limit_reached', [
+                    'share_id' => $share['id'],
+                    'target_type' => $share['target_type'],
+                    'target_id' => $share['target_id'],
+                    'label' => $share['label'],
+                    'limit_type' => 'downloads',
+                    'max_downloads' => $maxDownloads,
+                    'download_count' => $newCount,
+                    'user_id' => $share['user_id'],
+                    'reached_at' => $this->app->now(),
+                ]);
+            }
+        }
     }
 
     public function resolveAlbumZipTarget(string $token): array
@@ -925,6 +1002,9 @@ final class ShareLinks
                 'revoked' => $revoked,
                 'active' => !$revoked && !$expired && !$target['deleted'],
                 'view_count' => (int) $row['view_count'],
+                'max_views' => (int) ($row['max_views'] ?? 0),
+                'max_downloads' => (int) ($row['max_downloads'] ?? 0),
+                'download_count' => (int) ($row['download_count'] ?? 0),
                 'last_viewed_at' => $row['last_viewed_at'],
                 'created_at' => $row['created_at'],
                 'target' => $target,
@@ -951,6 +1031,14 @@ final class ShareLinks
             throw new HttpError(422, '分享备注最多 120 个字符');
         }
         return $label;
+    }
+
+    private function validateShareCap(mixed $value, string $fieldLabel): int
+    {
+        if (!is_int($value) || $value < 0 || $value > 100000) {
+            throw new HttpError(422, $fieldLabel . '需为 0–100000 的整数（0 表示不限制）');
+        }
+        return $value;
     }
 
     private function hashPassword(mixed $value): string
