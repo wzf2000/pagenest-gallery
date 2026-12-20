@@ -139,3 +139,19 @@ Built directly on top of the completed `v3.0.0` five-phase foundation (`feat/v3-
    - Tracks logins in `user_sessions` (throttled `last_seen_at` updates once per 5 min), listing active devices (parsed OS/Browser, IP, last active, "Current" badge) with **Revoke session**, **Sign out all other devices**, and **Revoke all API keys**, plus auto-purge in `bin/media-expiry.php`.
 2. **Non-Destructive Per-Share Watermarks & Tiled Diagonal Mode**:
    - Supports `watermark_mode` (`none` | `corner` | `tiled`) and optional short custom text (`<= 48` chars) on `share_links`, rendered on-the-fly via pure PHP GD strictly on `/s/:token/media/:id/medium` with bounded cache under `var_dir/cache/wm/` (never mutating stored originals/derivatives!), paired with `allow_download = 0` for airtight client proof protection.
+
+---
+
+## Post-v3.1.0 Next Generation
+
+### Wave K (`feat/v3.2-ux-ops-sync`, `schema 11`, Zero DDL) — Zero-Flash LQIP, Ops Resilience & Incremental Sync CLI
+1. **Zero-Flash Dominant-Color Placeholders, Animated Poster Hover-Play & Clickable EXIF Gear Filters**:
+   - Render instant `dominant_color` / subtle 2-stop `palette` CSS placeholders on gallery cards until image decode finishes (zero payload cost, eliminating blank tile flash).
+   - Serve static first-frame poster for animated GIF/WebP tiles in gallery grids with hover/tap-to-play toggle and clean animated badge.
+   - Add `lens:` operator in `SearchQuery` (`exif_json.lens_model`) and turn Camera, Lens, and Focal Length values in Lightbox Inspector into 1-click search links.
+2. **Admin Ops Completeness: Dead-Letter Queue Retry, Audit Export & Online Hot SQLite Backup**:
+   - Add admin browser-only `POST /api/manage/webhooks/deliveries/:id/retry` and `POST /api/manage/diagnostics/retry-queue` (`webhook_deliveries | ai_jobs | storage_cleanup`, resetting failed jobs to `pending`, `attempts=0`, `next_attempt_at=now` + `AuditLog`), plus Retry buttons in `/manage/webhooks` and `/manage/diagnostics`.
+   - Add streaming `GET /api/manage/audit/export?format=csv|json` (respecting `action`/`actor`/`q` filters, bounded at 10,000 rows, neutralizing CSV formula prefixes `=+-@\t\r`) + Export buttons in `/manage/audit`.
+   - Add zero-downtime pure PHP CLI `bin/backup.php` (`--var=`, `--out=`, `--keep=N`, `--dry-run`, `--execute`) using SQLite `VACUUM INTO` + SHA-256 checksum + retention pruning, plus admin browser-only `POST /api/manage/diagnostics/backup` (rate-limited, `AuditLog`-recorded, streaming temp `VACUUM INTO` snapshot cleaned up in `finally`).
+3. **Zero-Dep Incremental Folder Sync & Watch CLI (`pagenest sync`)**:
+   - Extend `integrations/mcp-cli/pagenest-cli.mjs` and `pagenest-client.mjs` with `pagenest sync <dir> [--album <id>] [--recursive] [--watch] [--visibility ...] [--dry-run] [--json]`: hashes local supported media with SHA-256, calls `POST /api/uploads/preflight` in batches of 50 to skip already-uploaded files with zero wasted bandwidth, auto-creates nested sub-albums when `--recursive` is set, persists a local `.pagenest-sync.json` state file, and supports debounced `--watch` mode.
